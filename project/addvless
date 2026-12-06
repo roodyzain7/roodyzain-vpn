@@ -30,6 +30,17 @@ if ! rz_xray_add "vless-grpc" "$(rz_client_json "$PROTO" "$user" "$id")"; then
     rz_xray_del "vless-ws" "$id" >/dev/null 2>&1 || true
     exit 1
 fi
+# SlowDNS/DNSTT: daftarkan UUID yang sama ke inbound vless-dnstt supaya
+# akun ini langsung bisa dipakai via SlowDNS. Dilewati bila server ini
+# tidak punya inbound DNSTT (mis. Xray tidak mendukung DNSTT).
+if rz_xray_has_tag "vless-dnstt"; then
+    if ! rz_xray_add "vless-dnstt" "$(rz_client_json "$PROTO" "$user" "$id")"; then
+        echo "Gagal menambah akun ke inbound vless-dnstt."
+        rz_xray_del "vless-ws" "$id" >/dev/null 2>&1 || true
+        rz_xray_del "vless-grpc" "$id" >/dev/null 2>&1 || true
+        exit 1
+    fi
+fi
 
 rz_db_add "$PROTO" "$user" "$exp" "$id"
 rz_xray_restart

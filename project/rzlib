@@ -29,6 +29,57 @@ RZ_SS_METHOD="aes-128-gcm"
 # Info dasar
 # ---------------------------------------------------------------------------
 
+# Cetak domain DNSTT dari config Xray (dnsttSettings.domain di inbound
+# vless-dnstt); kosong bila inbound DNSTT tidak ada atau masih placeholder.
+rz_dnstt_domain() {
+    local cfg="${RZ_XRAY_CONFIG:-/etc/xray/config.json}" d
+    [ -f "$cfg" ] || return 0
+    d="$(awk '/"tag"[[:space:]]*:[[:space:]]*"vless-dnstt"/{f=1} f && /"domain"/{print; exit}' "$cfg" \
+        | sed -E 's/.*"domain"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/')"
+    case "$d" in
+        __RZ_*|"") printf '' ;;
+        *) printf '%s' "$d" ;;
+    esac
+}
+
+# rz_xray_has_tag <tag> — true (0) bila inbound bertag <tag> ada di config.
+rz_xray_has_tag() {
+    local cfg="${RZ_XRAY_CONFIG:-/etc/xray/config.json}"
+    [ -f "$cfg" ] && grep -q "\"tag\"[[:space:]]*:[[:space:]]*\"$1\"" "$cfg"
+}
+
+# rz_xray_has_client <tag> <id> — true (0) bila client <id> terdaftar
+# di inbound bertag <tag>.
+rz_xray_has_client() {
+    local tag="$1" cid="$2"
+    RZ_TAG="$tag" RZ_ID="$cid" python3 - <<'PYEOF'
+import os, re, sys
+
+cfg = os.environ.get("RZ_XRAY_CONFIG", "/etc/xray/config.json")
+tag = os.environ["RZ_TAG"]
+cid = os.environ["RZ_ID"]
+marker = "// __RZ_CLIENTS__"
+
+try:
+    with open(cfg) as f:
+        text = f.read()
+except FileNotFoundError:
+    sys.exit(1)
+
+m = re.search(r'"tag"\s*:\s*"' + re.escape(tag) + r'"', text)
+if not m:
+    sys.exit(1)
+mi = text.find(marker, m.start())
+if mi < 0:
+    sys.exit(1)
+lb = text.rfind("[", 0, mi)
+if lb < 0:
+    sys.exit(1)
+seg = text[lb:mi]
+sys.exit(0 if ('"%s"' % cid) in seg else 1)
+PYEOF
+}
+
 # Cetak domain server (isi /etc/xray/domain; fallback hostname bila belum ada).
 rz_domain() {
     if [ -s "$RZ_XRAY_DIR/domain" ]; then
@@ -410,6 +461,15 @@ rz_link_vless() {
     printf 'vless://%s@%s:443?encryption=none&security=tls&sni=%s&type=grpc&serviceName=vless-grpc&mode=gun#%s\n' "$uuid" "$domain" "$domain" "$user"
 }
 
+# rz_link_vless_dnstt <user> <uuid> <domain> <dnstt-domain>
+# Satu baris: link SlowDNS/DNSTT (skema dnstt://, port 53 UDP).
+# Format: dnstt://<uuid>@<domain>:53?protocol=vless&domain=<dnstt-domain>
+#         &dns=1.1.1.1:53&qtype=NULL&transport=udp&utls=none#<user>-DNSTT
+rz_link_vless_dnstt() {
+    local user="$1" uuid="$2" domain="$3" dnstt="$4"
+    printf 'dnstt://%s@%s:53?protocol=vless&domain=%s&dns=1.1.1.1%%3A53&qtype=NULL&transport=udp&utls=none#%s-DNSTT\n' "$uuid" "$domain" "$dnstt" "$user"
+}
+
 # rz_link_trojan <user> <password> <domain>
 rz_link_trojan() {
     local user="$1" pass="$2" domain="$3"
@@ -462,7 +522,7 @@ rz_client_json() {
 # rz_show_account <proto> <user> <id> <exp> [catatan]
 rz_show_account() {
     local proto="$1" user="$2" id="$3" exp="$4" note="${5:-}"
-    local domain path svc idlabel
+    local domain path svc idlabel dnstt
     domain="$(rz_domain)"
     case "$proto" in
         vmess)
@@ -499,6 +559,19 @@ rz_show_account() {
     echo "  Link TLS    : ${_rz_links[0]}"
     echo "  Link non-TLS: ${_rz_links[1]}"
     echo "  Link gRPC   : ${_rz_links[2]}"
+    # SlowDNS / DNSTT khusus VLESS — hanya bila akun ini memang terdaftar
+    # di inbound vless-dnstt (akun lama sebelum fitur ini tidak ditampilkan).
+    if [ "$proto" = "vless" ]; then
+        dnstt="$(rz_dnstt_domain)"
+        if [ -n "$dnstt" ] && rz_xray_has_client "vless-dnstt" "$id"; then
+            echo "  ────────────────────────────────────────────────────────"
+            echo "  SLOWDNS / DNSTT"
+            echo "  Nameserver  : $dnstt"
+            echo "  Port        : 53 (UDP)"
+            echo "  User ID     : $id"
+            echo "  Link DNSTT  : $(rz_link_vless_dnstt "$user" "$id" "$domain" "$dnstt")"
+        fi
+    fi
 }
 
 # Hitung jumlah IP unik user di access log Xray ("-" bila log tidak ada).
