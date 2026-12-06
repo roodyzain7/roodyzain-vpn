@@ -1,0 +1,42 @@
+#!/bin/bash
+# addvless — Buat akun VLESS baru (ROODYZAIN).
+# Alur: prompt nama + masa aktif -> validasi -> UUID -> sisip ke
+# inbound vless-ws & vless-grpc -> simpan DB -> restart xray -> CEK AKUN.
+_RZLIB="$(dirname "$0")/rzlib"
+[ -f "$_RZLIB" ] || _RZLIB="/usr/bin/rzlib"
+# shellcheck disable=SC1090
+. "$_RZLIB"
+
+PROTO="vless"
+LABEL="VLESS"
+
+clear
+rz_header "Tambah Akun $LABEL"
+rz_prompt_user "$PROTO" || exit 1
+user="$RZ_USER"
+
+id="$(rz_uuid)"
+echo "   User ID     : $id"
+
+rz_prompt_days || exit 1
+exp="$(rz_date_plus "$RZ_DAYS")"
+
+if ! rz_xray_add "vless-ws" "$(rz_client_json "$PROTO" "$user" "$id")"; then
+    echo "Gagal menambah akun ke inbound vless-ws."
+    exit 1
+fi
+if ! rz_xray_add "vless-grpc" "$(rz_client_json "$PROTO" "$user" "$id")"; then
+    echo "Gagal menambah akun ke inbound vless-grpc."
+    rz_xray_del "vless-ws" "$id" >/dev/null 2>&1 || true
+    exit 1
+fi
+
+rz_db_add "$PROTO" "$user" "$exp" "$id"
+rz_xray_restart
+
+clear
+mkdir -p "/etc/xray/$PROTO"
+rz_show_account "$PROTO" "$user" "$id" "$exp" \
+    | tee "/etc/xray/$PROTO/log-create-$user.log"
+rz_footer
+echo "Akun $LABEL '$user' berhasil dibuat (berlaku sampai $exp)."

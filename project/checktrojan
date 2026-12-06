@@ -1,0 +1,35 @@
+#!/bin/bash
+# checktrojan — Cek daftar akun Trojan (ROODYZAIN).
+# Tampilkan user + exp + status (Aktif/Kedaluwarsa) + jumlah IP unik
+# dari /var/log/xray/access.log bila file ada ("-" bila tidak ada).
+_RZLIB="$(dirname "$0")/rzlib"
+[ -f "$_RZLIB" ] || _RZLIB="/usr/bin/rzlib"
+# shellcheck disable=SC1090
+. "$_RZLIB"
+
+PROTO="trojan"
+LABEL="Trojan"
+
+clear
+rz_header "Cek Akun $LABEL"
+today="$(date +%Y-%m-%d)"
+printf '  %-20s %-12s %-12s %s\n' "USER" "EXPIRED" "STATUS" "IP"
+echo "  ────────────────────────────────────────────────────────"
+mapfile -t users < <(rz_users "$PROTO" "all")
+if [ "${#users[@]}" -eq 0 ]; then
+    echo "  Belum ada akun."
+else
+    for user in "${users[@]}"; do
+        exp="$(rz_db_get_exp "$PROTO" "$user" 2>/dev/null || echo "-")"
+        if [ "$exp" = "-" ]; then
+            status="?"
+        elif [[ "$exp" < "$today" ]]; then
+            status="Kedaluwarsa"
+        else
+            status="Aktif"
+        fi
+        printf '  %-20s %-12s %-12s %s\n' "$user" "$exp" "$status" "$(rz_ip_count "$user")"
+    done
+fi
+rz_footer
+read -r -p "Tekan Enter untuk kembali..." _

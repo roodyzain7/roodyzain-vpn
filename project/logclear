@@ -1,0 +1,37 @@
+#!/bin/bash
+# ROODYZAIN — logclear: kosongkan isi log (truncate, BUKAN hapus file).
+# Yang dikosongkan: semua /var/log/xray/*.log dan /var/log/auth.log
+# (plus /var/log/secure bila ada). File tetap ada supaya service yang
+# sedang menulis log tidak kehilangan handle file-nya.
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+
+echo "Membersihkan log (truncate, file tidak dihapus)..."
+cleared=0
+
+for log in /var/log/xray/*.log; do
+    [ -f "$log" ] || continue
+    if : > "$log" 2>/dev/null; then
+        echo "  dikosongkan: $log"
+        cleared=$((cleared + 1))
+    else
+        echo "  GAGAL: $log"
+    fi
+done
+
+for log in /var/log/auth.log /var/log/secure; do
+    if [ -f "$log" ]; then
+        if : > "$log" 2>/dev/null; then
+            echo "  dikosongkan: $log"
+            cleared=$((cleared + 1))
+        else
+            echo "  GAGAL: $log"
+        fi
+    fi
+done
+
+echo
+echo -e "${GREEN}Selesai. $cleared file log dikosongkan.${RESET}"
+read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+echo

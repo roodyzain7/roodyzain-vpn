@@ -1,0 +1,103 @@
+#!/bin/bash
+# ROODYZAIN — trialssh: buat akun SSH trial 60 menit.
+# Nama trial-XXXXXX acak, password acak, masa 60 menit.
+# Epoch kedaluwarsa dicatat di /etc/xray/ssh/.trial.db dengan format
+# "### <trial-xxxxxx> <epoch> <password>" agar `exp` bisa menghapusnya.
+# Akun juga dicatat di DB SSH (exp = besok) supaya tampil di daftar akun.
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    _rz_db_file() {
+        case "$1" in
+            ssh) printf '%s' "/etc/xray/ssh/.ssh.db" ;;
+            *)   printf '%s' "/etc/xray/$1/.$1.db" ;;
+        esac
+    }
+    rz_domain() { [ -f /etc/xray/domain ] && head -n 1 /etc/xray/domain || hostname -f; }
+    rz_uuid() { cat /proc/sys/kernel/random/uuid; }
+    rz_date_plus() { date -d "+${1:-30} days" +%Y-%m-%d; }
+    rz_db_add() {
+        local f; f="$(_rz_db_file "$1")"; mkdir -p "$(dirname "$f")"; touch "$f"
+        grep -v "^### $2 " "$f" > "$f.tmp" 2>/dev/null; mv "$f.tmp" "$f"
+        printf '### %s %s %s\n' "$2" "$3" "$4" >> "$f"
+    }
+    rz_db_del() {
+        local f; f="$(_rz_db_file "$1")"; [ -f "$f" ] && sed -i "/^### $2 /d" "$f"
+    }
+    rz_db_get_exp() {
+        local f; f="$(_rz_db_file "$1")"
+        [ -f "$f" ] && awk -v u="$2" '$2 == u {print $3; exit}' "$f"
+    }
+    rz_user_exists() {
+        local f; f="$(_rz_db_file "$1")"
+        [ -f "$f" ] && grep -q "^### $2 " "$f"
+    }
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+TRIAL_DB="/etc/xray/ssh/.trial.db"
+TRIAL_MINUTES=60
+
+rand_str() { tr -dc "$1" </dev/urandom | head -c "$2"; echo; }
+
+clear
+rz_header "TRIAL SSH — 60 MENIT"
+
+# Nama unik trial-xxxxxx (6 karakter acak huruf kecil + angka).
+while true; do
+    user="trial-$(rand_str 'a-z0-9' 6)"
+    if ! id "$user" >/dev/null 2>&1 && ! rz_user_exists ssh "$user"; then
+        break
+    fi
+done
+passwd="$(rand_str 'A-Za-z0-9' 8)"
+
+now_epoch="$(date +%s)"
+exp_epoch="$((now_epoch + TRIAL_MINUTES * 60))"
+exp_time="$(date -d "@$exp_epoch" '+%Y-%m-%d %H:%M:%S')"
+exp_date="$(date -d '+1 day' +%Y-%m-%d)"
+domain="$(rz_domain)"
+ip_addr="$(hostname -I 2>/dev/null | awk '{print $1}')"
+[ -z "$ip_addr" ] && ip_addr="-"
+
+if ! useradd -M -s /usr/sbin/nologin -e "$exp_date" "$user" 2>/dev/null; then
+    echo -e "${RED}Gagal membuat user trial '$user'.${RESET}"
+    exit 1
+fi
+if ! printf '%s:%s\n' "$user" "$passwd" | chpasswd 2>/dev/null; then
+    echo -e "${RED}Gagal mengatur password; menghapus user '$user'.${RESET}"
+    userdel -f "$user" 2>/dev/null
+    exit 1
+fi
+chage -E "$exp_date" "$user" 2>/dev/null
+
+mkdir -p "$(dirname "$TRIAL_DB")"
+printf '### %s %s %s\n' "$user" "$exp_epoch" "$passwd" >> "$TRIAL_DB"
+rz_db_add ssh "$user" "$exp_date" "$passwd"
+
+clear
+rz_header "CEK AKUN SSH — TRIAL 60 MENIT"
+echo "Remarks        : $user"
+echo "Domain         : $domain"
+echo "IP             : $ip_addr"
+echo "Password       : $passwd"
+echo "Port SSH       : 22"
+echo "Dropbear       : 109, 143"
+echo "SSH-WS         : $domain:80 dan $domain:443, path /rzssh"
+echo "Expired        : $exp_time (TRIAL 60 MENIT)"
+rz_footer
+echo -e "${YELLOW}Akun trial akan dihapus otomatis oleh 'exp' setelah 60 menit.${RESET}"
+echo
+read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+echo

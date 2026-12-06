@@ -1,0 +1,14 @@
+# ROODYZAIN - udp-custom server (tunnel UDP untuk SSH)
+[Unit]
+Description=ROODYZAIN udp-custom server
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/udp-custom server
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

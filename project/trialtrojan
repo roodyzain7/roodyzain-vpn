@@ -1,0 +1,41 @@
+#!/bin/bash
+# trialtrojan — Buat akun trial Trojan 60 menit (ROODYZAIN).
+# Tanpa prompt: nama acak trial-XXXXXX, password acak 16 karakter,
+# berlaku 60 menit, dicatat di .trial.db dengan epoch kedaluwarsa.
+_RZLIB="$(dirname "$0")/rzlib"
+[ -f "$_RZLIB" ] || _RZLIB="/usr/bin/rzlib"
+# shellcheck disable=SC1090
+. "$_RZLIB"
+
+PROTO="trojan"
+LABEL="Trojan"
+
+clear
+rz_header "Trial Akun $LABEL (60 Menit)"
+
+user="$(rz_trial_name)"
+id="$(rz_random_pass)"
+exp_epoch=$(( $(date +%s) + 3600 ))
+exp="$(date -d "@$exp_epoch" '+%Y-%m-%d %H:%M')"
+
+echo "   Nama trial  : $user"
+echo "   Password    : $id"
+echo "   Berakhir    : $exp"
+
+if ! rz_xray_add "trojan-ws" "$(rz_client_json "$PROTO" "$user" "$id")"; then
+    echo "Gagal menambah akun ke inbound trojan-ws."
+    exit 1
+fi
+if ! rz_xray_add "trojan-grpc" "$(rz_client_json "$PROTO" "$user" "$id")"; then
+    echo "Gagal menambah akun ke inbound trojan-grpc."
+    rz_xray_del "trojan-ws" "$id" >/dev/null 2>&1 || true
+    exit 1
+fi
+
+rz_trial_add "$PROTO" "$user" "$exp_epoch" "$id"
+rz_xray_restart
+
+clear
+rz_show_account "$PROTO" "$user" "$id" "$exp" "TRIAL 60 MENIT"
+rz_footer
+echo "Akun trial $LABEL '$user' aktif 60 menit (sampai $exp)."

@@ -1,0 +1,515 @@
+#!/bin/bash
+# rzlib — pustaka bersama script akun Xray ROODYZAIN.
+#
+# Dipakai dengan cara di-source dari script lain:
+#   . "$(dirname "$0")/rzlib"   (fallback: /usr/bin/rzlib)
+#
+# Bukan untuk dijalankan langsung. Tidak ada Telegram, phone-home,
+# cek lisensi, atau kredensial hardcode di file ini.
+#
+# Konvensi state (dipakai semua script ROODYZAIN):
+#   domain      : /etc/xray/domain
+#   config Xray : /etc/xray/config.json (satu file, inbounds bertag
+#                 vmess-ws, vless-ws, trojan-ws, ss-ws,
+#                 vmess-grpc, vless-grpc, trojan-grpc, ss-grpc)
+#   marker      : tiap array clients berisi baris komentar
+#                 // __RZ_CLIENTS__  (tempat client baru disisipkan)
+#   DB akun     : /etc/xray/<proto>/.<proto>.db
+#                 isi per baris: "### <user> <YYYY-MM-DD> <id>"
+#   DB trial    : /etc/xray/<proto>/.trial.db
+#                 isi per baris: "### <trial-xxxxxx> <epoch> <id>"
+
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+RZ_XRAY_CONFIG="${RZ_XRAY_CONFIG:-/etc/xray/config.json}"
+RZ_ACCESS_LOG="${RZ_ACCESS_LOG:-/var/log/xray/access.log}"
+RZ_MARKER='// __RZ_CLIENTS__'
+RZ_SS_METHOD="aes-128-gcm"
+
+# ---------------------------------------------------------------------------
+# Info dasar
+# ---------------------------------------------------------------------------
+
+# Cetak domain server (isi /etc/xray/domain; fallback hostname bila belum ada).
+rz_domain() {
+    if [ -s "$RZ_XRAY_DIR/domain" ]; then
+        cat "$RZ_XRAY_DIR/domain"
+    else
+        hostname -f 2>/dev/null || echo "localhost"
+    fi
+}
+
+# Cetak UUID v4 baru.
+rz_uuid() {
+    if [ -r /proc/sys/kernel/random/uuid ]; then
+        cat /proc/sys/kernel/random/uuid
+    else
+        uuidgen 2>/dev/null || echo ""
+    fi
+}
+
+# Cetak tanggal YYYY-MM-DD sebanyak <hari> dari hari ini.
+rz_date_plus() {
+    local days="$1"
+    if [[ ! "$days" =~ ^[0-9]+$ ]]; then
+        echo "rz_date_plus: hari harus angka" >&2
+        return 1
+    fi
+    date -d "+$days days" +%Y-%m-%d
+}
+
+# Password acak 16 karakter alfanumerik (untuk Trojan & Shadowsocks).
+rz_random_pass() {
+    tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 16
+    echo
+}
+
+# Nama trial acak: trial-XXXXXX (6 huruf/angka kecil).
+rz_trial_name() {
+    printf 'trial-%s' "$(tr -dc 'a-z0-9' < /dev/urandom | head -c 6)"
+    echo
+}
+
+# ISP / City dari file info bila ada, "-" bila tidak ada.
+rz_isp() {
+    if [ -s "$RZ_XRAY_DIR/isp" ]; then cat "$RZ_XRAY_DIR/isp"; else echo "-"; fi
+}
+
+rz_city() {
+    if [ -s "$RZ_XRAY_DIR/city" ]; then cat "$RZ_XRAY_DIR/city"; else echo "-"; fi
+}
+
+# Base64 satu baris (tanpa word-wrap) dari argumen.
+rz_b64() {
+    printf '%s' "$1" | base64 -w0 2>/dev/null || printf '%s' "$1" | base64 | tr -d '\n'
+}
+
+# ---------------------------------------------------------------------------
+# Database akun (file teks sederhana)
+# ---------------------------------------------------------------------------
+
+rz_proto_dir()  { printf '%s/%s' "$RZ_XRAY_DIR" "$1"; }
+rz_db_file()    { printf '%s/.%s.db' "$(rz_proto_dir "$1")" "$1"; }
+rz_trial_file() { printf '%s/.trial.db' "$(rz_proto_dir "$1")"; }
+
+# rz_db_add <proto> <user> <exp YYYY-MM-DD> <id>
+rz_db_add() {
+    local proto="$1" user="$2" exp="$3" id="$4"
+    local db tmp
+    db="$(rz_db_file "$proto")"
+    tmp="${db}.tmp"
+    mkdir -p "$(rz_proto_dir "$proto")"
+    touch "$db"
+    grep -v "^### ${user} " "$db" > "$tmp" 2>/dev/null || true
+    mv "$tmp" "$db"
+    echo "### $user $exp $id" >> "$db"
+}
+
+# rz_trial_add <proto> <user> <epoch> <id>
+rz_trial_add() {
+    local proto="$1" user="$2" epoch="$3" id="$4"
+    local db tmp
+    db="$(rz_trial_file "$proto")"
+    tmp="${db}.tmp"
+    mkdir -p "$(rz_proto_dir "$proto")"
+    touch "$db"
+    grep -v "^### ${user} " "$db" > "$tmp" 2>/dev/null || true
+    mv "$tmp" "$db"
+    echo "### $user $epoch $id" >> "$db"
+}
+
+# rz_db_del <proto> <user> — hapus dari DB utama DAN DB trial bila ada.
+rz_db_del() {
+    local proto="$1" user="$2" db tmp
+    for db in "$(rz_db_file "$proto")" "$(rz_trial_file "$proto")"; do
+        if [ -f "$db" ]; then
+            tmp="${db}.tmp"
+            grep -v "^### ${user} " "$db" > "$tmp" 2>/dev/null || true
+            mv "$tmp" "$db"
+        fi
+    done
+}
+
+# rz_db_get_exp <proto> <user> — cetak YYYY-MM-DD (trial: epoch diubah ke tanggal).
+rz_db_get_exp() {
+    local proto="$1" user="$2" exp
+    exp="$(awk -v u="$user" '$1 == "###" && $2 == u { print $3 }' "$(rz_db_file "$proto")" 2>/dev/null | head -n 1)"
+    if [ -n "$exp" ]; then
+        echo "$exp"
+        return 0
+    fi
+    exp="$(awk -v u="$user" '$1 == "###" && $2 == u { print $3 }' "$(rz_trial_file "$proto")" 2>/dev/null | head -n 1)"
+    if [ -n "$exp" ]; then
+        date -d "@$exp" +%Y-%m-%d 2>/dev/null || echo "$exp"
+        return 0
+    fi
+    return 1
+}
+
+# rz_db_get_id <proto> <user> — cetak id (uuid / password) dari DB mana pun.
+rz_db_get_id() {
+    local proto="$1" user="$2" id
+    id="$(awk -v u="$user" '$1 == "###" && $2 == u { print $4 }' "$(rz_db_file "$proto")" 2>/dev/null | head -n 1)"
+    if [ -z "$id" ]; then
+        id="$(awk -v u="$user" '$1 == "###" && $2 == u { print $4 }' "$(rz_trial_file "$proto")" 2>/dev/null | head -n 1)"
+    fi
+    [ -n "$id" ] && echo "$id"
+}
+
+# rz_db_set_exp <proto> <user> <exp-baru YYYY-MM-DD> — ubah tanggal di DB utama.
+rz_db_set_exp() {
+    local proto="$1" user="$2" exp="$3"
+    local db tmp
+    db="$(rz_db_file "$proto")"
+    tmp="${db}.tmp"
+    [ -f "$db" ] || return 1
+    awk -v u="$user" -v e="$exp" '$1 == "###" && $2 == u { $3 = e } { print }' "$db" > "$tmp" \
+        && mv "$tmp" "$db"
+}
+
+# rz_user_exists <proto> <user> — return 0 bila ada di DB utama atau trial.
+rz_user_exists() {
+    local proto="$1" user="$2"
+    grep -qs "^### ${user} " "$(rz_db_file "$proto")" 2>/dev/null && return 0
+    grep -qs "^### ${user} " "$(rz_trial_file "$proto")" 2>/dev/null && return 0
+    return 1
+}
+
+# rz_users <proto> [scope] — cetak satu username per baris.
+# scope: all (default, DB utama + trial) atau main (DB utama saja).
+rz_users() {
+    local proto="$1" scope="${2:-all}"
+    {
+        [ -f "$(rz_db_file "$proto")" ] && awk '/^### / { print $2 }' "$(rz_db_file "$proto")"
+        if [ "$scope" = "all" ] && [ -f "$(rz_trial_file "$proto")" ]; then
+            awk '/^### / { print $2 }' "$(rz_trial_file "$proto")"
+        fi
+    } 2>/dev/null | awk '!seen[$0]++'
+}
+
+# ---------------------------------------------------------------------------
+# Prompt & pemilihan user (hasil di variabel global RZ_USER / RZ_DAYS)
+# ---------------------------------------------------------------------------
+
+# Minta nama user baru; validasi [a-z0-9_-] maks 32, tolak bila sudah ada.
+rz_prompt_user() {
+    local proto="$1"
+    while true; do
+        printf "   Nama user: "
+        read -r RZ_USER
+        if [[ ! "$RZ_USER" =~ ^[a-z0-9_-]{1,32}$ ]]; then
+            echo "   Nama tidak valid: huruf kecil, angka, _ atau -, maks 32 karakter."
+            continue
+        fi
+        if rz_user_exists "$proto" "$RZ_USER"; then
+            echo "   Nama '$RZ_USER' sudah dipakai. Pilih nama lain."
+            continue
+        fi
+        return 0
+    done
+}
+
+# Minta masa aktif (hari, angka > 0).
+rz_prompt_days() {
+    while true; do
+        printf "   Masa aktif (hari): "
+        read -r RZ_DAYS
+        if [[ "$RZ_DAYS" =~ ^[0-9]+$ ]] && [ "$RZ_DAYS" -gt 0 ]; then
+            return 0
+        fi
+        echo "   Masukkan angka hari lebih dari 0."
+    done
+}
+
+# Tampilkan daftar user bernomor, minta pilih nomor. Hasil di $RZ_USER.
+# rz_pick_user <proto> [scope: all|main]
+rz_pick_user() {
+    local proto="$1" scope="${2:-all}" i=1 pil
+    mapfile -t RZ_PICK_LIST < <(rz_users "$proto" "$scope")
+    if [ "${#RZ_PICK_LIST[@]}" -eq 0 ]; then
+        echo "   Belum ada akun."
+        return 1
+    fi
+    for u in "${RZ_PICK_LIST[@]}"; do
+        printf "   %s) %s  (exp %s)\n" "$i" "$u" "$(rz_db_get_exp "$proto" "$u" 2>/dev/null || echo "-")"
+        i=$((i + 1))
+    done
+    printf "   Pilih nomor: "
+    read -r pil
+    if [[ ! "$pil" =~ ^[0-9]+$ ]] || [ "$pil" -lt 1 ] || [ "$pil" -gt "${#RZ_PICK_LIST[@]}" ]; then
+        echo "   Pilihan tidak valid."
+        return 1
+    fi
+    RZ_USER="${RZ_PICK_LIST[$((pil - 1))]}"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Manipulasi config Xray (via python3, dengan validasi JSON)
+# ---------------------------------------------------------------------------
+
+# Sisipkan satu client (JSON satu baris) ke inbound bertag <tag>,
+# tepat sebelum marker // __RZ_CLIENTS__. Koma dirapikan otomatis.
+# rz_xray_add <tag> <client-json>
+rz_xray_add() {
+    local tag="$1" client="$2"
+    RZ_TAG="$tag" RZ_CLIENT="$client" python3 - <<'PYEOF'
+import os, re, sys, json
+
+cfg = os.environ.get("RZ_XRAY_CONFIG", "/etc/xray/config.json")
+tag = os.environ["RZ_TAG"]
+client = os.environ["RZ_CLIENT"]
+marker = "// __RZ_CLIENTS__"
+
+try:
+    with open(cfg) as f:
+        text = f.read()
+except FileNotFoundError:
+    print("rz_xray_add: config tidak ditemukan: %s" % cfg, file=sys.stderr)
+    sys.exit(1)
+
+m = re.search(r'"tag"\s*:\s*"' + re.escape(tag) + r'"', text)
+if not m:
+    print("rz_xray_add: inbound tag '%s' tidak ditemukan" % tag, file=sys.stderr)
+    sys.exit(1)
+mi = text.find(marker, m.start())
+if mi < 0:
+    print("rz_xray_add: marker tidak ditemukan setelah tag '%s'" % tag, file=sys.stderr)
+    sys.exit(1)
+lb = text.rfind("[", 0, mi)
+if lb < 0:
+    print("rz_xray_add: array clients tidak ditemukan untuk tag '%s'" % tag, file=sys.stderr)
+    sys.exit(1)
+
+head, tail = text[:mi], text[mi:]
+inner = head[lb + 1:].strip()
+if inner == "":
+    new_head = head + client + "\n  "
+else:
+    h = head.rstrip()
+    if not h.endswith(","):
+        h += ","
+    new_head = h + "\n  " + client + "\n  "
+
+new_text = new_head + tail
+stripped = "\n".join(
+    ln for ln in new_text.splitlines()
+    if not ln.strip().startswith("//") and not ln.strip().startswith("###")
+)
+try:
+    json.loads(stripped)
+except ValueError as e:
+    print("rz_xray_add: hasil edit bukan JSON valid: %s" % e, file=sys.stderr)
+    sys.exit(1)
+
+with open(cfg, "w") as f:
+    f.write(new_text)
+PYEOF
+}
+
+# Hapus blok objek client yang mengandung <id> dari inbound bertag <tag>.
+# rz_xray_del <tag> <id>
+rz_xray_del() {
+    local tag="$1" cid="$2"
+    RZ_TAG="$tag" RZ_ID="$cid" python3 - <<'PYEOF'
+import os, re, sys, json
+
+cfg = os.environ.get("RZ_XRAY_CONFIG", "/etc/xray/config.json")
+tag = os.environ["RZ_TAG"]
+cid = os.environ["RZ_ID"]
+marker = "// __RZ_CLIENTS__"
+
+try:
+    with open(cfg) as f:
+        text = f.read()
+except FileNotFoundError:
+    print("rz_xray_del: config tidak ditemukan: %s" % cfg, file=sys.stderr)
+    sys.exit(1)
+
+m = re.search(r'"tag"\s*:\s*"' + re.escape(tag) + r'"', text)
+if not m:
+    print("rz_xray_del: inbound tag '%s' tidak ditemukan" % tag, file=sys.stderr)
+    sys.exit(1)
+mi = text.find(marker, m.start())
+if mi < 0:
+    print("rz_xray_del: marker tidak ditemukan setelah tag '%s'" % tag, file=sys.stderr)
+    sys.exit(1)
+lb = text.rfind("[", 0, mi)
+rb = text.find("]", mi)
+if lb < 0 or rb < 0:
+    print("rz_xray_del: array clients tidak ditemukan untuk tag '%s'" % tag, file=sys.stderr)
+    sys.exit(1)
+
+seg = text[lb + 1:rb]
+pat = re.compile(
+    r'\{[^{}]*"(?:id|password)"\s*:\s*"' + re.escape(cid) + r'"[^{}]*\},?\s*'
+)
+new_seg, n = pat.subn("", seg, count=1)
+if n == 0:
+    print("rz_xray_del: id tidak ditemukan di inbound '%s'" % tag, file=sys.stderr)
+    sys.exit(1)
+# Rapikan koma: tanpa koma ganda, tanpa koma sebelum marker / penutup array.
+new_seg = re.sub(r',\s*,', ',', new_seg)
+new_seg = re.sub(r',(\s*' + re.escape(marker) + r')', r'\1', new_seg)
+new_seg = new_seg.rstrip()
+if new_seg.endswith(","):
+    new_seg = new_seg[:-1]
+new_seg += "\n  "
+
+new_text = text[:lb + 1] + new_seg + text[rb:]
+stripped = "\n".join(
+    ln for ln in new_text.splitlines()
+    if not ln.strip().startswith("//") and not ln.strip().startswith("###")
+)
+try:
+    json.loads(stripped)
+except ValueError as e:
+    print("rz_xray_del: hasil edit bukan JSON valid: %s" % e, file=sys.stderr)
+    sys.exit(1)
+
+with open(cfg, "w") as f:
+    f.write(new_text)
+PYEOF
+}
+
+# Restart Xray secara defensif: systemctl bila tersedia, bila tidak
+# bunuh proses lama lalu jalankan ulang. Tidak pernah menggagalkan script.
+rz_xray_restart() {
+    if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+        systemctl restart xray 2>/dev/null \
+            || echo "Peringatan: systemctl restart xray gagal." >&2
+    elif command -v xray >/dev/null 2>&1; then
+        pkill -x xray 2>/dev/null || true
+        sleep 1
+        nohup xray run -config "$RZ_XRAY_CONFIG" >/dev/null 2>&1 &
+    else
+        echo "Peringatan: systemctl/xray tidak tersedia, lewati restart." >&2
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Link akun (masing-masing mencetak 3 baris: TLS, non-TLS, gRPC)
+# ---------------------------------------------------------------------------
+
+# rz_link_vmess <user> <uuid> <domain>
+rz_link_vmess() {
+    local user="$1" uuid="$2" domain="$3" j
+    j=$(printf '{"v":"2","ps":"%s","add":"%s","port":"443","id":"%s","aid":"0","net":"ws","path":"/vmess","type":"none","host":"%s","tls":"tls"}' "$user" "$domain" "$uuid" "$domain")
+    printf 'vmess://%s\n' "$(rz_b64 "$j")"
+    j=$(printf '{"v":"2","ps":"%s","add":"%s","port":"80","id":"%s","aid":"0","net":"ws","path":"/vmess","type":"none","host":"%s","tls":"none"}' "$user" "$domain" "$uuid" "$domain")
+    printf 'vmess://%s\n' "$(rz_b64 "$j")"
+    j=$(printf '{"v":"2","ps":"%s","add":"%s","port":"443","id":"%s","aid":"0","net":"grpc","path":"vmess-grpc","type":"none","host":"%s","tls":"tls"}' "$user" "$domain" "$uuid" "$domain")
+    printf 'vmess://%s\n' "$(rz_b64 "$j")"
+}
+
+# rz_link_vless <user> <uuid> <domain>
+rz_link_vless() {
+    local user="$1" uuid="$2" domain="$3"
+    printf 'vless://%s@%s:443?encryption=none&security=tls&sni=%s&type=ws&host=%s&path=/vless#%s\n' "$uuid" "$domain" "$domain" "$domain" "$user"
+    printf 'vless://%s@%s:80?encryption=none&security=none&type=ws&host=%s&path=/vless#%s\n' "$uuid" "$domain" "$domain" "$user"
+    printf 'vless://%s@%s:443?encryption=none&security=tls&sni=%s&type=grpc&serviceName=vless-grpc&mode=gun#%s\n' "$uuid" "$domain" "$domain" "$user"
+}
+
+# rz_link_trojan <user> <password> <domain>
+rz_link_trojan() {
+    local user="$1" pass="$2" domain="$3"
+    printf 'trojan://%s@%s:443?sni=%s&type=ws&host=%s&path=/trojan#%s\n' "$pass" "$domain" "$domain" "$domain" "$user"
+    printf 'trojan://%s@%s:80?security=none&type=ws&host=%s&path=/trojan#%s\n' "$pass" "$domain" "$domain" "$user"
+    printf 'trojan://%s@%s:443?sni=%s&type=grpc&serviceName=trojan-grpc&mode=gun#%s\n' "$pass" "$domain" "$domain" "$user"
+}
+
+# rz_link_ss <user> <password> <domain>
+rz_link_ss() {
+    local user="$1" pass="$2" domain="$3"
+    printf 'ss://%s#%s\n' "$(rz_b64 "${RZ_SS_METHOD}:${pass}@${domain}:443")" "$user"
+    printf 'ss://%s#%s\n' "$(rz_b64 "${RZ_SS_METHOD}:${pass}@${domain}:80")" "$user"
+    printf 'ss://%s?type=grpc&serviceName=ss-grpc#%s\n' "$(rz_b64 "${RZ_SS_METHOD}:${pass}@${domain}:443")" "$user"
+}
+
+# ---------------------------------------------------------------------------
+# Tampilan
+# ---------------------------------------------------------------------------
+
+# rz_header <judul>
+rz_header() {
+    echo "════════════════════════════════════════════════════════════════"
+    echo "  $1"
+    echo "════════════════════════════════════════════════════════════════"
+}
+
+# rz_footer — bingkai penutup ROODYZAIN.
+rz_footer() {
+    echo "════════════════════════════════════════════════════════════════"
+    echo "  ROODYZAIN  •  t.me/Uudhh_bot"
+    echo "════════════════════════════════════════════════════════════════"
+}
+
+# JSON client satu baris untuk rz_xray_add.
+# rz_client_json <proto> <user> <id>
+rz_client_json() {
+    local proto="$1" user="$2" id="$3"
+    case "$proto" in
+        vmess|vless)
+            printf '{"id":"%s","email":"%s"}' "$id" "$user" ;;
+        trojan)
+            printf '{"password":"%s","email":"%s"}' "$id" "$user" ;;
+        shadowsocks)
+            printf '{"method":"%s","password":"%s","email":"%s"}' "$RZ_SS_METHOD" "$id" "$user" ;;
+    esac
+}
+
+# Cetak blok CEK AKUN lengkap.
+# rz_show_account <proto> <user> <id> <exp> [catatan]
+rz_show_account() {
+    local proto="$1" user="$2" id="$3" exp="$4" note="${5:-}"
+    local domain path svc idlabel
+    domain="$(rz_domain)"
+    case "$proto" in
+        vmess)
+            path="/vmess"; svc="vmess-grpc"; idlabel="User ID"
+            mapfile -t _rz_links < <(rz_link_vmess "$user" "$id" "$domain") ;;
+        vless)
+            path="/vless"; svc="vless-grpc"; idlabel="User ID"
+            mapfile -t _rz_links < <(rz_link_vless "$user" "$id" "$domain") ;;
+        trojan)
+            path="/trojan"; svc="trojan-grpc"; idlabel="Password"
+            mapfile -t _rz_links < <(rz_link_trojan "$user" "$id" "$domain") ;;
+        shadowsocks)
+            path="/ss-ws"; svc="ss-grpc"; idlabel="Password"
+            mapfile -t _rz_links < <(rz_link_ss "$user" "$id" "$domain") ;;
+        *)
+            echo "rz_show_account: proto tidak dikenal: $proto" >&2
+            return 1 ;;
+    esac
+    rz_header "CEK AKUN — ${proto^^} $user"
+    [ -n "$note" ] && echo "  Catatan     : $note"
+    echo "  Remarks     : $user"
+    echo "  Domain      : $domain"
+    echo "  ISP         : $(rz_isp)"
+    echo "  City        : $(rz_city)"
+    echo "  Expired     : $exp"
+    echo "  Port TLS    : 443"
+    echo "  Port non-TLS: 80, 8080"
+    echo "  Port gRPC   : 443"
+    echo "  Path        : $path"
+    echo "  ServiceName : $svc"
+    echo "  $idlabel    : $id"
+    [ "$proto" = "shadowsocks" ] && echo "  Method      : $RZ_SS_METHOD"
+    echo "  ────────────────────────────────────────────────────────"
+    echo "  Link TLS    : ${_rz_links[0]}"
+    echo "  Link non-TLS: ${_rz_links[1]}"
+    echo "  Link gRPC   : ${_rz_links[2]}"
+}
+
+# Hitung jumlah IP unik user di access log Xray ("-" bila log tidak ada).
+# rz_ip_count <user>
+rz_ip_count() {
+    local user="$1"
+    if [ -f "$RZ_ACCESS_LOG" ]; then
+        grep -F "$user" "$RZ_ACCESS_LOG" 2>/dev/null \
+            | grep -oE '[0-9]{1,3}(\.[0-9]{1,3}){3}' \
+            | sort -u | wc -l
+    else
+        echo "-"
+    fi
+}

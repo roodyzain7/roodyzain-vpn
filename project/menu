@@ -1,0 +1,178 @@
+#!/bin/bash
+# ROODYZAIN — menu utama panel VPN (original, dari nol).
+# Menampilkan ringkasan sistem lalu memanggil submenu per protokol.
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+#
+# Cara pakai: ketik `menu` (terpasang di /usr/bin/menu saat instalasi).
+
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+# --- Fallback minimal bila rzlib belum terpasang (hanya saat pengembangan) ---
+if ! type rz_header >/dev/null 2>&1; then
+    _rz_db_file() {
+        case "$1" in
+            ssh) printf '%s' "/etc/xray/ssh/.ssh.db" ;;
+            *)   printf '%s' "/etc/xray/$1/.$1.db" ;;
+        esac
+    }
+    rz_domain() { [ -f /etc/xray/domain ] && head -n 1 /etc/xray/domain || hostname -f; }
+    rz_uuid() { cat /proc/sys/kernel/random/uuid; }
+    rz_date_plus() { date -d "+${1:-30} days" +%Y-%m-%d; }
+    rz_db_add() {
+        local f; f="$(_rz_db_file "$1")"; mkdir -p "$(dirname "$f")"; touch "$f"
+        grep -v "^### $2 " "$f" > "$f.tmp" 2>/dev/null; mv "$f.tmp" "$f"
+        printf '### %s %s %s\n' "$2" "$3" "$4" >> "$f"
+    }
+    rz_db_del() {
+        local f; f="$(_rz_db_file "$1")"; [ -f "$f" ] && sed -i "/^### $2 /d" "$f"
+    }
+    rz_db_get_exp() {
+        local f; f="$(_rz_db_file "$1")"
+        [ -f "$f" ] && awk -v u="$2" '$2 == u {print $3; exit}' "$f"
+    }
+    rz_user_exists() {
+        local f; f="$(_rz_db_file "$1")"
+        [ -f "$f" ] && grep -q "^### $2 " "$f"
+    }
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'
+CYAN='\033[0;36m'; RESET='\033[0m'
+
+# Jalankan perintah submenu: cari di PATH dulu, lalu di direktori script ini.
+rz_run() {
+    local name="$1"
+    if command -v "$name" >/dev/null 2>&1; then
+        "$name"
+    elif [ -x "$RZ_SCRIPT_DIR/$name" ]; then
+        "$RZ_SCRIPT_DIR/$name"
+    elif [ -x "/usr/bin/$name" ]; then
+        "/usr/bin/$name"
+    else
+        echo -e "${YELLOW}Submenu '$name' belum terpasang di server ini.${RESET}"
+        read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+        echo
+    fi
+}
+
+rz_count() {
+    local f
+    case "$1" in
+        ssh) f="/etc/xray/ssh/.ssh.db" ;;
+        *)   f="/etc/xray/$1/.$1.db" ;;
+    esac
+    [ -f "$f" ] && grep -c '^### ' "$f" || echo 0
+}
+
+rz_service_state() {
+    if systemctl is-active --quiet "$1" 2>/dev/null; then
+        printf '%bON%b' "$GREEN" "$RESET"
+    else
+        printf '%bOFF%b' "$RED" "$RESET"
+    fi
+}
+
+show_status() {
+    clear
+    rz_header "ROODYZAIN — MENU UTAMA"
+    local domain ip_addr
+    domain="$(rz_domain 2>/dev/null || echo "-")"
+    ip_addr="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    [ -z "$ip_addr" ] && ip_addr="-"
+    echo "Domain   : $domain"
+    echo "IP       : $ip_addr"
+    echo "Tanggal  : $(date '+%Y-%m-%d %H:%M %Z')"
+    echo
+    echo "Jumlah akun:"
+    printf '  SSH          : %s\n' "$(rz_count ssh)"
+    printf '  VMess        : %s\n' "$(rz_count vmess)"
+    printf '  VLess        : %s\n' "$(rz_count vless)"
+    printf '  Trojan       : %s\n' "$(rz_count trojan)"
+    printf '  Shadowsocks  : %s\n' "$(rz_count shadowsocks)"
+    echo
+    echo "Status service:"
+    printf '  xray    : %b\n' "$(rz_service_state xray)"
+    printf '  haproxy : %b\n' "$(rz_service_state haproxy)"
+    printf '  nginx   : %b\n' "$(rz_service_state nginx)"
+    printf '  ssh     : %b\n' "$(rz_service_state ssh)"
+    printf '  dropbear: %b\n' "$(rz_service_state dropbear)"
+    rz_footer
+}
+
+service_menu() {
+    while true; do
+        clear
+        rz_header "STATUS & RESTART SERVICE"
+        for svc in xray haproxy nginx ssh dropbear; do
+            printf '  %-10s : %b\n' "$svc" "$(rz_service_state "$svc")"
+        done
+        echo
+        echo "  [1] Restart xray     [4] Restart ssh"
+        echo "  [2] Restart haproxy  [5] Restart dropbear"
+        echo "  [3] Restart nginx    [6] Restart semua service di atas"
+        echo "  [0/x] Kembali"
+        echo
+        read -r -p "Pilih [0-6/x]: " pil
+        case "$pil" in
+            1) systemctl restart xray 2>/dev/null && echo "xray direstart." || echo "Gagal restart xray." ;;
+            2) systemctl restart haproxy 2>/dev/null && echo "haproxy direstart." || echo "Gagal restart haproxy." ;;
+            3) systemctl restart nginx 2>/dev/null && echo "nginx direstart." || echo "Gagal restart nginx." ;;
+            4) systemctl restart ssh 2>/dev/null && echo "ssh direstart." || echo "Gagal restart ssh." ;;
+            5) systemctl restart dropbear 2>/dev/null && echo "dropbear direstart." || echo "Gagal restart dropbear." ;;
+            6)
+                for svc in xray haproxy nginx ssh dropbear; do
+                    systemctl restart "$svc" 2>/dev/null && echo "$svc: OK" || echo "$svc: GAGAL"
+                done
+                ;;
+            0|x|X) return ;;
+            *) echo -e "${RED}Pilihan tidak valid.${RESET}" ;;
+        esac
+        read -n 1 -s -r -p "Tekan tombol apa pun untuk lanjut..."
+        echo
+    done
+}
+
+main_menu() {
+    while true; do
+        show_status
+        echo "  [1] Kelola SSH"
+        echo "  [2] Kelola VMess"
+        echo "  [3] Kelola VLess"
+        echo "  [4] Kelola Trojan"
+        echo "  [5] Kelola Shadowsocks"
+        echo "  [6] Features"
+        echo "  [7] Status & Restart Service"
+        echo "  [x] Keluar"
+        echo
+        read -r -p "Pilih menu [1-7/x]: " pil
+        case "$pil" in
+            1) rz_run menussh ;;
+            2) rz_run menuvmess ;;
+            3) rz_run menuvless ;;
+            4) rz_run menutrojan ;;
+            5) rz_run menushadowsocks ;;
+            6) rz_run features ;;
+            7) service_menu ;;
+            x|X)
+                echo
+                echo -e "${GREEN}Terima kasih. Ketik 'menu' untuk membuka panel lagi.${RESET}"
+                exit 0
+                ;;
+            *)
+                echo -e "${RED}Pilihan tidak valid.${RESET}"
+                sleep 1
+                ;;
+        esac
+    done
+}
+
+main_menu

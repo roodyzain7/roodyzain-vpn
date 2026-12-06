@@ -1,0 +1,106 @@
+#!/bin/bash
+# ROODYZAIN — dellssh: hapus akun SSH.
+# Alur: daftar bernomor dari DB -> pilih nomor -> konfirmasi -> userdel
+# + hapus dari DB (rzlib) + hapus baris trial bila ada + hapus log akun.
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    _rz_db_file() {
+        case "$1" in
+            ssh) printf '%s' "/etc/xray/ssh/.ssh.db" ;;
+            *)   printf '%s' "/etc/xray/$1/.$1.db" ;;
+        esac
+    }
+    rz_domain() { [ -f /etc/xray/domain ] && head -n 1 /etc/xray/domain || hostname -f; }
+    rz_uuid() { cat /proc/sys/kernel/random/uuid; }
+    rz_date_plus() { date -d "+${1:-30} days" +%Y-%m-%d; }
+    rz_db_add() {
+        local f; f="$(_rz_db_file "$1")"; mkdir -p "$(dirname "$f")"; touch "$f"
+        grep -v "^### $2 " "$f" > "$f.tmp" 2>/dev/null; mv "$f.tmp" "$f"
+        printf '### %s %s %s\n' "$2" "$3" "$4" >> "$f"
+    }
+    rz_db_del() {
+        local f; f="$(_rz_db_file "$1")"; [ -f "$f" ] && sed -i "/^### $2 /d" "$f"
+    }
+    rz_db_get_exp() {
+        local f; f="$(_rz_db_file "$1")"
+        [ -f "$f" ] && awk -v u="$2" '$2 == u {print $3; exit}' "$f"
+    }
+    rz_user_exists() {
+        local f; f="$(_rz_db_file "$1")"
+        [ -f "$f" ] && grep -q "^### $2 " "$f"
+    }
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+SSH_DB="/etc/xray/ssh/.ssh.db"
+TRIAL_DB="/etc/xray/ssh/.trial.db"
+
+clear
+rz_header "HAPUS AKUN SSH"
+
+if [ ! -f "$SSH_DB" ] || [ "$(grep -c '^### ' "$SSH_DB")" -eq 0 ]; then
+    echo -e "${YELLOW}Belum ada akun SSH yang terdaftar.${RESET}"
+    read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+    echo
+    exit 0
+fi
+
+mapfile -t rows < <(grep '^### ' "$SSH_DB")
+total="${#rows[@]}"
+now="$(date +%s)"
+printf '%-4s %-20s %-12s %s\n' "No" "Username" "Expired" "Sisa"
+echo "--------------------------------------------------"
+i=1
+for line in "${rows[@]}"; do
+    u="$(echo "$line" | awk '{print $2}')"
+    e="$(echo "$line" | awk '{print $3}')"
+    e_ts="$(date -d "$e" +%s 2>/dev/null || echo 0)"
+    left=$(( (e_ts - now) / 86400 ))
+    [ "$left" -lt 0 ] && left=0
+    printf '%-4s %-20s %-12s %s hari\n' "$i" "$u" "$e" "$left"
+    i=$((i + 1))
+done
+echo
+
+while true; do
+    read -r -p "Pilih nomor akun [1-$total] atau x untuk batal: " pil
+    if [[ "$pil" =~ ^[xX]$ ]]; then
+        echo "Dibatalkan."
+        exit 0
+    elif [[ "$pil" =~ ^[0-9]+$ ]] && [ "$pil" -ge 1 ] && [ "$pil" -le "$total" ]; then
+        break
+    else
+        echo -e "${RED}Nomor tidak valid.${RESET}"
+    fi
+done
+
+user="$(echo "${rows[$((pil - 1))]}" | awk '{print $2}')"
+exp="$(echo "${rows[$((pil - 1))]}" | awk '{print $3}')"
+
+read -r -p "Yakin hapus akun '$user' (expired $exp)? [y/N]: " confirm
+if [[ ! "$confirm" =~ ^[yY]$ ]]; then
+    echo "Penghapusan dibatalkan."
+    exit 0
+fi
+
+userdel -f "$user" 2>/dev/null
+rz_db_del ssh "$user"
+[ -f "$TRIAL_DB" ] && sed -i "/^### $user /d" "$TRIAL_DB"
+rm -f "/etc/xray/log-createssh-${user}.log"
+
+echo
+echo -e "${GREEN}Akun SSH '$user' berhasil dihapus.${RESET}"
+read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+echo

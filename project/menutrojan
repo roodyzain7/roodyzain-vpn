@@ -1,0 +1,38 @@
+#!/bin/bash
+# menutrojan — Submenu akun Trojan (ROODYZAIN).
+# 1 Buat Akun, 2 Trial, 3 Perpanjang, 4 Hapus, 5 Cek Akun, 0 Kembali.
+_RZLIB="$(dirname "$0")/rzlib"
+[ -f "$_RZLIB" ] || _RZLIB="/usr/bin/rzlib"
+# shellcheck disable=SC1090
+. "$_RZLIB"
+
+DIR="$(cd "$(dirname "$0")" && pwd)"
+LABEL="Trojan"
+
+while true; do
+    clear
+    rz_header "Menu $LABEL — ROODYZAIN"
+    echo "  1) Buat Akun"
+    echo "  2) Trial (60 menit)"
+    echo "  3) Perpanjang Akun"
+    echo "  4) Hapus Akun"
+    echo "  5) Cek Akun"
+    echo "  0) Kembali"
+    echo "════════════════════════════════════════════════════════════════"
+    printf "  Pilih [0-5]: "
+    read -r pil
+    case "$pil" in
+        1) "$DIR/addtrojan" ;;
+        2) "$DIR/trialtrojan" ;;
+        3) "$DIR/renewtrojan" ;;
+        4) "$DIR/delltrojan" ;;
+        5) "$DIR/checktrojan" ;;
+        0|x|X)
+            echo "Kembali."
+            exit 0 ;;
+        *)
+            echo "Pilihan tidak valid."
+            ;;
+    esac
+    read -r -p "Tekan Enter untuk kembali ke menu..." _
+done

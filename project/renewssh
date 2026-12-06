@@ -1,0 +1,122 @@
+#!/bin/bash
+# ROODYZAIN — renewssh: perpanjang akun SSH.
+# Alur: daftar bernomor dari DB -> pilih nomor -> input tambah hari ->
+# hitung exp baru (dari exp lama; bila sudah lewat, dari hari ini) ->
+# chage -E + update DB (hapus lalu tambah lagi dengan password lama).
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    _rz_db_file() {
+        case "$1" in
+            ssh) printf '%s' "/etc/xray/ssh/.ssh.db" ;;
+            *)   printf '%s' "/etc/xray/$1/.$1.db" ;;
+        esac
+    }
+    rz_domain() { [ -f /etc/xray/domain ] && head -n 1 /etc/xray/domain || hostname -f; }
+    rz_uuid() { cat /proc/sys/kernel/random/uuid; }
+    rz_date_plus() { date -d "+${1:-30} days" +%Y-%m-%d; }
+    rz_db_add() {
+        local f; f="$(_rz_db_file "$1")"; mkdir -p "$(dirname "$f")"; touch "$f"
+        grep -v "^### $2 " "$f" > "$f.tmp" 2>/dev/null; mv "$f.tmp" "$f"
+        printf '### %s %s %s\n' "$2" "$3" "$4" >> "$f"
+    }
+    rz_db_del() {
+        local f; f="$(_rz_db_file "$1")"; [ -f "$f" ] && sed -i "/^### $2 /d" "$f"
+    }
+    rz_db_get_exp() {
+        local f; f="$(_rz_db_file "$1")"
+        [ -f "$f" ] && awk -v u="$2" '$2 == u {print $3; exit}' "$f"
+    }
+    rz_user_exists() {
+        local f; f="$(_rz_db_file "$1")"
+        [ -f "$f" ] && grep -q "^### $2 " "$f"
+    }
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+SSH_DB="/etc/xray/ssh/.ssh.db"
+
+clear
+rz_header "PERPANJANG AKUN SSH"
+
+if [ ! -f "$SSH_DB" ] || [ "$(grep -c '^### ' "$SSH_DB")" -eq 0 ]; then
+    echo -e "${YELLOW}Belum ada akun SSH yang terdaftar.${RESET}"
+    read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+    echo
+    exit 0
+fi
+
+mapfile -t rows < <(grep '^### ' "$SSH_DB")
+total="${#rows[@]}"
+now="$(date +%s)"
+printf '%-4s %-20s %-12s %s\n' "No" "Username" "Expired" "Sisa"
+echo "--------------------------------------------------"
+i=1
+for line in "${rows[@]}"; do
+    u="$(echo "$line" | awk '{print $2}')"
+    e="$(echo "$line" | awk '{print $3}')"
+    e_ts="$(date -d "$e" +%s 2>/dev/null || echo 0)"
+    left=$(( (e_ts - now) / 86400 ))
+    [ "$left" -lt 0 ] && left=0
+    printf '%-4s %-20s %-12s %s hari\n' "$i" "$u" "$e" "$left"
+    i=$((i + 1))
+done
+echo
+
+while true; do
+    read -r -p "Pilih nomor akun [1-$total] atau x untuk batal: " pil
+    if [[ "$pil" =~ ^[xX]$ ]]; then
+        echo "Dibatalkan."
+        exit 0
+    elif [[ "$pil" =~ ^[0-9]+$ ]] && [ "$pil" -ge 1 ] && [ "$pil" -le "$total" ]; then
+        break
+    else
+        echo -e "${RED}Nomor tidak valid.${RESET}"
+    fi
+done
+
+user="$(echo "${rows[$((pil - 1))]}" | awk '{print $2}')"
+old_exp="$(echo "${rows[$((pil - 1))]}" | awk '{print $3}')"
+passwd="$(echo "${rows[$((pil - 1))]}" | awk '{print $4}')"
+old_ts="$(date -d "$old_exp" +%s 2>/dev/null || echo 0)"
+days_left=$(( (old_ts - now) / 86400 ))
+echo "Akun       : $user"
+echo "Expired lama: $old_exp (sisa $days_left hari)"
+
+while true; do
+    read -r -p "Tambah masa aktif (hari): " add_days
+    if [[ "$add_days" =~ ^[0-9]+$ ]] && [ "$add_days" -ge 1 ]; then
+        break
+    fi
+    echo -e "${RED}Masukkan angka >= 1.${RESET}"
+done
+
+# Bila exp lama sudah lewat, hitung dari hari ini agar tidak makin mundur.
+if [ "$old_ts" -ge "$now" ]; then
+    new_exp="$(date -d "$old_exp +$add_days days" +%Y-%m-%d)"
+else
+    new_exp="$(rz_date_plus "$add_days")"
+fi
+
+if ! chage -E "$new_exp" "$user" 2>/dev/null; then
+    echo -e "${RED}Gagal memperbarui expiry sistem untuk '$user'.${RESET}"
+    exit 1
+fi
+rz_db_del ssh "$user"
+rz_db_add ssh "$user" "$new_exp" "$passwd"
+
+echo
+echo -e "${GREEN}Akun '$user' diperpanjang sampai $new_exp.${RESET}"
+read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+echo

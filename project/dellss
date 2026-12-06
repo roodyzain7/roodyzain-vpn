@@ -1,0 +1,34 @@
+#!/bin/bash
+# dellss — Hapus akun Shadowsocks (ROODYZAIN).
+# Tampilkan daftar bernomor -> pilih nomor -> konfirmasi -> hapus dari
+# config (ss-ws & ss-grpc) + DB utama/trial -> restart xray.
+_RZLIB="$(dirname "$0")/rzlib"
+[ -f "$_RZLIB" ] || _RZLIB="/usr/bin/rzlib"
+# shellcheck disable=SC1090
+. "$_RZLIB"
+
+PROTO="shadowsocks"
+LABEL="Shadowsocks"
+
+clear
+rz_header "Hapus Akun $LABEL"
+rz_pick_user "$PROTO" "all" || exit 1
+user="$RZ_USER"
+id="$(rz_db_get_id "$PROTO" "$user")"
+
+printf "   Hapus akun '%s'? [y/N]: " "$user"
+read -r yn
+case "$yn" in
+    y|Y) ;;
+    *) echo "Dibatalkan."; exit 0 ;;
+esac
+
+if [ -n "$id" ]; then
+    rz_xray_del "ss-ws" "$id" || echo "Peringatan: akun tidak ditemukan di ss-ws."
+    rz_xray_del "ss-grpc" "$id" || echo "Peringatan: akun tidak ditemukan di ss-grpc."
+fi
+rz_db_del "$PROTO" "$user"
+rz_xray_restart
+
+rz_footer
+echo "Akun $LABEL '$user' sudah dihapus."

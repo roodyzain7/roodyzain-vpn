@@ -1,0 +1,675 @@
+#!/bin/bash
+#
+# ROODYZAIN v1.0.0 — Installer panel VPN (Xray / SSH / OpenVPN)
+# ==============================================================
+# Installer asli, ditulis dari nol untuk Ubuntu 20.04 / 22.04.
+# Semua file konfigurasi disalin dari folder repo lokal tempat
+# setup.sh ini berada (fodder/ dan project/) — TIDAK ada unduhan
+# script dari GitHub. Yang diunduh dari internet saat instalasi
+# hanyalah:
+#   - Xray core, lewat script instal resmi XTLS
+#     (github.com/XTLS/Xray-install)
+#   - acme.sh, lewat installer resminya (get.acme.sh)
+#   - paket-paket sistem lewat apt (repo Ubuntu)
+# Tidak ada bot Telegram, tidak ada phone-home, tidak ada cek
+# lisensi, dan tidak ada kredensial/token yang di-hardcode.
+#
+# Cara pakai:
+#   bash setup.sh            (sebagai root, di dalam folder repo)
+#
+# Setelah selesai, ketik:  menu
+# Kontak: t.me/Uudhh_bot
+
+ROODYZAIN_VERSI="1.0.0"
+
+# ------------------------------------------------------------------
+# Warna + pesan
+# ------------------------------------------------------------------
+MERAH='\e[1;31m'
+HIJAU='\e[0;32m'
+KUNING='\e[1;33m'
+BIRU='\e[1;34m'
+UNGU='\e[1;35m'
+RESET='\e[0m'
+
+info()  { echo -e "${BIRU}[INFO]${RESET} $*"; }
+ok()    { echo -e "${HIJAU}[OK]${RESET} $*"; }
+peringatan() { echo -e "${KUNING}[PERHATIAN]${RESET} $*"; }
+gagal() {
+    echo -e "${MERAH}[GAGAL]${RESET} $*" >&2
+    exit 1
+}
+
+judul() {
+    echo ""
+    echo -e "${BIRU}══════════════════════════════════════════════════════════════${RESET}"
+    echo -e "${HIJAU}  $*${RESET}"
+    echo -e "${BIRU}══════════════════════════════════════════════════════════════${RESET}"
+}
+
+# Direktori repo = direktori tempat setup.sh ini berada.
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Berhenti bila ada perintah penting yang gagal.
+set -e
+set -o pipefail
+
+# ------------------------------------------------------------------
+# 1. Harus root, harus Ubuntu 20.04 / 22.04
+# ------------------------------------------------------------------
+judul "ROODYZAIN v${ROODYZAIN_VERSI} — Installer Panel VPN"
+
+if [ "$(id -u)" -ne 0 ]; then
+    gagal "Jalankan sebagai root. Coba: sudo -i lalu bash setup.sh"
+fi
+
+if [ -f /etc/os-release ]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+else
+    gagal "Tidak bisa membaca /etc/os-release — OS tidak dikenali."
+fi
+
+if [ "${ID:-}" != "ubuntu" ]; then
+    gagal "Installer ini hanya untuk Ubuntu (terdeteksi: ${ID:-?} ${VERSION_ID:-?})."
+fi
+
+case "${VERSION_ID:-}" in
+    20.04|22.04)
+        ok "Ubuntu ${VERSION_ID} terdeteksi."
+        ;;
+    *)
+        gagal "Ubuntu ${VERSION_ID:-?} belum didukung. Pakai Ubuntu 20.04 atau 22.04."
+        ;;
+esac
+
+# ------------------------------------------------------------------
+# 2. Pastikan file repo yang dibutuhkan ada (sebelum mengubah apa pun)
+# ------------------------------------------------------------------
+FILE_WAJIB=(
+    "fodder/Haproxy/haproxy.cfg"
+    "fodder/nginx/nginx.conf"
+    "fodder/nginx/xray.conf"
+    "fodder/xray/xray.json"
+    "fodder/websocket/ws.py"
+)
+
+YANG_HILANG=()
+for berkas in "${FILE_WAJIB[@]}"; do
+    if [ ! -f "${REPO_DIR}/${berkas}" ]; then
+        YANG_HILANG+=("${berkas}")
+    fi
+done
+
+if [ "${#YANG_HILANG[@]}" -gt 0 ]; then
+    echo -e "${MERAH}File berikut tidak ditemukan di folder repo (${REPO_DIR}):${RESET}" >&2
+    printf '  - %s\n' "${YANG_HILANG[@]}" >&2
+    gagal "Lengkapi dulu isi folder fodder/ sebelum instalasi."
+fi
+
+if [ ! -d "${REPO_DIR}/project" ]; then
+    gagal "Folder project/ tidak ditemukan di ${REPO_DIR}."
+fi
+
+ok "Semua file repo yang dibutuhkan tersedia."
+
+# ------------------------------------------------------------------
+# 3. Minta domain + validasi, lalu domain DNSTT
+# ------------------------------------------------------------------
+IP_VPS="$(curl -fsS --max-time 10 https://ipinfo.io/ip 2>/dev/null || true)"
+if [ -z "$IP_VPS" ]; then
+    IP_VPS="$(curl -fsS --max-time 10 https://ifconfig.me 2>/dev/null || true)"
+fi
+[ -n "$IP_VPS" ] && info "IP publik VPS ini: ${IP_VPS}"
+
+DOMAIN=""
+while [ -z "$DOMAIN" ]; do
+    read -rp "Masukkan domain utama (contoh: sg.contoh.com): " DOMAIN
+    DOMAIN="$(echo "$DOMAIN" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+    if ! [[ "$DOMAIN" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]]; then
+        peringatan "Format domain tidak valid: '${DOMAIN}'. Coba lagi."
+        DOMAIN=""
+        continue
+    fi
+    IP_DOMAIN="$(getent hosts "$DOMAIN" | awk '{print $1}' | head -n 1)"
+    if [ -n "$IP_DOMAIN" ] && [ -n "$IP_VPS" ] && [ "$IP_DOMAIN" != "$IP_VPS" ]; then
+        peringatan "Domain ${DOMAIN} mengarah ke ${IP_DOMAIN}, bukan ke IP VPS ini (${IP_VPS})."
+        peringatan "Sertifikat TLS kemungkinan besar akan GAGAL diterbitkan."
+        read -rp "Tetap lanjut dengan domain ini? [y/N] " JAWAB
+        case "$JAWAB" in
+            y|Y|ya|YA) ;;
+            *) DOMAIN=""; continue ;;
+        esac
+    elif [ -z "$IP_DOMAIN" ]; then
+        peringatan "Domain ${DOMAIN} belum bisa di-resolve dari VPS ini."
+        read -rp "Tetap lanjut? [y/N] " JAWAB
+        case "$JAWAB" in
+            y|Y|ya|YA) ;;
+            *) DOMAIN=""; continue ;;
+        esac
+    fi
+done
+info "Domain utama: ${DOMAIN}"
+
+# Domain DNSTT (butuh record NS di DNS yang menunjuk ke VPS ini).
+# Default: slow.<domain>
+read -rp "Domain DNSTT untuk SlowDNS (kosongkan = slow.${DOMAIN}): " DOMAIN_DNSTT
+DOMAIN_DNSTT="$(echo "${DOMAIN_DNSTT:-slow.${DOMAIN}}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+info "Domain DNSTT: ${DOMAIN_DNSTT}"
+info "Pastikan record NS ${DOMAIN_DNSTT} sudah menunjuk ke VPS ini."
+
+# ------------------------------------------------------------------
+# 4. apt: matikan update otomatis, perbaiki dpkg, instal paket
+# ------------------------------------------------------------------
+judul "Menyiapkan paket sistem"
+
+# Bungkus apt-get supaya dpkg tidak pernah berhenti di prompt conffile.
+apt() {
+    DEBIAN_FRONTEND=noninteractive \
+        command apt-get -o Dpkg::Options::="--force-confdef" \
+                        -o Dpkg::Options::="--force-confold" "$@"
+}
+
+# Matikan dulu timer update otomatis Ubuntu — sering memegang kunci
+# dpkg sehingga apt installer menunggu lalu mati di tengah jalan.
+systemctl stop apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+systemctl disable apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+
+# Pulihkan paket yang konfigurasinya sempat terpotong.
+dpkg --configure -a 2>/dev/null || true
+
+info "Memperbarui daftar paket..."
+apt update -y
+
+info "Menginstal paket yang dibutuhkan..."
+apt install -y \
+    curl wget socat cron iptables iptables-persistent netfilter-persistent \
+    haproxy nginx dropbear openvpn easy-rsa \
+    vnstat fail2ban jq uuid-runtime openssl git unzip zip dnsutils \
+    lsof psmisc python3 procps iproute2 ca-certificates gnupg
+
+ok "Paket sistem terinstal."
+
+# ------------------------------------------------------------------
+# 5. Direktori state, file domain/city/isp, database kosong, log
+# ------------------------------------------------------------------
+judul "Menyiapkan direktori state dan database"
+
+for d in /etc/xray /etc/xray/vmess /etc/xray/vless /etc/xray/trojan \
+         /etc/xray/shadowsocks /etc/xray/ssh /var/log/xray \
+         /etc/haproxy /etc/nginx/conf.d; do
+    mkdir -p "$d"
+done
+
+# Database akun, satu baris per akun:
+#   ### <user> <YYYY-MM-DD> <uuid-atau-password>
+# Database trial:
+#   ### <trial-xxxxxx> <epoch> <uuid>
+for proto in vmess vless trojan shadowsocks ssh; do
+    touch "/etc/xray/${proto}/.${proto}.db"
+    touch "/etc/xray/${proto}/.trial.db"
+done
+
+printf '%s\n' "$DOMAIN" > /etc/xray/domain
+
+# Kota + ISP dari ipinfo.io; bila gagal, isi "Tidak diketahui".
+KOTA="$(curl -fsS --max-time 10 https://ipinfo.io/city 2>/dev/null || true)"
+ISP="$(curl -fsS --max-time 10 https://ipinfo.io/org 2>/dev/null || true)"
+printf '%s\n' "${KOTA:-Tidak diketahui}" > /etc/xray/city
+printf '%s\n' "${ISP:-Tidak diketahui}" > /etc/xray/isp
+printf '%s\n' "$ROODYZAIN_VERSI" > /etc/xray/version
+
+touch /var/log/xray/access.log /var/log/xray/error.log
+# Log ditulis xray yang jalan sebagai root.
+chown -R root:root /var/log/xray
+chmod 755 /var/log/xray
+chmod 644 /var/log/xray/access.log /var/log/xray/error.log
+
+ok "Direktori state dan database siap."
+
+# ------------------------------------------------------------------
+# 6. Instal Xray core (script instal resmi XTLS, diunduh saat instal)
+# ------------------------------------------------------------------
+judul "Menginstal Xray core"
+
+# Xray core TIDAK dibundel di repo — diambil dari rilis resmi XTLS
+# lewat script instal resminya setiap kali setup.sh dijalankan.
+bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
+
+if [ ! -x /usr/local/bin/xray ]; then
+    gagal "Binary Xray tidak ditemukan setelah instalasi (/usr/local/bin/xray)."
+fi
+ok "Xray terinstal: $(/usr/local/bin/xray version 2>/dev/null | head -n 1)"
+
+# ------------------------------------------------------------------
+# 7. Sertifikat TLS lewat acme.sh (standalone, gabung jadi satu .pem)
+# ------------------------------------------------------------------
+judul "Menerbitkan sertifikat TLS untuk ${DOMAIN}"
+
+# acme.sh TIDAK dibundel di repo — diambil dari installer resminya.
+if [ ! -x /root/.acme.sh/acme.sh ]; then
+    info "Menginstal acme.sh..."
+    curl -fsSL https://get.acme.sh | sh
+fi
+
+# Port 80 harus kosong saat mode standalone — hentikan dulu bila ada
+# service yang sudah memakainya.
+systemctl stop haproxy nginx 2>/dev/null || true
+
+LEWATI_TERBIT=false
+if [ -f /etc/haproxy/roodyzain.pem ]; then
+    # Sertifikat lama masih berlaku >= 1 hari: jangan terbitkan ulang.
+    # (acme.sh --issue mengembalikan kode 1 dalam kondisi ini, dan itu
+    # bukan kegagalan — jadi dicek dulu di sini.)
+    if openssl x509 -in /etc/haproxy/roodyzain.pem -noout -checkend 86400 2>/dev/null; then
+        LEWATI_TERBIT=true
+        info "Sertifikat lama masih berlaku — penerbitan dilewati."
+    fi
+fi
+
+if [ "$LEWATI_TERBIT" = false ]; then
+    info "Menerbitkan sertifikat (mode standalone, ECC)..."
+    /root/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --force \
+        || gagal "Gagal menerbitkan sertifikat untuk ${DOMAIN}. Periksa: (1) domain sudah mengarah ke IP VPS ini, (2) port 80 tidak dipakai service lain, (3) firewall VPS membuka port 80."
+fi
+
+# Pasang sertifikat + perintah reload yang dipakai acme.sh tiap renew:
+# gabungkan cert + key menjadi satu file .pem untuk HAProxy.
+mkdir -p /etc/haproxy
+/root/.acme.sh/acme.sh --install-cert -d "$DOMAIN" --ecc \
+    --fullchain-file /etc/haproxy/roodyzain.crt \
+    --key-file /etc/haproxy/roodyzain.key \
+    --reloadcmd "cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem && systemctl reload haproxy" \
+    || gagal "Gagal memasang sertifikat ke /etc/haproxy/."
+
+cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem
+chmod 600 /etc/haproxy/roodyzain.pem
+ok "Sertifikat tersimpan di /etc/haproxy/roodyzain.pem"
+
+# ------------------------------------------------------------------
+# 8. Pasang config Xray (template -> config jadi, UUID fresh)
+# ------------------------------------------------------------------
+judul "Menyiapkan config Xray"
+
+# Template memakai satu UUID nol (00000000-...) sebagai identitas awal
+# di semua inbound. Ganti semuanya dengan SATU UUID baru yang sama,
+# supaya satu identitas awal berlaku di semua protokol.
+UUID_AWAL="$(cat /proc/sys/kernel/random/uuid)"
+cp "${REPO_DIR}/fodder/xray/xray.json" /etc/xray/config.json
+sed -i "s/00000000-0000-0000-0000-000000000000/${UUID_AWAL}/g" /etc/xray/config.json
+sed -i "s/__RZ_DNSTT_DOMAIN__/${DOMAIN_DNSTT}/g" /etc/xray/config.json
+chmod 644 /etc/xray/config.json
+
+# Periksa dulu config-nya valid sebelum service dinyalakan.
+if ! /usr/local/bin/xray run -test -config /etc/xray/config.json >/dev/null 2>&1; then
+    gagal "Config /etc/xray/config.json tidak valid menurut 'xray run -test'."
+fi
+ok "Config Xray valid (UUID awal fresh, domain DNSTT: ${DOMAIN_DNSTT})."
+
+# ------------------------------------------------------------------
+# 9. Pasang config HAProxy, Nginx, dan ws.py (SSH lewat WebSocket)
+# ------------------------------------------------------------------
+judul "Menyiapkan config HAProxy, Nginx, dan SSH-WS"
+
+cp "${REPO_DIR}/fodder/Haproxy/haproxy.cfg" /etc/haproxy/haproxy.cfg
+cp "${REPO_DIR}/fodder/nginx/nginx.conf" /etc/nginx/nginx.conf
+cp "${REPO_DIR}/fodder/nginx/xray.conf" /etc/nginx/conf.d/xray.conf
+cp "${REPO_DIR}/fodder/websocket/ws.py" /usr/bin/ws.py
+chmod +x /usr/bin/ws.py
+
+# Hapus config bawaan nginx yang bentrok (default site) bila ada.
+rm -f /etc/nginx/sites-enabled/default
+
+ok "Config HAProxy, Nginx, dan ws.py terpasang."
+
+# ------------------------------------------------------------------
+# 10. Unit systemd: salin dari fodder/systemd, lengkapi bila kosong
+# ------------------------------------------------------------------
+judul "Menyiapkan service systemd"
+
+UNIT_DISALIN=()
+if ls "${REPO_DIR}/fodder/systemd/"*.service >/dev/null 2>&1; then
+    for unit in "${REPO_DIR}"/fodder/systemd/*.service; do
+        cp "$unit" /etc/systemd/system/
+        UNIT_DISALIN+=("$(basename "$unit")")
+    done
+fi
+
+# Bila fodder belum menyediakan unit ws, buat yang sederhana di sini.
+# ws.py tanpa argumen sudah mendengar di 127.0.0.1:10015 (path /rzssh
+# diatur HAProxy) — jadi unit ini cukup memanggilnya langsung.
+if [ ! -f /etc/systemd/system/ws.service ]; then
+    cat > /etc/systemd/system/ws.service <<'EOF'
+[Unit]
+Description=ROODYZAIN SSH WebSocket bridge (ws.py)
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/bin/ws.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    UNIT_DISALIN+=("ws.service")
+fi
+
+# Bila fodder belum menyediakan unit xray, buat yang sederhana di sini.
+# Xray jalan sebagai root (cocok dengan unit fodder/systemd/xray.service).
+# Root bisa bind port 53 (DNSTT) tanpa capability tambahan.
+if [ ! -f /etc/systemd/system/xray.service ]; then
+    cat > /etc/systemd/system/xray.service <<'EOF'
+[Unit]
+Description=ROODYZAIN Xray service
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/local/bin/xray run -config /etc/xray/config.json
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    UNIT_DISALIN+=("xray.service")
+fi
+
+systemctl daemon-reload
+ok "Unit systemd siap: ${UNIT_DISALIN[*]}"
+
+# ------------------------------------------------------------------
+# 11. Dropbear (109/143), SSH (22), dan OpenVPN (1194)
+# ------------------------------------------------------------------
+judul "Menyiapkan Dropbear, SSH, dan OpenVPN"
+
+# --- Dropbear ---
+# Utamakan file fodder (sumber kebenaran); bila tidak ada, tulis inline.
+if [ -f "${REPO_DIR}/fodder/dropbear/dropbear" ]; then
+    cp "${REPO_DIR}/fodder/dropbear/dropbear" /etc/default/dropbear
+elif [ -f /etc/default/dropbear ]; then
+    cat > /etc/default/dropbear <<'EOF'
+NO_START=0
+DROPBEAR_PORT=109
+DROPBEAR_EXTRA_ARGS="-p 143"
+DROPBEAR_BANNER=""
+EOF
+fi
+# Banner SSH dari fodder (bila ada).
+if [ -f "${REPO_DIR}/fodder/examples/banner" ]; then
+    mkdir -p /etc/dropbear
+    cp "${REPO_DIR}/fodder/examples/banner" /etc/dropbear/banner
+fi
+
+# --- SSH mentah port 22 ---
+mkdir -p /run/sshd
+if [ -f /etc/ssh/sshd_config ]; then
+    # Pastikan SSH tetap mendengar di port 22 (tanpa menimpa setting
+    # lain yang sudah ada di file).
+    if ! grep -qE '^[[:space:]]*Port[[:space:]]+22([[:space:]]|$)' /etc/ssh/sshd_config; then
+        echo "Port 22" >> /etc/ssh/sshd_config
+    fi
+fi
+
+# --- OpenVPN ---
+# PKI dibuat dengan easy-rsa (batch, tanpa prompt). Config server
+# diutamakan dari fodder/openvpn/server.conf (TCP); bila tidak ada,
+# ditulis inline (UDP) sebagai cadangan.
+info "Membuat PKI OpenVPN (easy-rsa)..."
+rm -rf /etc/openvpn/easy-rsa
+cp -r /usr/share/easy-rsa /etc/openvpn/easy-rsa
+cd /etc/openvpn/easy-rsa
+export EASYRSA_BATCH=1
+export EASYRSA_REQ_CN="ROODYZAIN-CA"
+./easyrsa init-pki >/dev/null 2>&1
+./easyrsa build-ca nopass >/dev/null 2>&1
+./easyrsa build-server-full server nopass >/dev/null 2>&1
+./easyrsa gen-dh >/dev/null 2>&1
+openvpn --genkey secret /etc/openvpn/ta.key
+cd "$REPO_DIR"
+
+mkdir -p /etc/openvpn/server
+if [ -f "${REPO_DIR}/fodder/openvpn/server.conf" ]; then
+    cp /etc/openvpn/easy-rsa/pki/ca.crt /etc/openvpn/server/ca.crt
+    cp /etc/openvpn/easy-rsa/pki/issued/server.crt /etc/openvpn/server/server.crt
+    cp /etc/openvpn/easy-rsa/pki/private/server.key /etc/openvpn/server/server.key
+    cp /etc/openvpn/easy-rsa/pki/dh.pem /etc/openvpn/server/dh.pem
+    cp /etc/openvpn/ta.key /etc/openvpn/server/ta.key
+    cp "${REPO_DIR}/fodder/openvpn/server.conf" /etc/openvpn/server/server.conf
+else
+    cat > /etc/openvpn/server/server.conf <<'EOF'
+port 1194
+proto udp
+dev tun
+ca /etc/openvpn/easy-rsa/pki/ca.crt
+cert /etc/openvpn/easy-rsa/pki/issued/server.crt
+key /etc/openvpn/easy-rsa/pki/private/server.key
+dh /etc/openvpn/easy-rsa/pki/dh.pem
+tls-auth /etc/openvpn/ta.key 0
+topology subnet
+server 10.8.0.0 255.255.255.0
+ifconfig-pool-persist /var/log/openvpn-ipp.txt
+push "redirect-gateway def1 bypass-dhcp"
+push "dhcp-option DNS 1.1.1.1"
+push "dhcp-option DNS 8.8.8.8"
+keepalive 10 120
+cipher AES-256-GCM
+auth SHA256
+user nobody
+group nogroup
+persist-key
+persist-tun
+status /var/log/openvpn-status.log
+verb 3
+explicit-exit-notify 1
+EOF
+fi
+OPENVPN_SIAP=true
+ok "Dropbear (109/143), SSH (22), dan OpenVPN (1194/TCP) siap."
+
+# ------------------------------------------------------------------
+# 12. Sysctl + iptables (buka port yang dipakai)
+# ------------------------------------------------------------------
+judul "Mengatur sysctl dan firewall"
+
+# Bila fodder/sysctl berisi file, pakai itu; kalau tidak, tulis
+# nilai bawaan: IP forwarding (untuk OpenVPN) + buffer UDP.
+if ls "${REPO_DIR}/fodder/sysctl/"* >/dev/null 2>&1; then
+    cp "${REPO_DIR}"/fodder/sysctl/* /etc/sysctl.d/
+else
+    cat > /etc/sysctl.d/99-roodyzain.conf <<'EOF'
+net.ipv4.ip_forward=1
+net.ipv6.conf.all.forwarding=1
+net.core.rmem_max=26214400
+net.core.wmem_max=26214400
+net.core.rmem_default=26214400
+net.core.wmem_default=26214400
+net.ipv4.udp_mem=102400 873800 26214400
+EOF
+fi
+sysctl --system >/dev/null 2>&1 || true
+
+# Buka port yang dipakai ROODYZAIN (tambah bila belum ada), lalu simpan
+# supaya aturan bertahan setelah reboot.
+tambah_aturan() { # tambah_aturan <proto> <port>
+    local proto="$1" port="$2"
+    if ! iptables -C INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null; then
+        iptables -I INPUT -p "$proto" --dport "$port" -j ACCEPT
+    fi
+}
+for p in 22 80 443 8080 109 143; do tambah_aturan tcp "$p"; done
+tambah_aturan tcp 53
+tambah_aturan udp 53
+tambah_aturan udp 1194
+for p in 7100 7200 7300; do tambah_aturan udp "$p"; done
+# Port 7100/7200/7300 untuk UDP Custom / BadVPN (dipasang di langkah 12b).
+netfilter-persistent save >/dev/null 2>&1 || true
+ok "Sysctl dan firewall siap."
+
+# ------------------------------------------------------------------
+# 12b. UDP Custom + BadVPN (opsional, best-effort — gagal = dilewati)
+# ------------------------------------------------------------------
+judul "Menyiapkan UDP Custom dan BadVPN (opsional)"
+
+# --- UDP Custom ---
+# Biner resmi proyek http-custom/udp-custom (dipakai HTTP Custom).
+# Diunduh dari path proyek itu dan diverifikasi SHA-256 yang dicatat
+# di sini. Bila checksum berubah (upstream merilis build baru),
+# instalasi dilewati dengan peringatan — perbarui checksum ini manual.
+UDP_CUSTOM_URL="https://raw.githubusercontent.com/http-custom/udp-custom/main/bin/udp-custom-linux-amd64"
+UDP_CUSTOM_SHA256="2a1b5584c7947feb5a02e847e09795751024f63ce7137a353c2b9c2a4282d636"
+if [ ! -x /usr/bin/udp-custom ]; then
+    if curl -fsSL -o /tmp/udp-custom "$UDP_CUSTOM_URL" 2>/dev/null \
+        && [ "$(sha256sum /tmp/udp-custom 2>/dev/null | awk '{print $1}')" = "$UDP_CUSTOM_SHA256" ]; then
+        install -m 755 /tmp/udp-custom /usr/bin/udp-custom
+        ok "udp-custom terpasang."
+    else
+        peringatan "udp-custom gagal diunduh/diverifikasi (checksum mungkin berubah) — service udp-custom dilewati."
+    fi
+    rm -f /tmp/udp-custom
+fi
+
+# --- BadVPN (badvpn-udpgw) ---
+# Tidak ada paket distro (Ubuntu 20.04/22.04 tidak menyediakan badvpn)
+# dan tidak ada rilis biner resmi yang terverifikasi, jadi jalannya
+# build dari source proyek ambrop72/badvpn. Opt-in via variabel:
+#   RZ_INSTALL_BADVPN=1 bash setup.sh
+# Build butuh git + cmake + build-essential dan butuh beberapa menit.
+if [ "${RZ_INSTALL_BADVPN:-0}" = "1" ] && [ ! -x /usr/bin/badvpn-udpgw ]; then
+    info "Membangun badvpn-udpgw dari source (opsional)..."
+    if apt install -y git cmake build-essential >/dev/null 2>&1 \
+        && rm -rf /tmp/badvpn-src \
+        && git clone --depth 1 https://github.com/ambrop72/badvpn /tmp/badvpn-src >/dev/null 2>&1 \
+        && mkdir -p /tmp/badvpn-src/build && cd /tmp/badvpn-src/build \
+        && cmake .. -DBUILD_NOTHING_BY_DEFAULT=1 -DBUILD_UDPGW=1 >/dev/null 2>&1 \
+        && make -j"$(nproc)" badvpn-udpgw >/dev/null 2>&1 \
+        && install -m 755 "$(find . -name badvpn-udpgw -type f | head -1)" /usr/bin/badvpn-udpgw; then
+        ok "badvpn-udpgw terpasang (build dari source)."
+    else
+        peringatan "Build badvpn-udpgw gagal — service BadVPN dilewati."
+    fi
+    cd "$REPO_DIR" || true
+    rm -rf /tmp/badvpn-src
+fi
+
+# ------------------------------------------------------------------
+# 13. Cron: exp, autokill, logclear, backup, renew sertifikat
+# ------------------------------------------------------------------
+judul "Menyiapkan cron"
+
+cat > /etc/cron.d/roodyzain <<'EOF'
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# Hapus akun yang sudah expired — tiap 5 menit.
+*/5 * * * * root /usr/bin/exp >/dev/null 2>&1
+# Matikan koneksi akun yang melebihi batas (multi-login) — tiap 5 menit.
+*/5 * * * * root /usr/bin/autokill >/dev/null 2>&1
+# Bersihkan log — tiap hari jam 00:00.
+0 0 * * * root /usr/bin/logclear >/dev/null 2>&1
+# Backup database akun — tiap Minggu jam 03:00.
+0 3 * * 0 root /usr/bin/backup backup >/dev/null 2>&1
+# Perbarui sertifikat acme.sh, gabung ulang .pem, reload HAProxy — tiap hari jam 01:00.
+0 1 * * * root /root/.acme.sh/acme.sh --cron --home /root/.acme.sh >/dev/null 2>&1; cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem 2>/dev/null; systemctl reload haproxy >/dev/null 2>&1 || true
+EOF
+chmod 644 /etc/cron.d/roodyzain
+systemctl enable cron >/dev/null 2>&1 || true
+systemctl restart cron >/dev/null 2>&1 || true
+ok "Cron /etc/cron.d/roodyzain terpasang."
+
+# ------------------------------------------------------------------
+# 14. Pasang script project/ ke /usr/bin (menu, addssh, dsb.)
+# ------------------------------------------------------------------
+judul "Memasang script project ke /usr/bin"
+
+# Sama seperti yang dilakukan menu.sh — disalin dari folder repo lokal,
+# bukan diunduh dari internet.
+JUMLAH=0
+for berkas in "${REPO_DIR}"/project/*; do
+    [ -f "$berkas" ] || continue
+    cp "$berkas" "/usr/bin/$(basename "$berkas")"
+    chmod +x "/usr/bin/$(basename "$berkas")"
+    JUMLAH=$((JUMLAH + 1))
+done
+ok "${JUMLAH} script project terpasang di /usr/bin."
+
+# ------------------------------------------------------------------
+# 15. Nyalakan semua service — gagal di satu service = instalasi gagal
+# ------------------------------------------------------------------
+judul "Menyalakan service"
+
+LAYANAN=(
+    "xray.service"
+    "haproxy.service"
+    "nginx.service"
+    "dropbear.service"
+    "ssh.service"
+    "ws.service"
+)
+if [ "${OPENVPN_SIAP:-false}" = true ]; then
+    LAYANAN+=("openvpn@server.service")
+fi
+
+for svc in "${LAYANAN[@]}"; do
+    echo -ne "Menyalakan ${svc}...\r"
+    if ! systemctl enable "$svc" >/dev/null 2>&1; then
+        gagal "systemctl enable ${svc} gagal. Periksa: journalctl -u ${svc} -n 50"
+    fi
+    if ! systemctl restart "$svc" >/dev/null 2>&1; then
+        gagal "systemctl restart ${svc} gagal. Periksa: systemctl status ${svc} --no-pager ; journalctl -u ${svc} -n 50"
+    fi
+done
+
+# fail2ban: best-effort, bukan penentu sukses instalasi.
+systemctl enable fail2ban >/dev/null 2>&1 || true
+systemctl restart fail2ban >/dev/null 2>&1 || true
+
+# UDP Custom + BadVPN: nyalakan hanya bila binernya ada (best-effort).
+if [ -x /usr/bin/udp-custom ]; then
+    systemctl enable udp-custom.service >/dev/null 2>&1 || true
+    systemctl restart udp-custom.service >/dev/null 2>&1 || peringatan "udp-custom.service gagal start."
+fi
+if [ -x /usr/bin/badvpn-udpgw ]; then
+    for p in 7100 7200 7300; do
+        systemctl enable "badvpn-${p}.service" >/dev/null 2>&1 || true
+        systemctl restart "badvpn-${p}.service" >/dev/null 2>&1 || peringatan "badvpn-${p}.service gagal start."
+    done
+fi
+
+ok "Semua service berjalan."
+
+# ------------------------------------------------------------------
+# 16. Ringkasan selesai
+# ------------------------------------------------------------------
+clear
+echo -e "${HIJAU}══════════════════════════════════════════════════════════════${RESET}"
+echo -e "${HIJAU}        ROODYZAIN v${ROODYZAIN_VERSI} — INSTALASI SELESAI        ${RESET}"
+echo -e "${HIJAU}══════════════════════════════════════════════════════════════${RESET}"
+echo ""
+echo -e "  Domain        : ${BIRU}${DOMAIN}${RESET}"
+echo -e "  Domain DNSTT  : ${BIRU}${DOMAIN_DNSTT}${RESET}  (buat record NS ke VPS ini)"
+echo -e "  Kota / ISP    : $(cat /etc/xray/city) / $(cat /etc/xray/isp)"
+echo ""
+echo -e "  Port yang dipakai:"
+echo -e "    HAProxy     : 80, 443, 8080"
+echo -e "    Xray WS     : 10001 (vmess)  10002 (vless)  10003 (trojan)  10004 (ss)"
+echo -e "    Xray gRPC   : 10005 (vmess)  10006 (vless)  10007 (trojan)  10008 (ss)"
+echo -e "    Nginx       : 1010 (WS)  1013 (gRPC)"
+echo -e "    SSH-WS      : 10015  (path /rzssh)"
+echo -e "    DNSTT       : 53 (UDP)"
+echo -e "    SSH         : 22     Dropbear: 109, 143"
+echo -e "    OpenVPN     : 1194 (TCP)"
+echo -e "    UDP cadang  : 7100, 7200, 7300"
+echo ""
+echo -e "  Sertifikat    : /etc/haproxy/roodyzain.pem (auto-renew via cron jam 01:00)"
+echo -e "  Database akun : /etc/xray/{vmess,vless,trojan,shadowsocks,ssh}/"
+echo ""
+echo -e "  Buka menu admin dengan perintah:  ${HIJAU}menu${RESET}"
+echo ""
+echo -e "  Kontak: ${UNGU}t.me/Uudhh_bot${RESET}"
+echo -e "${HIJAU}══════════════════════════════════════════════════════════════${RESET}"

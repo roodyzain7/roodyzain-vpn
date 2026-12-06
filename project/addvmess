@@ -1,0 +1,42 @@
+#!/bin/bash
+# addvmess — Buat akun VMess baru (ROODYZAIN).
+# Alur: prompt nama + masa aktif -> validasi -> UUID -> sisip ke
+# inbound vmess-ws & vmess-grpc -> simpan DB -> restart xray -> CEK AKUN.
+_RZLIB="$(dirname "$0")/rzlib"
+[ -f "$_RZLIB" ] || _RZLIB="/usr/bin/rzlib"
+# shellcheck disable=SC1090
+. "$_RZLIB"
+
+PROTO="vmess"
+LABEL="VMess"
+
+clear
+rz_header "Tambah Akun $LABEL"
+rz_prompt_user "$PROTO" || exit 1
+user="$RZ_USER"
+
+id="$(rz_uuid)"
+echo "   User ID     : $id"
+
+rz_prompt_days || exit 1
+exp="$(rz_date_plus "$RZ_DAYS")"
+
+if ! rz_xray_add "vmess-ws" "$(rz_client_json "$PROTO" "$user" "$id")"; then
+    echo "Gagal menambah akun ke inbound vmess-ws."
+    exit 1
+fi
+if ! rz_xray_add "vmess-grpc" "$(rz_client_json "$PROTO" "$user" "$id")"; then
+    echo "Gagal menambah akun ke inbound vmess-grpc."
+    rz_xray_del "vmess-ws" "$id" >/dev/null 2>&1 || true
+    exit 1
+fi
+
+rz_db_add "$PROTO" "$user" "$exp" "$id"
+rz_xray_restart
+
+clear
+mkdir -p "/etc/xray/$PROTO"
+rz_show_account "$PROTO" "$user" "$id" "$exp" \
+    | tee "/etc/xray/$PROTO/log-create-$user.log"
+rz_footer
+echo "Akun $LABEL '$user' berhasil dibuat (berlaku sampai $exp)."

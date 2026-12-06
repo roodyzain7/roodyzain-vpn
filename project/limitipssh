@@ -1,0 +1,130 @@
+#!/bin/bash
+# ROODYZAIN — limitipssh: pantau jumlah IP unik per user SSH.
+# Sumber: /var/log/auth.log (atau /var/log/secure) — baris
+# "Accepted password for <user> from <IP>" (sshd) dan
+# "Password auth succeeded for '<user>' from <IP>" (dropbear).
+# Batas disimpan di /etc/xray/limitipssh.db, format "<user> <batas>".
+# Bila user melebihi batas, HANYA tulis peringatan ke
+# /var/log/xray/limitipssh.log — akun TIDAK dihapus otomatis.
+# `limitipssh scan` = sekali pindai (untuk cron); tanpa argumen = menu.
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+LIMIT_DB="/etc/xray/limitipssh.db"
+WARN_LOG="/var/log/xray/limitipssh.log"
+SSH_DB="/etc/xray/ssh/.ssh.db"
+
+auth_log() {
+    if [ -f /var/log/auth.log ]; then echo /var/log/auth.log;
+    elif [ -f /var/log/secure ]; then echo /var/log/secure;
+    else echo ""; fi
+}
+
+# IP unik yang pernah login untuk satu user (dari sshd + dropbear).
+count_ips() {
+    local user="$1" log
+    log="$(auth_log)"
+    [ -n "$log" ] || { echo 0; return; }
+    {
+        grep -i "sshd.*Accepted password for $user from" "$log" 2>/dev/null \
+            | grep -oP 'from \K[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+'
+        grep -i "dropbear.*Password auth succeeded for '$user' from" "$log" 2>/dev/null \
+            | grep -oP 'from \K[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+'
+    } | sort -u | wc -l
+}
+
+scan_limits() {
+    local log; log="$(auth_log)"
+    mkdir -p "$(dirname "$WARN_LOG")"
+    touch "$LIMIT_DB" 2>/dev/null
+    if [ -z "$log" ]; then
+        echo -e "${RED}Log auth tidak ditemukan (auth.log/secure).${RESET}"
+        return 1
+    fi
+    if [ ! -f "$SSH_DB" ]; then
+        echo -e "${YELLOW}Belum ada akun SSH.${RESET}"
+        return 0
+    fi
+    local over=0
+    while IFS= read -r user; do
+        [ -z "$user" ] && continue
+        local limit ips
+        limit="$(awk -v u="$user" '$1 == u {print $2; exit}' "$LIMIT_DB" 2>/dev/null)"
+        [ -z "$limit" ] && limit=0
+        ips="$(count_ips "$user")"
+        if [ "$limit" -gt 0 ] && [ "$ips" -gt "$limit" ]; then
+            printf '%s OVERLIMIT user=%s ips=%s limit=%s\n' \
+                "$(date '+%Y-%m-%d %H:%M:%S')" "$user" "$ips" "$limit" >> "$WARN_LOG"
+            echo -e "${RED}LEBIH: $user — $ips IP (batas $limit)${RESET}"
+            over=$((over + 1))
+        else
+            echo "OK: $user — $ips IP (batas ${limit:-tanpa batas})"
+        fi
+    done < <(grep '^### ' "$SSH_DB" | awk '{print $2}' | sort -u)
+    echo
+    if [ "$over" -gt 0 ]; then
+        echo -e "${YELLOW}$over user melebihi batas. Peringatan ditulis ke $WARN_LOG. Akun tidak dihapus otomatis.${RESET}"
+    else
+        echo -e "${GREEN}Tidak ada user yang melebihi batas.${RESET}"
+    fi
+}
+
+set_limit() {
+    read -r -p "Username: " user
+    [ -z "$user" ] && { echo -e "${RED}Username kosong.${RESET}"; return; }
+    read -r -p "Batas IP (0 = tanpa batas): " limit
+    [[ "$limit" =~ ^[0-9]+$ ]] || { echo -e "${RED}Batas harus angka.${RESET}"; return; }
+    mkdir -p "$(dirname "$LIMIT_DB")"; touch "$LIMIT_DB"
+    grep -v "^$user " "$LIMIT_DB" > "$LIMIT_DB.tmp" 2>/dev/null; mv "$LIMIT_DB.tmp" "$LIMIT_DB"
+    printf '%s %s\n' "$user" "$limit" >> "$LIMIT_DB"
+    echo -e "${GREEN}Batas IP SSH '$user' diset ke $limit.${RESET}"
+}
+
+list_limits() {
+    rz_header "BATAS IP SSH"
+    if [ -s "$LIMIT_DB" ]; then
+        printf '%-20s %s\n' "Username" "Batas IP"
+        echo "------------------------------"
+        sort "$LIMIT_DB" | while read -r u l; do printf '%-20s %s\n' "$u" "$l"; done
+    else
+        echo "Belum ada batas yang diset."
+    fi
+    rz_footer
+}
+
+if [ "$1" = "scan" ]; then
+    scan_limits
+    exit $?
+fi
+
+while true; do
+    clear
+    rz_header "LIMIT IP — SSH"
+    echo "  [1] Pindai sekarang (cek semua user)"
+    echo "  [2] Set batas IP user"
+    echo "  [3] Lihat daftar batas"
+    echo "  [0/x] Kembali"
+    echo
+    read -r -p "Pilih [1-3/0/x]: " pil
+    case "$pil" in
+        1) scan_limits; read -n 1 -s -r -p "Tekan tombol apa pun..."; echo ;;
+        2) set_limit; read -n 1 -s -r -p "Tekan tombol apa pun..."; echo ;;
+        3) list_limits; read -n 1 -s -r -p "Tekan tombol apa pun..."; echo ;;
+        0|x|X) exit 0 ;;
+        *) echo -e "${RED}Pilihan tidak valid.${RESET}"; sleep 1 ;;
+    esac
+done

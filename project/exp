@@ -1,0 +1,149 @@
+#!/bin/bash
+# ROODYZAIN — exp: hapus akun yang sudah expired (biasanya via cron harian).
+# - Xray (vmess/vless/trojan/shadowsocks): exp < hari ini -> hapus dari
+#   config via rz_xray_del bila fungsi itu tersedia di rzlib; bila tidak
+#   tersedia, hapus dari DB saja dan catat di log bahwa config masih
+#   perlu dibersihkan manual.
+# - SSH: exp < hari ini -> userdel + hapus dari DB.
+# - Trial SSH: epoch di /etc/xray/ssh/.trial.db sudah lewat -> userdel
+#   + hapus dari .trial.db dan DB SSH.
+# Semua tindakan dicatat ke /var/log/xray/exp.log. Bila ada akun Xray
+# yang dihapus, service xray direstart sekali di akhir.
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    _rz_db_file() {
+        case "$1" in
+            ssh) printf '%s' "/etc/xray/ssh/.ssh.db" ;;
+            *)   printf '%s' "/etc/xray/$1/.$1.db" ;;
+        esac
+    }
+    rz_domain() { [ -f /etc/xray/domain ] && head -n 1 /etc/xray/domain || hostname -f; }
+    rz_uuid() { cat /proc/sys/kernel/random/uuid; }
+    rz_date_plus() { date -d "+${1:-30} days" +%Y-%m-%d; }
+    rz_db_add() {
+        local f; f="$(_rz_db_file "$1")"; mkdir -p "$(dirname "$f")"; touch "$f"
+        grep -v "^### $2 " "$f" > "$f.tmp" 2>/dev/null; mv "$f.tmp" "$f"
+        printf '### %s %s %s\n' "$2" "$3" "$4" >> "$f"
+    }
+    rz_db_del() {
+        local f; f="$(_rz_db_file "$1")"; [ -f "$f" ] && sed -i "/^### $2 /d" "$f"
+    }
+    rz_db_get_exp() {
+        local f; f="$(_rz_db_file "$1")"
+        [ -f "$f" ] && awk -v u="$2" '$2 == u {print $3; exit}' "$f"
+    }
+    rz_user_exists() {
+        local f; f="$(_rz_db_file "$1")"
+        [ -f "$f" ] && grep -q "^### $2 " "$f"
+    }
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+fi
+
+EXP_LOG="/var/log/xray/exp.log"
+SSH_DB="/etc/xray/ssh/.ssh.db"
+TRIAL_DB="/etc/xray/ssh/.trial.db"
+TODAY="$(date +%Y-%m-%d)"
+TODAY_TS="$(date -d "$TODAY" +%s)"
+NOW_TS="$(date +%s)"
+XRAY_REMOVED=0
+TOTAL_REMOVED=0
+
+mkdir -p "$(dirname "$EXP_LOG")"
+log() {
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$EXP_LOG"
+    echo "$1"
+}
+
+# --- Xray: satu protokol ---
+expire_xray_proto() {
+    local proto="$1"
+    local db="/etc/xray/$proto/.$proto.db"
+    [ -f "$db" ] || return 0
+    while IFS= read -r line; do
+        local user exp exp_ts
+        user="$(echo "$line" | awk '{print $2}')"
+        exp="$(echo "$line" | awk '{print $3}')"
+        [ -z "$user" ] || [ -z "$exp" ] && continue
+        exp_ts="$(date -d "$exp" +%s 2>/dev/null || echo 0)"
+        if [ "$exp_ts" -lt "$TODAY_TS" ]; then
+            # rz_xray_del <tag> <id>: tag inbound Xray ("<proto>-ws" /
+            # "<proto>-grpc", ss memakai "ss-ws"/"ss-grpc"), id = UUID /
+            # password dari kolom ke-4 baris DB (bukan username).
+            if type rz_xray_del >/dev/null 2>&1; then
+                local cid tag_base
+                cid="$(echo "$line" | awk '{print $4}')"
+                tag_base="$proto"; [ "$proto" = "shadowsocks" ] && tag_base="ss"
+                if [ -n "$cid" ]; then
+                    rz_xray_del "${tag_base}-ws" "$cid" 2>/dev/null || true
+                    rz_xray_del "${tag_base}-grpc" "$cid" 2>/dev/null || true
+                else
+                    log "PERHATIAN: $proto/$user tidak punya id di DB — config tidak dibersihkan."
+                fi
+            else
+                # rz_xray_del tidak tersedia: hapus dari DB saja.
+                log "PERHATIAN: rz_xray_del tidak ada — $proto/$user hanya dihapus dari DB, bersihkan config manual."
+            fi
+            rz_db_del "$proto" "$user"
+            rm -f "/etc/xray/$proto/log-create-${user}.log"
+            log "EXPIRED $proto user=$user exp=$exp"
+            XRAY_REMOVED=1
+            TOTAL_REMOVED=$((TOTAL_REMOVED + 1))
+        fi
+    done < <(grep '^### ' "$db")
+}
+
+for proto in vmess vless trojan shadowsocks; do
+    expire_xray_proto "$proto"
+done
+
+# --- SSH ---
+if [ -f "$SSH_DB" ]; then
+    while IFS= read -r line; do
+        user="$(echo "$line" | awk '{print $2}')"
+        exp="$(echo "$line" | awk '{print $3}')"
+        [ -z "$user" ] || [ -z "$exp" ] && continue
+        exp_ts="$(date -d "$exp" +%s 2>/dev/null || echo 0)"
+        if [ "$exp_ts" -lt "$TODAY_TS" ]; then
+            userdel -f "$user" 2>/dev/null
+            rz_db_del ssh "$user"
+            rm -f "/etc/xray/log-createssh-${user}.log"
+            log "EXPIRED ssh user=$user exp=$exp"
+            TOTAL_REMOVED=$((TOTAL_REMOVED + 1))
+        fi
+    done < <(grep '^### ' "$SSH_DB")
+fi
+
+# --- Trial SSH (berdasarkan epoch, bukan tanggal) ---
+if [ -f "$TRIAL_DB" ]; then
+    while IFS= read -r line; do
+        user="$(echo "$line" | awk '{print $2}')"
+        epoch="$(echo "$line" | awk '{print $3}')"
+        [ -z "$user" ] || [ -z "$epoch" ] && continue
+        if [[ "$epoch" =~ ^[0-9]+$ ]] && [ "$epoch" -le "$NOW_TS" ]; then
+            userdel -f "$user" 2>/dev/null
+            sed -i "/^### $user /d" "$TRIAL_DB"
+            rz_db_del ssh "$user"
+            rm -f "/etc/xray/log-createssh-${user}.log"
+            log "EXPIRED trial user=$user epoch=$epoch"
+            TOTAL_REMOVED=$((TOTAL_REMOVED + 1))
+        fi
+    done < <(grep '^### ' "$TRIAL_DB")
+fi
+
+if [ "$XRAY_REMOVED" -eq 1 ]; then
+    systemctl restart xray 2>/dev/null || log "PERHATIAN: gagal restart xray setelah penghapusan."
+fi
+
+log "SELESAI: $TOTAL_REMOVED akun expired dihapus."
+echo "Total akun expired yang dihapus: $TOTAL_REMOVED (log: $EXP_LOG)"

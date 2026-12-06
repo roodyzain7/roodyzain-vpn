@@ -1,0 +1,44 @@
+#!/bin/bash
+# addss — Buat akun Shadowsocks baru (ROODYZAIN).
+# Alur: prompt nama + masa aktif -> validasi -> password acak 16 karakter
+# (method aes-128-gcm) -> sisip ke inbound ss-ws & ss-grpc -> simpan DB
+# -> restart xray -> CEK AKUN.
+_RZLIB="$(dirname "$0")/rzlib"
+[ -f "$_RZLIB" ] || _RZLIB="/usr/bin/rzlib"
+# shellcheck disable=SC1090
+. "$_RZLIB"
+
+PROTO="shadowsocks"
+LABEL="Shadowsocks"
+
+clear
+rz_header "Tambah Akun $LABEL"
+rz_prompt_user "$PROTO" || exit 1
+user="$RZ_USER"
+
+id="$(rz_random_pass)"
+echo "   Password    : $id"
+echo "   Method      : $RZ_SS_METHOD"
+
+rz_prompt_days || exit 1
+exp="$(rz_date_plus "$RZ_DAYS")"
+
+if ! rz_xray_add "ss-ws" "$(rz_client_json "$PROTO" "$user" "$id")"; then
+    echo "Gagal menambah akun ke inbound ss-ws."
+    exit 1
+fi
+if ! rz_xray_add "ss-grpc" "$(rz_client_json "$PROTO" "$user" "$id")"; then
+    echo "Gagal menambah akun ke inbound ss-grpc."
+    rz_xray_del "ss-ws" "$id" >/dev/null 2>&1 || true
+    exit 1
+fi
+
+rz_db_add "$PROTO" "$user" "$exp" "$id"
+rz_xray_restart
+
+clear
+mkdir -p "/etc/xray/$PROTO"
+rz_show_account "$PROTO" "$user" "$id" "$exp" \
+    | tee "/etc/xray/$PROTO/log-create-$user.log"
+rz_footer
+echo "Akun $LABEL '$user' berhasil dibuat (berlaku sampai $exp)."

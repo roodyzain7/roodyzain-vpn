@@ -1,0 +1,16 @@
+# ROODYZAIN - BadVPN UDP gateway 7300 (UDP Custom / SSH UDP)
+[Unit]
+Description=ROODYZAIN BadVPN UDP gateway 7300
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/badvpn-udpgw --listen-addr 127.0.0.1:7300 --max-clients 1000
+Restart=always
+RestartSec=3
+LimitNPROC=10000
+LimitNOFILE=1000000
+
+[Install]
+WantedBy=multi-user.target

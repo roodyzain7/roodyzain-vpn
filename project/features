@@ -1,0 +1,88 @@
+#!/bin/bash
+# ROODYZAIN — features: submenu fitur/operasi.
+# 1 Limit IP (Xray)  2 Limit IP SSH  3 Kuota  4 Autokill  5 Cek Expired
+# 6 Backup/Restore  7 Ganti Domain  8 Bersihkan Log  9 Restart Semua Service
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+
+rz_run() {
+    local name="$1"; shift
+    if command -v "$name" >/dev/null 2>&1; then
+        "$name" "$@"
+    elif [ -x "$RZ_SCRIPT_DIR/$name" ]; then
+        "$RZ_SCRIPT_DIR/$name" "$@"
+    elif [ -x "/usr/bin/$name" ]; then
+        "/usr/bin/$name" "$@"
+    else
+        echo -e "${YELLOW}Perintah '$name' belum terpasang di server ini.${RESET}"
+        read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+        echo
+    fi
+}
+
+restart_all() {
+    clear
+    rz_header "RESTART SEMUA SERVICE"
+    for svc in xray haproxy nginx ssh dropbear; do
+        if systemctl restart "$svc" 2>/dev/null; then
+            echo -e "$svc: ${GREEN}OK${RESET}"
+        else
+            echo -e "$svc: ${RED}GAGAL${RESET}"
+        fi
+    done
+    rz_footer
+    read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+    echo
+}
+
+while true; do
+    clear
+    rz_header "FEATURES — FITUR & OPERASI"
+    echo "  [1] Limit IP (Xray)"
+    echo "  [2] Limit IP SSH"
+    echo "  [3] Kuota"
+    echo "  [4] Autokill (sesi SSH ganda)"
+    echo "  [5] Cek Expired (peringatan <= 3 hari)"
+    echo "  [6] Backup / Restore"
+    echo "  [7] Ganti Domain"
+    echo "  [8] Bersihkan Log"
+    echo "  [9] Restart Semua Service"
+    echo "  [0/x] Kembali ke Menu Utama"
+    echo
+    read -r -p "Pilih menu [1-9/0/x]: " pil
+    case "$pil" in
+        1) rz_run limitip ;;
+        2) rz_run limitipssh ;;
+        3) rz_run quota ;;
+        4) rz_run autokill ;;
+        5) rz_run exp-warning ;;
+        6) rz_run backup ;;
+        7) rz_run manage-hostnames ;;
+        8) rz_run logclear ;;
+        9) restart_all ;;
+        0|x|X)
+            if command -v menu >/dev/null 2>&1; then menu;
+            elif [ -x "$RZ_SCRIPT_DIR/menu" ]; then "$RZ_SCRIPT_DIR/menu"; fi
+            exit 0
+            ;;
+        *)
+            echo -e "${RED}Pilihan tidak valid.${RESET}"
+            sleep 1
+            ;;
+    esac
+done

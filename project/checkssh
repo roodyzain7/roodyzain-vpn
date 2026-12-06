@@ -1,0 +1,68 @@
+#!/bin/bash
+# ROODYZAIN — checkssh: cek akun SSH.
+# Menampilkan semua akun dari DB beserta tanggal expired, sisa hari,
+# dan jumlah sesi aktif (dihitung dari `who`; dicek silang dengan
+# proses sshd milik user lewat `ps`).
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+SSH_DB="/etc/xray/ssh/.ssh.db"
+
+clear
+rz_header "CEK AKUN SSH"
+
+if [ ! -f "$SSH_DB" ] || [ "$(grep -c '^### ' "$SSH_DB")" -eq 0 ]; then
+    echo -e "${YELLOW}Belum ada akun SSH yang terdaftar.${RESET}"
+    read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+    echo
+    exit 0
+fi
+
+now="$(date +%s)"
+total_online=0
+printf '%-20s %-12s %-10s %-8s %s\n' "Username" "Expired" "Sisa" "Sesi" "Status"
+echo "------------------------------------------------------------------"
+while IFS= read -r line; do
+    user="$(echo "$line" | awk '{print $2}')"
+    exp="$(echo "$line" | awk '{print $3}')"
+    exp_ts="$(date -d "$exp" +%s 2>/dev/null || echo 0)"
+    days_left=$(( (exp_ts - now) / 86400 ))
+
+    # Sesi aktif: baris `who` untuk user ini; silang dengan proses sshd.
+    who_sessions="$(who 2>/dev/null | awk -v u="$user" '$1 == u' | wc -l)"
+    ps_sessions="$(ps -u "$user" -o comm= 2>/dev/null | grep -c '^sshd$' || true)"
+    sessions="$who_sessions"
+    [ "$ps_sessions" -gt "$sessions" ] && sessions="$ps_sessions"
+
+    if [ "$days_left" -lt 0 ]; then
+        status="${RED}EXPIRED${RESET}"
+    elif [ "$days_left" -le 3 ]; then
+        status="${YELLOW}SEGERA HABIS${RESET}"
+    elif [ "$sessions" -gt 0 ]; then
+        status="${GREEN}ONLINE${RESET}"
+    else
+        status="AKTIF"
+    fi
+    [ "$sessions" -gt 0 ] && total_online=$((total_online + 1))
+    printf '%-20s %-12s %-10s %-8s %b\n' "$user" "$exp" "$days_left hari" "$sessions" "$status"
+done < <(grep '^### ' "$SSH_DB")
+
+echo "------------------------------------------------------------------"
+echo "Total akun online: $total_online"
+rz_footer
+read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+echo

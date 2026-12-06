@@ -1,0 +1,8 @@
+# ROODYZAIN - konfigurasi default Dropbear (/etc/default/dropbear)
+# Server SSH ringan untuk akun SSH: port 109 + 143.
+
+NO_START=0
+DROPBEAR_PORT=109
+DROPBEAR_EXTRA_ARGS="-p 143"
+DROPBEAR_BANNER="/etc/dropbear/banner"
+DROPBEAR_RECEIVE_WINDOW=65536

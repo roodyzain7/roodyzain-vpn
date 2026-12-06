@@ -1,0 +1,112 @@
+#!/bin/bash
+# ROODYZAIN — backup: backup & restore konfigurasi via tar.
+# Backup: tar czf /root/roodyzain-backup-YYYYMMDD-HHMM.tar.gz berisi
+#   /etc/xray, /etc/haproxy/haproxy.cfg, /etc/nginx/conf.d/xray.conf
+#   (bila file ada; file yang tidak ada dilewati dengan peringatan).
+# Restore: pilih file backup di /root, ekstrak ke /, lalu restart
+#   xray + haproxy + nginx.
+# Argumen: `backup backup` / `backup restore` untuk non-interaktif
+# (mis. cron); tanpa argumen tampil menu.
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+
+do_backup() {
+    local stamp file targets=()
+    stamp="$(date +%Y%m%d-%H%M)"
+    file="/root/roodyzain-backup-${stamp}.tar.gz"
+    for p in /etc/xray /etc/haproxy/haproxy.cfg /etc/nginx/conf.d/xray.conf; do
+        if [ -e "$p" ]; then
+            targets+=("$p")
+        else
+            echo -e "${YELLOW}Dilewati (tidak ada): $p${RESET}"
+        fi
+    done
+    if [ "${#targets[@]}" -eq 0 ]; then
+        echo -e "${RED}Tidak ada file untuk di-backup.${RESET}"
+        return 1
+    fi
+    if tar czf "$file" "${targets[@]}" 2>/dev/null; then
+        echo -e "${GREEN}Backup tersimpan: $file${RESET}"
+        ls -lh "$file"
+        return 0
+    else
+        echo -e "${RED}Backup gagal.${RESET}"
+        return 1
+    fi
+}
+
+do_restore() {
+    mapfile -t files < <(ls -1 /root/roodyzain-backup-*.tar.gz 2>/dev/null)
+    if [ "${#files[@]}" -eq 0 ]; then
+        echo -e "${YELLOW}Tidak ada file backup di /root (roodyzain-backup-*.tar.gz).${RESET}"
+        return 1
+    fi
+    echo "File backup yang tersedia:"
+    local i=1
+    for f in "${files[@]}"; do
+        printf '  [%d] %s\n' "$i" "$f"
+        i=$((i + 1))
+    done
+    echo
+    local pil
+    read -r -p "Pilih nomor backup [1-${#files[@]}] atau x untuk batal: " pil
+    [[ "$pil" =~ ^[xX]$ ]] && { echo "Dibatalkan."; return 0; }
+    if [[ ! "$pil" =~ ^[0-9]+$ ]] || [ "$pil" -lt 1 ] || [ "$pil" -gt "${#files[@]}" ]; then
+        echo -e "${RED}Nomor tidak valid.${RESET}"
+        return 1
+    fi
+    local file="${files[$((pil - 1))]}"
+    read -r -p "Restore akan MENIMPA konfigurasi saat ini dari '$file'. Lanjut? [y/N]: " confirm
+    [[ "$confirm" =~ ^[yY]$ ]] || { echo "Dibatalkan."; return 0; }
+    if tar xzf "$file" -C / 2>/dev/null; then
+        echo -e "${GREEN}File backup diekstrak.${RESET}"
+    else
+        echo -e "${RED}Gagal mengekstrak backup.${RESET}"
+        return 1
+    fi
+    for svc in xray haproxy nginx; do
+        if systemctl restart "$svc" 2>/dev/null; then
+            echo -e "$svc: ${GREEN}OK${RESET}"
+        else
+            echo -e "$svc: ${RED}GAGAL restart${RESET}"
+        fi
+    done
+    echo -e "${GREEN}Restore selesai.${RESET}"
+    return 0
+}
+
+case "$1" in
+    backup) do_backup; exit $? ;;
+    restore) do_restore; exit $? ;;
+esac
+
+while true; do
+    clear
+    rz_header "BACKUP / RESTORE"
+    echo "  [1] Buat backup sekarang"
+    echo "  [2] Restore dari backup di /root"
+    echo "  [0/x] Kembali"
+    echo
+    read -r -p "Pilih [1-2/0/x]: " pil
+    case "$pil" in
+        1) do_backup; read -n 1 -s -r -p "Tekan tombol apa pun..."; echo ;;
+        2) do_restore; read -n 1 -s -r -p "Tekan tombol apa pun..."; echo ;;
+        0|x|X) exit 0 ;;
+        *) echo -e "${RED}Pilihan tidak valid.${RESET}"; sleep 1 ;;
+    esac
+done

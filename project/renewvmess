@@ -1,0 +1,34 @@
+#!/bin/bash
+# renewvmess — Perpanjang masa aktif akun VMess (ROODYZAIN).
+# Daftar bernomor -> pilih nomor -> prompt tambah hari -> update tanggal
+# exp di DB (Xray tidak menyimpan expiry; expiry ditegakkan cron exp via DB).
+_RZLIB="$(dirname "$0")/rzlib"
+[ -f "$_RZLIB" ] || _RZLIB="/usr/bin/rzlib"
+# shellcheck disable=SC1090
+. "$_RZLIB"
+
+PROTO="vmess"
+LABEL="VMess"
+
+clear
+rz_header "Perpanjang Akun $LABEL"
+rz_pick_user "$PROTO" "main" || exit 1
+user="$RZ_USER"
+
+old_exp="$(rz_db_get_exp "$PROTO" "$user")"
+echo "   Exp lama    : $old_exp"
+
+while true; do
+    printf "   Tambah hari : "
+    read -r days
+    if [[ "$days" =~ ^[0-9]+$ ]] && [ "$days" -gt 0 ]; then
+        break
+    fi
+    echo "   Masukkan angka hari lebih dari 0."
+done
+
+new_exp="$(date -d "$old_exp + $days days" +%Y-%m-%d)"
+rz_db_set_exp "$PROTO" "$user" "$new_exp"
+
+rz_footer
+echo "Akun $LABEL '$user' diperpanjang: $old_exp -> $new_exp."

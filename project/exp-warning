@@ -1,0 +1,69 @@
+#!/bin/bash
+# ROODYZAIN — exp-warning: tampilkan akun yang akan expired <= 3 hari lagi.
+# Membaca semua DB Xray (vmess/vless/trojan/shadowsocks) dan DB SSH,
+# lalu mencetak tabel user, protokol, tanggal expired, dan sisa hari.
+# Hanya menampilkan — tidak menghapus dan tidak mengirim apa pun.
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+WARN_DAYS=3
+
+clear
+rz_header "PERINGATAN EXPIRED — AKUN HABIS <= $WARN_DAYS HARI LAGI"
+
+NOW_TS="$(date +%s)"
+found=0
+
+printf '%-20s %-14s %-12s %s\n' "Username" "Protokol" "Expired" "Sisa"
+echo "------------------------------------------------------------------"
+
+check_db() {
+    local proto="$1" db="$2"
+    [ -f "$db" ] || return 0
+    while IFS= read -r line; do
+        local user exp exp_ts days_left
+        user="$(echo "$line" | awk '{print $2}')"
+        exp="$(echo "$line" | awk '{print $3}')"
+        [ -z "$user" ] || [ -z "$exp" ] && continue
+        exp_ts="$(date -d "$exp" +%s 2>/dev/null || echo 0)"
+        days_left=$(( (exp_ts - NOW_TS) / 86400 ))
+        if [ "$days_left" -ge 0 ] && [ "$days_left" -le "$WARN_DAYS" ]; then
+            if [ "$days_left" -eq 0 ]; then
+                printf '%-20s %-14s %-12s %b\n' "$user" "$proto" "$exp" "${RED}HARI INI${RESET}"
+            else
+                printf '%-20s %-14s %-12s %b\n' "$user" "$proto" "$exp" "${YELLOW}$days_left hari${RESET}"
+            fi
+            found=$((found + 1))
+        fi
+    done < <(grep '^### ' "$db")
+}
+
+check_db vmess "/etc/xray/vmess/.vmess.db"
+check_db vless "/etc/xray/vless/.vless.db"
+check_db trojan "/etc/xray/trojan/.trojan.db"
+check_db shadowsocks "/etc/xray/shadowsocks/.shadowsocks.db"
+check_db ssh "/etc/xray/ssh/.ssh.db"
+
+echo "------------------------------------------------------------------"
+if [ "$found" -eq 0 ]; then
+    echo -e "${GREEN}Tidak ada akun yang expired dalam $WARN_DAYS hari ke depan.${RESET}"
+else
+    echo -e "${YELLOW}Total: $found akun perlu diperpanjang.${RESET}"
+fi
+rz_footer
+read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+echo

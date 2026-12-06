@@ -1,0 +1,137 @@
+#!/bin/bash
+# ROODYZAIN — addssh: buat akun SSH.
+# Alur: prompt nama + password + masa aktif -> validasi -> useradd +
+# chpasswd + chage -> simpan DB via rzlib -> cetak blok CEK AKUN SSH.
+# DB SSH: /etc/xray/ssh/.ssh.db, format "### <user> <YYYY-MM-DD> <password>".
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    _rz_db_file() {
+        case "$1" in
+            ssh) printf '%s' "/etc/xray/ssh/.ssh.db" ;;
+            *)   printf '%s' "/etc/xray/$1/.$1.db" ;;
+        esac
+    }
+    rz_domain() { [ -f /etc/xray/domain ] && head -n 1 /etc/xray/domain || hostname -f; }
+    rz_uuid() { cat /proc/sys/kernel/random/uuid; }
+    rz_date_plus() { date -d "+${1:-30} days" +%Y-%m-%d; }
+    rz_db_add() {
+        local f; f="$(_rz_db_file "$1")"; mkdir -p "$(dirname "$f")"; touch "$f"
+        grep -v "^### $2 " "$f" > "$f.tmp" 2>/dev/null; mv "$f.tmp" "$f"
+        printf '### %s %s %s\n' "$2" "$3" "$4" >> "$f"
+    }
+    rz_db_del() {
+        local f; f="$(_rz_db_file "$1")"; [ -f "$f" ] && sed -i "/^### $2 /d" "$f"
+    }
+    rz_db_get_exp() {
+        local f; f="$(_rz_db_file "$1")"
+        [ -f "$f" ] && awk -v u="$2" '$2 == u {print $3; exit}' "$f"
+    }
+    rz_user_exists() {
+        local f; f="$(_rz_db_file "$1")"
+        [ -f "$f" ] && grep -q "^### $2 " "$f"
+    }
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+SSH_DB="/etc/xray/ssh/.ssh.db"
+
+clear
+rz_header "BUAT AKUN SSH"
+
+# --- Nama pengguna: huruf kecil, angka, _ dan -, minimal 1 karakter ---
+while true; do
+    read -r -p "Nama pengguna: " user
+    if [[ -z "$user" ]]; then
+        echo -e "${RED}Nama tidak boleh kosong.${RESET}"
+    elif [[ ! "$user" =~ ^[a-z0-9_-]+$ ]]; then
+        echo -e "${RED}Nama hanya boleh huruf kecil (a-z), angka, garis bawah (_) dan strip (-).${RESET}"
+    elif id "$user" >/dev/null 2>&1; then
+        echo -e "${RED}User sistem '$user' sudah ada.${RESET}"
+    elif rz_user_exists ssh "$user"; then
+        echo -e "${RED}Akun SSH '$user' sudah ada di database.${RESET}"
+    else
+        break
+    fi
+done
+
+# --- Password: 1-32 karakter ---
+while true; do
+    read -r -s -p "Password (1-32 karakter): " passwd
+    echo
+    if [[ -z "$passwd" ]]; then
+        echo -e "${RED}Password tidak boleh kosong.${RESET}"
+    elif [[ ${#passwd} -gt 32 ]]; then
+        echo -e "${RED}Password maksimal 32 karakter.${RESET}"
+    else
+        break
+    fi
+done
+
+# --- Masa aktif (hari) ---
+while true; do
+    read -r -p "Masa aktif (hari): " days
+    if [[ ! "$days" =~ ^[0-9]+$ ]] || [[ "$days" -lt 1 ]]; then
+        echo -e "${RED}Masa aktif harus angka >= 1.${RESET}"
+    else
+        break
+    fi
+done
+
+exp="$(rz_date_plus "$days")"
+domain="$(rz_domain)"
+ip_addr="$(hostname -I 2>/dev/null | awk '{print $1}')"
+[ -z "$ip_addr" ] && ip_addr="-"
+
+# --- Buat user Linux tanpa home, shell nologin, expiry = tanggal exp ---
+if ! useradd -M -s /usr/sbin/nologin -e "$exp" "$user" 2>/dev/null; then
+    echo -e "${RED}Gagal membuat user sistem '$user'.${RESET}"
+    exit 1
+fi
+if ! printf '%s:%s\n' "$user" "$passwd" | chpasswd 2>/dev/null; then
+    echo -e "${RED}Gagal mengatur password; menghapus user '$user'.${RESET}"
+    userdel -f "$user" 2>/dev/null
+    exit 1
+fi
+chage -E "$exp" "$user" 2>/dev/null
+
+# --- Simpan ke DB ---
+mkdir -p "$(dirname "$SSH_DB")"
+rz_db_add ssh "$user" "$exp" "$passwd"
+
+# --- Simpan salinan detail akun untuk arsip ---
+mkdir -p /etc/xray
+{
+    echo "CEK AKUN SSH"
+    echo "Remarks  : $user"
+    echo "Domain   : $domain"
+    echo "Password : $passwd"
+    echo "Expired  : $exp"
+} > "/etc/xray/log-createssh-${user}.log"
+
+clear
+rz_header "CEK AKUN SSH"
+echo "Remarks        : $user"
+echo "Domain         : $domain"
+echo "IP             : $ip_addr"
+echo "Password       : $passwd"
+echo "Port SSH       : 22"
+echo "Dropbear       : 109, 143"
+echo "SSH-WS         : $domain:80 dan $domain:443, path /rzssh"
+echo "Expired        : $exp ($days hari)"
+rz_footer
+echo -e "${GREEN}Akun SSH '$user' berhasil dibuat.${RESET}"
+echo
+read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+echo

@@ -1,0 +1,50 @@
+# AGENTS.md — ROODYZAIN VPN Panel
+
+Aturan kerja repo ini. Baca sebelum mengedit.
+
+## Prinsip
+
+- Kode original dari nol. JANGAN salin kode sc-vpn / DeemXray / ARISCTUNNEL
+  verbatim. Boleh meniru alur, nama menu, dan struktur direktori.
+- TIDAK ADA bot Telegram, phone-home, cek lisensi/izin, atau kredensial
+  hardcode — di repo maupun di script hasil instalasi.
+- Repo hanya berisi Bash + file config teks. Biner helper (Xray core,
+  udp-custom) diunduh dari proyek upstream-nya saat instalasi, dengan
+  checksum bila tersedia. Jangan bundel biner hasil compile di repo.
+
+## Struktur & konvensi
+
+- `setup.sh` = installer; `menu.sh` = pasang ulang `project/*` dari repo
+  lokal (tanpa download); `uninstall.sh` = uninstall.
+- `project/` = script yang dipasang ke `/usr/bin` (tanpa ekstensi).
+  `project/rzlib` = pustaka bersama — semua script akun me-source-nya.
+- `fodder/` = config yang disalin setup.sh ke sistem (HAProxy, Nginx,
+  Xray, systemd, Dropbear, OpenVPN, banner, sysctl).
+- State di server: `/etc/xray/` (domain, config.json, DB per protokol),
+  `/var/log/xray/`, `/etc/haproxy/roodyzain.pem`.
+- DB: `### <user> <YYYY-MM-DD> <id>`; trial: `### <trial-xxxxxx> <epoch> <id>`.
+- Config Xray: SATU file `/etc/xray/config.json`, inbounds bertag
+  (`vmess-ws`, `vless-ws`, `trojan-ws`, `ss-ws`, `*-grpc`, `vless-dnstt`),
+  marker `// __RZ_CLIENTS__` di tiap array clients.
+- Port: Xray 10001–10008, nginx 1010/1013, ws.py 10015 (path `/rzssh`),
+  HAProxy 80/443/8080, DNSTT 53, SSH 22, Dropbear 109/143, OpenVPN 1194,
+  BadVPN/UDP 7100–7300.
+- Variabel path di rzlib memakai `${VAR:-default}` supaya bisa di-override
+  saat pengujian (mis. `RZ_XRAY_DIR=/tmp/...`).
+
+## Verifikasi sebelum selesai
+
+- `bash -n` semua file Bash; `python3 -m py_compile fodder/websocket/ws.py`.
+- Validasi `fodder/xray/xray.json` dengan python3 setelah menghapus baris
+  `//` (marker bukan JSON valid).
+- Uji fungsional tambah/hapus client di /tmp (RZ_XRAY_DIR menunjuk /tmp),
+  JANGAN menulis ke /etc/xray mesin pengembangan.
+- Validasi config 2026-12-06 (Muse, binary asli): `haproxy -c` lolos dan
+  `nginx -t` sukses untuk config di fodder/ — jadi config bukan penyebab
+  gagal saat instalasi dites. Routing SSH-WS sudah benar: aturan path
+  /rzssh dicek SEBELUM aturan WebSocket umum (pelajaran dari perbaikan
+  SSH-WS sc-vpn 2026-12-06).
+- JANGAN instal di VPS mana pun dan JANGAN push ke GitHub tanpa perintah
+  eksplisit dari pemilik repo.
+- Bila menambah unduhan upstream baru, catat URL + checksum di setup.sh
+  dan di README.md.
