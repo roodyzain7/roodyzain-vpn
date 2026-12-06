@@ -450,6 +450,13 @@ DROPBEAR_EXTRA_ARGS="-p 143 -p 222 -p 444 -p 2082 -p 2086 -p 2095 -p 8443"
 DROPBEAR_BANNER=""
 EOF
 fi
+# Dropbear menolak user yang shell-nya tidak terdaftar di /etc/shells.
+# Akun SSH ROODYZAIN memakai /usr/sbin/nologin (tanpa shell interaktif,
+# hanya untuk tunneling) — daftarkan supaya Dropbear menerimanya, sama
+# seperti OpenSSH. Tanpa ini login Dropbear selalu "Permission denied".
+if ! grep -qx "/usr/sbin/nologin" /etc/shells 2>/dev/null; then
+    echo "/usr/sbin/nologin" >> /etc/shells
+fi
 # Banner SSH dari fodder (bila ada).
 if [ -f "${REPO_DIR}/fodder/examples/banner" ]; then
     mkdir -p /etc/dropbear
