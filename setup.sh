@@ -275,7 +275,7 @@ fi
 
 if [ "$LEWATI_TERBIT" = false ]; then
     info "Menerbitkan sertifikat (mode standalone, ECC)..."
-    /root/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --force \
+    /root/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --server letsencrypt --force \
         || gagal "Gagal menerbitkan sertifikat untuk ${DOMAIN}. Periksa: (1) domain sudah mengarah ke IP VPS ini, (2) port 80 tidak dipakai service lain, (3) firewall VPS membuka port 80."
 fi
 
@@ -308,9 +308,46 @@ chmod 644 /etc/xray/config.json
 
 # Periksa dulu config-nya valid sebelum service dinyalakan.
 if ! /usr/local/bin/xray run -test -config /etc/xray/config.json >/dev/null 2>&1; then
-    gagal "Config /etc/xray/config.json tidak valid menurut 'xray run -test'."
+    # Bila gagal HANYA karena transport dnstt tidak dikenal (Xray resmi
+    # tidak menyertakan DNSTT), lepas inbound vless-dnstt supaya instalasi
+    # tetap jalan; SlowDNS butuh Xray build yang mendukung DNSTT.
+    if /usr/local/bin/xray run -test -config /etc/xray/config.json 2>&1 | grep -q "unknown transport protocol: dnstt"; then
+        echo "[PERINGATAN] Xray ini tidak mendukung DNSTT — inbound vless-dnstt dilepas, SlowDNS tidak aktif."
+        python3 - <<'PYEOF'
+import json
+path = "/etc/xray/config.json"
+src = open(path, encoding="utf-8").read()
+lines = [l for l in src.splitlines() if l.strip() and not l.strip().startswith("//")]
+cfg = json.loads("\n".join(lines))
+cfg["inbounds"] = [ib for ib in cfg.get("inbounds", []) if ib.get("tag") != "vless-dnstt"]
+open(path, "w", encoding="utf-8").write(json.dumps(cfg, indent=2) + "\n")
+print("inbound vless-dnstt dilepas")
+PYEOF
+        if ! /usr/local/bin/xray run -test -config /etc/xray/config.json >/dev/null 2>&1; then
+            gagal "Config /etc/xray/config.json tidak valid menurut 'xray run -test'."
+        fi
+    else
+        gagal "Config /etc/xray/config.json tidak valid menurut 'xray run -test'."
+    fi
 fi
 ok "Config Xray valid (UUID awal fresh, domain DNSTT: ${DOMAIN_DNSTT})."
+
+# Bebaskan port UDP 53 untuk DNSTT: matikan stub listener systemd-resolved
+# (127.0.0.53:53) yang menghalangi Xray bind ke 0.0.0.0:53, lalu arahkan
+# /etc/resolv.conf ke DNS upstream asli supaya resolusi DNS tetap jalan.
+if systemctl is-active --quiet systemd-resolved 2>/dev/null; then
+    if ! grep -q "^DNSStubListener=no" /etc/systemd/resolved.conf 2>/dev/null; then
+        if grep -q "DNSStubListener" /etc/systemd/resolved.conf 2>/dev/null; then
+            sed -i "s/^#\?DNSStubListener=.*/DNSStubListener=no/" /etc/systemd/resolved.conf
+        else
+            printf "[Resolve]\nDNSStubListener=no\n" >> /etc/systemd/resolved.conf
+        fi
+    fi
+    rm -f /etc/resolv.conf
+    ln -s /run/systemd/resolve/resolv.conf /etc/resolv.conf
+    systemctl restart systemd-resolved || echo "[PERINGATAN] Gagal restart systemd-resolved."
+    ok "Stub DNS systemd-resolved dimatikan (port 53 bebas untuk DNSTT)."
+fi
 
 # ------------------------------------------------------------------
 # 9. Pasang config HAProxy, Nginx, dan ws.py (SSH lewat WebSocket)
@@ -386,6 +423,12 @@ WantedBy=multi-user.target
 EOF
     UNIT_DISALIN+=("xray.service")
 fi
+
+# Installer XTLS meninggalkan drop-in yang memaksa xray memakai config
+# kosong /usr/local/etc/xray/config.json (10-donot_touch_single_conf.conf).
+# Hapus supaya unit ROODYZAIN (/etc/xray/config.json) yang berlaku.
+rm -f /etc/systemd/system/xray.service.d/10-donot_touch_single_conf.conf
+rmdir /etc/systemd/system/xray.service.d 2>/dev/null || true
 
 systemctl daemon-reload
 ok "Unit systemd siap: ${UNIT_DISALIN[*]}"
@@ -618,7 +661,7 @@ LAYANAN=(
     "ws.service"
 )
 if [ "${OPENVPN_SIAP:-false}" = true ]; then
-    LAYANAN+=("openvpn@server.service")
+    LAYANAN+=("openvpn-server@server.service")
 fi
 
 for svc in "${LAYANAN[@]}"; do
