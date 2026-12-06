@@ -279,7 +279,7 @@ mkdir -p /etc/haproxy
 /root/.acme.sh/acme.sh --install-cert -d "$DOMAIN" --ecc \
     --fullchain-file /etc/haproxy/roodyzain.crt \
     --key-file /etc/haproxy/roodyzain.key \
-    --reloadcmd "cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem && systemctl reload haproxy" \
+    --reloadcmd "cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem; systemctl reload haproxy || true" \
     || gagal "Gagal memasang sertifikat ke /etc/haproxy/."
 
 cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem
