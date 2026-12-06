@@ -446,7 +446,7 @@ elif [ -f /etc/default/dropbear ]; then
     cat > /etc/default/dropbear <<'EOF'
 NO_START=0
 DROPBEAR_PORT=109
-DROPBEAR_EXTRA_ARGS="-p 143"
+DROPBEAR_EXTRA_ARGS="-p 143 -p 222 -p 444 -p 2082 -p 2086 -p 2095 -p 8443"
 DROPBEAR_BANNER=""
 EOF
 fi
@@ -711,7 +711,7 @@ echo -e "    Xray gRPC   : 10005 (vmess)  10006 (vless)  10007 (trojan)  10008 (
 echo -e "    Nginx       : 1010 (WS)  1013 (gRPC)"
 echo -e "    SSH-WS      : 10015  (path /rzssh)"
 echo -e "    DNSTT       : 53 (UDP)"
-echo -e "    SSH         : 22     Dropbear: 109, 143"
+echo -e "    SSH         : 22     Dropbear: 109, 143, 222, 444, 2082, 2086, 2095, 8443"
 echo -e "    OpenVPN     : 1194 (TCP)"
 echo -e "    UDP cadang  : 7100, 7200, 7300"
 echo ""

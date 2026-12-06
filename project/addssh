@@ -127,7 +127,7 @@ echo "Domain         : $domain"
 echo "IP             : $ip_addr"
 echo "Password       : $passwd"
 echo "Port SSH       : 22"
-echo "Dropbear       : 109, 143"
+echo "Dropbear       : 109, 143, 222, 444, 2082, 2086, 2095, 8443"
 echo "SSH-WS         : $domain:80 dan $domain:443, path /rzssh"
 echo "Expired        : $exp ($days hari)"
 rz_footer
