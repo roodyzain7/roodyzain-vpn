@@ -269,7 +269,8 @@
       "streamSettings": {
         "network": "dnstt",
         "dnsttSettings": {
-          "domain": "__RZ_DNSTT_DOMAIN__"
+          "domain": "__RZ_DNSTT_DOMAIN__",
+          "transport": "udp"
         }
       }
     },
