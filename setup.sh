@@ -233,8 +233,14 @@ ok "Direktori state dan database siap."
 judul "Menginstal Xray core"
 
 # Xray core TIDAK dibundel di repo — diambil dari rilis resmi XTLS
-# lewat script instal resminya setiap kali setup.sh dijalankan.
-bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
+# lewat script instal resminya.
+# Bila binary sudah ada (instalasi sebelumnya), lewati unduhan —
+# unduh ulang rawan gagal bila jaringan ke GitHub sedang tidak stabil.
+if [ -x /usr/local/bin/xray ]; then
+    info "Xray sudah terinstal — unduhan dilewati."
+else
+    bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
+fi
 
 if [ ! -x /usr/local/bin/xray ]; then
     gagal "Binary Xray tidak ditemukan setelah instalasi (/usr/local/bin/xray)."
