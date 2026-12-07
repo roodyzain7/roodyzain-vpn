@@ -55,6 +55,32 @@ set_banner_config() {
     fi
 }
 
+# Samakan flag -b di DROPBEAR_EXTRA_ARGS dengan path banner.
+# Alasan: EXTRA_ARGS memuat "-b /etc/dropbear/banner" (tuning), dan
+# /etc/init.d/dropbear JUGA menambahkan "-b $DROPBEAR_BANNER" sendiri.
+# Bila banner dihapus (DROPBEAR_BANNER="") tapi -b di EXTRA_ARGS tetap
+# ada, banner lama akan TETAP tampil — jadi hapus flag -b itu saat
+# banner dihapus, dan pasang lagi (dengan path yang benar) saat banner
+# diganti. Path kosong = hapus flag -b.
+sync_extra_args_banner() {
+    local path="$1"
+    [ -f "$DROPBEAR_DEFAULT" ] || return 0
+    local args
+    args="$(sed -n 's/^DROPBEAR_EXTRA_ARGS="\(.*\)"$/\1/p' "$DROPBEAR_DEFAULT" | head -n 1)"
+    # Buang pasangan "-b <path>" yang ada (bila ada).
+    args="$(printf '%s' "$args" | sed -E 's/(^|[[:space:]])-b[[:space:]]+[^[:space:]]+//g')"
+    # Rapikan spasi ganda / spasi di ujung.
+    args="$(printf '%s' "$args" | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//')"
+    if [ -n "$path" ]; then
+        args="-b $path${args:+ $args}"
+    fi
+    if grep -qs '^DROPBEAR_EXTRA_ARGS=' "$DROPBEAR_DEFAULT"; then
+        sed -i "s|^DROPBEAR_EXTRA_ARGS=.*|DROPBEAR_EXTRA_ARGS=\"$args\"|" "$DROPBEAR_DEFAULT"
+    else
+        printf 'DROPBEAR_EXTRA_ARGS="%s"\n' "$args" >> "$DROPBEAR_DEFAULT"
+    fi
+}
+
 restart_dropbear() {
     if command -v systemctl >/dev/null 2>&1 \
         && systemctl is-active --quiet dropbear 2>/dev/null; then
@@ -121,6 +147,7 @@ do_set() {
         echo -e "${RED}Gagal menulis $DROPBEAR_DEFAULT.${RESET}"
         return 1
     fi
+    sync_extra_args_banner "$bf"
     echo -e "${GREEN}Banner disimpan ke $bf dan DROPBEAR_BANNER diset.${RESET}"
     restart_dropbear
 }
@@ -130,6 +157,7 @@ do_clear() {
         echo -e "${RED}Gagal menulis $DROPBEAR_DEFAULT.${RESET}"
         return 1
     fi
+    sync_extra_args_banner ""
     echo -e "${GREEN}DROPBEAR_BANNER dikosongkan (banner tidak lagi ditampilkan).${RESET}"
     restart_dropbear
 }

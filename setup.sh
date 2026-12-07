@@ -446,8 +446,9 @@ elif [ -f /etc/default/dropbear ]; then
     cat > /etc/default/dropbear <<'EOF'
 NO_START=0
 DROPBEAR_PORT=109
-DROPBEAR_EXTRA_ARGS="-p 143 -p 222 -p 444 -p 2082 -p 2086 -p 2095 -p 8443"
-DROPBEAR_BANNER=""
+DROPBEAR_EXTRA_ARGS="-b /etc/dropbear/banner -W 32768 -w -g -K 60 -I 300 -p 143 -p 222 -p 444 -p 2082 -p 2086 -p 2095 -p 8443 -p 127.0.0.1:2222"
+DROPBEAR_BANNER="/etc/dropbear/banner"
+DROPBEAR_RECEIVE_WINDOW=65536
 EOF
 fi
 # Dropbear menolak user yang shell-nya tidak terdaftar di /etc/shells.
@@ -461,6 +462,14 @@ fi
 if [ -f "${REPO_DIR}/fodder/examples/banner" ]; then
     mkdir -p /etc/dropbear
     cp "${REPO_DIR}/fodder/examples/banner" /etc/dropbear/banner
+fi
+# Pastikan file banner selalu ada — flag -b di DROPBEAR_EXTRA_ARGS
+# menunjuk ke file ini. Dropbear tetap jalan walau file kosong; yang
+# penting -b tidak menunjuk file yang tidak ada (mis. bila fodder
+# banner tidak ikut tersalin).
+if [ ! -f /etc/dropbear/banner ]; then
+    mkdir -p /etc/dropbear
+    : > /etc/dropbear/banner
 fi
 
 # --- SSH mentah port 22 ---

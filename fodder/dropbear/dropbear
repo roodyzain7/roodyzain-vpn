@@ -1,9 +1,31 @@
 # ROODYZAIN - konfigurasi default Dropbear (/etc/default/dropbear)
 # Server SSH ringan untuk akun SSH: multi-port 109, 143, 222, 444,
 # 2082, 2086, 2095, 8443 (port 80/443/8080 dipakai HAProxy, 22 SSH).
+#
+# Opsi tuning (pola WibuTunnel, nilai ROODYZAIN sendiri):
+#   -b /etc/dropbear/banner : tampilkan banner ROODYZAIN saat login.
+#     Catatan: /etc/init.d/dropbear (service yang dipakai — SysV,
+#     bukan unit systemd) JUGA menambahkan "-b $DROPBEAR_BANNER"
+#     sendiri ke EXTRA_ARGS. Keduanya menunjuk file yang sama, jadi
+#     duplikasi -b ini tidak berbahaya (nilai terakhir yang menang,
+#     dan nilainya sama).
+#   -W 32768  : receive window 32 KB per sesi (lebih hemat memori di
+#     VPS kecil). Catatan: init script juga menambahkan
+#     "-W $DROPBEAR_RECEIVE_WINDOW" (65536) SEBELUM EXTRA_ARGS, dan
+#     Dropbear memakai nilai -W TERAKHIR — jadi yang aktif = 32768.
+#   -w        : tolak login root lewat Dropbear (root tetap bisa lewat
+#     OpenSSH port 22).
+#   -g        : tolak login root pakai password (pelengkap -w).
+#   -K 60     : kirim keepalive tiap 60 detik.
+#   -I 300    : PUTUSKAN sesi yang idle 300 detik (5 menit).
+#   -p 127.0.0.1:2222 : port LOKAL saja (bukan port publik, tidak
+#     ditampilkan ke pembeli) — untuk akses internal dari VPS sendiri.
+#
+# PERINGATAN: -I 300 memutus sesi SSH yang menganggur 5 menit. Ini
+# perilaku yang ikut disamakan; ubah angka ini bila terlalu agresif.
 
 NO_START=0
 DROPBEAR_PORT=109
-DROPBEAR_EXTRA_ARGS="-p 143 -p 222 -p 444 -p 2082 -p 2086 -p 2095 -p 8443"
+DROPBEAR_EXTRA_ARGS="-b /etc/dropbear/banner -W 32768 -w -g -K 60 -I 300 -p 143 -p 222 -p 444 -p 2082 -p 2086 -p 2095 -p 8443 -p 127.0.0.1:2222"
 DROPBEAR_BANNER="/etc/dropbear/banner"
 DROPBEAR_RECEIVE_WINDOW=65536
