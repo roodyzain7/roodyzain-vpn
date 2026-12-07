@@ -12,8 +12,7 @@
 #                          (kelola service badvpn-udpgw@<port> bila
 #                          unitnya ada)
 #
-# Port badvpn-udpgw: 7100 7200 7400 7500 7600. Port 7300 SENGAJA dilewati
-# karena sudah dipakai ZiVPN (service zivpn) — JANGAN disentuh.
+# Port badvpn-udpgw: 7100 7200 7300 7400 7500 7600.
 # Build dari sumber HANYA bila dipanggil eksplisit `install`; perintah
 # lain tidak pernah build. Bila build gagal, laporkan jelas dan keluar 1
 # TANPA merusak service yang sedang jalan.
@@ -38,8 +37,7 @@ GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
 
 UDPGW_BIN="${UDPGW_BIN:-/usr/sbin/badvpn-udpgw}"
 UDPGW_SRC="${UDPGW_SRC:-/usr/local/src/badvpn-src}"
-# 7300 dipakai ZiVPN — jangan dipakai badvpn-udpgw.
-UDPGW_PORTS="${UDPGW_PORTS:-7100 7200 7400 7500 7600}"
+UDPGW_PORTS="${UDPGW_PORTS:-7100 7200 7300 7400 7500 7600}"
 UDPGW_NAME="badvpn-udpgw"
 UDPGW_LOG="${UDPGW_LOG:-/var/log/roodyzain-udpgw-build.log}"
 SYSTEMD_DIR="${UDPGW_SYSTEMD_DIR:-/etc/systemd/system}"
@@ -125,16 +123,16 @@ cmd_status() {
         echo "Port udpgw aktif     : tidak ada"
     fi
     echo "----------------------------------------"
-    echo "ZiVPN (jangan disentuh):"
-    if have_systemd && systemctl is-active --quiet zivpn 2>/dev/null; then
-        echo -e "  Service zivpn      : ${GREEN}aktif${RESET}"
+    echo "Hysteria2 (UDP 443):"
+    if have_systemd && systemctl is-active --quiet hysteria2 2>/dev/null; then
+        echo -e "  Service hysteria2  : ${GREEN}aktif${RESET}"
     else
-        echo "  Service zivpn      : tidak aktif / tidak ada"
+        echo "  Service hysteria2  : tidak aktif / tidak ada"
     fi
-    if command -v ss >/dev/null 2>&1 && ss -uln 2>/dev/null | grep -q ':7300\b'; then
-        echo -e "  UDP 7300           : ${GREEN}listen (ZiVPN)${RESET}"
+    if command -v ss >/dev/null 2>&1 && ss -uln 2>/dev/null | grep -q ':443\b'; then
+        echo -e "  UDP 443            : ${GREEN}listen (Hysteria2)${RESET}"
     else
-        echo "  UDP 7300           : tidak listen"
+        echo "  UDP 443            : tidak listen"
     fi
     if have_systemd && systemctl is-active --quiet udp-custom 2>/dev/null; then
         echo -e "  Service udp-custom : ${GREEN}aktif${RESET}"

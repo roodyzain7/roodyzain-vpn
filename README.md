@@ -8,9 +8,10 @@ ARISCTUNNEL.
 
 > **Tidak ada** bot Telegram, phone-home, cek lisensi/izin, atau kredensial
 > hardcode di repo ini. Satu-satunya unduhan dari internet saat instalasi
-> adalah: Xray core (script resmi XTLS), acme.sh, dan udp-custom (biner
-> resmi proyek http-custom, diverifikasi SHA-256). BadVPN dibangun dari
-> source bila diminta (lihat bawah).
+> adalah: Xray core (script resmi XTLS), acme.sh, udp-custom (biner
+> resmi proyek http-custom, diverifikasi SHA-256), dan hysteria
+> (biner resmi Hysteria2 v2.14.0, diverifikasi ukuran + SHA-256).
+> BadVPN dibangun dari source bila diminta (lihat bawah).
 
 ## Fitur
 
@@ -24,7 +25,10 @@ ARISCTUNNEL.
   `/rzssh`)
 - **OpenVPN** — server TCP 1194 (PKI easy-rsa), klien terhubung langsung ke
   1194 (tidak lewat HAProxy)
-- **UDP Custom** — port 7100/7200/7300 via badvpn-udpgw
+- **Hysteria2** — proxy QUIC (UDP 443), user awal `hysteria` (ganti
+  password di `/etc/hysteria2/config.yaml`); menggantikan ZiVPN yang
+  sudah dihapus
+- **UDP Custom** — port 7100/7200/7300/7400/7500/7600 via badvpn-udpgw
 - **SlowDNS** — inbound Xray VLESS+DNSTT di UDP 53 (domain `slow.<domain>`,
   buat record NS ke VPS ini)
 - **Manajemen akun** — buat/perpanjang/hapus/cek akun per protokol, akun
@@ -109,7 +113,8 @@ fodder/             config yang dipasang setup.sh
 | DNSTT (SlowDNS) | 53 UDP |
 | SSH / Dropbear | 22 / 109, 143 |
 | OpenVPN | 1194 TCP |
-| BadVPN / UDP | 7100, 7200, 7300 |
+| Hysteria2 | 443 UDP |
+| BadVPN / UDP | 7100, 7200, 7300, 7400, 7500, 7600 |
 
 ## State di server
 

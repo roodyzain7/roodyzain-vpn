@@ -1,0 +1,22 @@
+# ROODYZAIN — template config Hysteria2 (server).
+# Disalin setup.sh ke /etc/hysteria2/config.yaml.
+# Sertifikat TLS diambil dari sertifikat domain yang sudah ada
+# (/etc/haproxy/roodyzain.pem dipisah jadi fullchain.cer + key.pem).
+# User awal "hysteria" / "hysteria123" — GANTI passwordnya setelah instal.
+# Port UDP 443 (HAProxy memakai TCP 443 — beda protokol, tidak bentrok).
+listen: :443
+
+tls:
+  cert: /etc/hysteria2/fullchain.cer
+  key: /etc/hysteria2/key.pem
+
+auth:
+  type: userpass
+  userpass:
+    hysteria: hysteria123
+
+masquerade:
+  type: proxy
+  proxy:
+    url: https://__RZ_DOMAIN__
+    rewriteHost: true

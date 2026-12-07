@@ -624,6 +624,64 @@ if [ "${RZ_INSTALL_BADVPN:-0}" = "1" ] && [ ! -x /usr/bin/badvpn-udpgw ]; then
 fi
 
 # ------------------------------------------------------------------
+# 12c. Hysteria2 (opsional, best-effort — gagal = dilewati)
+# ------------------------------------------------------------------
+judul "Menyiapkan Hysteria2 (opsional)"
+
+# Biner resmi Hysteria2 v2.14.0 (repo resmi apernet/hysteria; URL aset
+# dari GitHub API). Diverifikasi ukuran + SHA-256 yang dicatat di sini.
+# Bila checksum berubah (upstream merilis build baru), instalasi
+# Hysteria2 dilewati dengan peringatan — perbarui checksum ini manual.
+# Sertifikat TLS diambil dari /etc/haproxy/roodyzain.pem yang sudah ada
+# (dipisah jadi fullchain.cer + key.pem). Bila sertifikat tidak ada,
+# Hysteria2 dilewati dengan peringatan. Gagal di langkah ini TIDAK
+# menggagalkan instalasi keseluruhan.
+HYSTERIA_URL="https://github.com/HyNetworks/hysteria/releases/download/app/v2.14.0/hysteria-linux-amd64"
+HYSTERIA_SIZE="25149602"
+HYSTERIA_SHA256="fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2"
+HYSTERIA_SIAP=false
+if [ -f /etc/haproxy/roodyzain.pem ]; then
+    if [ ! -x /usr/local/bin/hysteria ]; then
+        if curl -fsSL -o /tmp/hysteria "$HYSTERIA_URL" 2>/dev/null \
+            && [ "$(stat -c %s /tmp/hysteria 2>/dev/null)" = "$HYSTERIA_SIZE" ] \
+            && [ "$(sha256sum /tmp/hysteria 2>/dev/null | awk '{print $1}')" = "$HYSTERIA_SHA256" ]; then
+            install -m 755 /tmp/hysteria /usr/local/bin/hysteria
+            ok "hysteria terpasang (v2.14.0)."
+        else
+            peringatan "hysteria gagal diunduh/diverifikasi — Hysteria2 dilewati."
+        fi
+        rm -f /tmp/hysteria
+    fi
+    if [ -x /usr/local/bin/hysteria ]; then
+        mkdir -p /etc/hysteria2
+        awk '/-----BEGIN CERTIFICATE-----/{f="/etc/hysteria2/fullchain.cer"} /-----BEGIN .*PRIVATE KEY-----/{f="/etc/hysteria2/key.pem"} f{print > f}' /etc/haproxy/roodyzain.pem
+        chmod 600 /etc/hysteria2/key.pem 2>/dev/null || true
+        if [ -s /etc/hysteria2/fullchain.cer ] && [ -s /etc/hysteria2/key.pem ]; then
+            if [ -f "${REPO_DIR}/fodder/hysteria2/config.yaml" ]; then
+                cp "${REPO_DIR}/fodder/hysteria2/config.yaml" /etc/hysteria2/config.yaml
+                sed -i "s/__RZ_DOMAIN__/${DOMAIN}/g" /etc/hysteria2/config.yaml
+            fi
+            if [ -f "${REPO_DIR}/fodder/hysteria2/hysteria2.service" ]; then
+                cp "${REPO_DIR}/fodder/hysteria2/hysteria2.service" /etc/systemd/system/hysteria2.service
+            fi
+            tambah_aturan udp 443
+            netfilter-persistent save >/dev/null 2>&1 || true
+            systemctl daemon-reload >/dev/null 2>&1 || true
+            if systemctl enable hysteria2 >/dev/null 2>&1 && systemctl restart hysteria2 >/dev/null 2>&1; then
+                HYSTERIA_SIAP=true
+                ok "Hysteria2 jalan (UDP 443)."
+            else
+                peringatan "hysteria2 gagal start — Hysteria2 dilewati."
+            fi
+        else
+            peringatan "Sertifikat Hysteria2 tidak bisa dipisah — Hysteria2 dilewati."
+        fi
+    fi
+else
+    peringatan "Sertifikat /etc/haproxy/roodyzain.pem tidak ada — Hysteria2 dilewati."
+fi
+
+# ------------------------------------------------------------------
 # 13. Cron: exp, autokill, logclear, backup, renew sertifikat
 # ------------------------------------------------------------------
 judul "Menyiapkan cron"
@@ -706,6 +764,12 @@ if [ -x /usr/bin/badvpn-udpgw ]; then
     done
 fi
 
+# Hysteria2: nyalakan hanya bila binernya ada (best-effort).
+if [ -x /usr/local/bin/hysteria ] && [ -f /etc/systemd/system/hysteria2.service ]; then
+    systemctl enable hysteria2.service >/dev/null 2>&1 || true
+    systemctl restart hysteria2.service >/dev/null 2>&1 || peringatan "hysteria2.service gagal start."
+fi
+
 ok "Semua service berjalan."
 
 # ------------------------------------------------------------------
@@ -729,6 +793,7 @@ echo -e "    SSH-WS      : 10015  (path /rzssh)"
 echo -e "    DNSTT       : 53 (UDP)"
 echo -e "    SSH         : 22     Dropbear: 109, 143, 222, 444, 2082, 2086, 2095, 8443"
 echo -e "    OpenVPN     : 1194 (TCP)"
+echo -e "    Hysteria2   : 443 (UDP)  user: hysteria (ganti password di /etc/hysteria2/config.yaml)"
 echo -e "    UDP cadang  : 7100, 7200, 7300"
 echo ""
 echo -e "  Sertifikat    : /etc/haproxy/roodyzain.pem (auto-renew via cron jam 01:00)"
