@@ -31,7 +31,8 @@ if ! type rz_header >/dev/null 2>&1; then
         printf '### %s %s %s\n' "$2" "$3" "$4" >> "$f"
     }
     rz_db_del() {
-        local f; f="$(_rz_db_file "$1")"; [ -f "$f" ] && sed -i "/^### $2 /d" "$f"
+        local f; f="$(_rz_db_file "$1")"
+        [ -f "$f" ] && sed -i "/^### $2 /d" "$f"
     }
     rz_db_get_exp() {
         local f; f="$(_rz_db_file "$1")"
@@ -45,8 +46,50 @@ if ! type rz_header >/dev/null 2>&1; then
     rz_footer() { printf '\n----------------------------------------\n'; }
 fi
 
-GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'
-CYAN='\033[0;36m'; RESET='\033[0m'
+# --- Palet premium ---
+GOLD='\033[1;33m'    # emas — bingkai & judul
+CYAN='\033[1;36m'    # cyan — label
+WHITE='\033[1;37m'   # putih — nilai
+DIM='\033[0;90m'     # abu — pemisah & catatan
+GREEN='\033[0;32m'   # ON
+RED='\033[0;31m'     # OFF
+YELLOW='\033[1;33m'
+RESET='\033[0m'
+
+# Lebar isi box (di antara kedua ║). Total lebar box = BW + 2.
+BW=58
+_BW_LINE=$(printf '═%.0s' $(seq 1 "$BW"))
+_BW_DASH=$(printf '─%.0s' $(seq 1 "$BW"))
+
+_rz_box_top() { printf '%b╔%s╗%b\n' "$GOLD" "$_BW_LINE" "$RESET"; }
+_rz_box_bot() { printf '%b╚%s╝%b\n' "$GOLD" "$_BW_LINE" "$RESET"; }
+_rz_box_mid() { printf '%b╠%s╣%b\n' "$GOLD" "$_BW_LINE" "$RESET"; }
+_rz_box_div() { printf '%b╟%s╢%b\n' "$DIM"  "$_BW_DASH" "$RESET"; }
+
+# Baris isi box, seluruh isi satu warna. $1=teks polos, $2=warna (default WHITE).
+_rz_box_row() {
+    local col="${2:-$WHITE}"
+    printf '%b║ %b%-*s%b %b║%b\n' "$GOLD" "$col" "$((BW - 2))" "$1" "$RESET" "$GOLD" "$RESET"
+}
+
+# Baris judul di tengah box. $1=teks, $2=warna.
+_rz_box_center() {
+    local col="${2:-$WHITE}"
+    local len=${#1}
+    local pad=$((BW - len))
+    [ "$pad" -lt 0 ] && pad=0
+    local pad_l=$((pad / 2))
+    local pad_r=$((pad - pad_l))
+    printf '%b║%*s%b%s%b%*s%b║%b\n' "$GOLD" "$pad_l" "" "$col" "$1" "$RESET" "$pad_r" "" "$GOLD" "$RESET"
+}
+
+# Baris label : nilai di dalam box. $1=label, $2=nilai, $3=warna nilai.
+_rz_box_kv() {
+    local col="${3:-$WHITE}"
+    local val="${2:0:$((BW - 20))}"
+    printf '%b║  %b%-14s%b : %b%-*s%b %b║%b\n' \
+        "$GOLD" "$CYAN" "$1" "$RESET" "$col" "$((BW - 20))" "$val" "$RESET" "$GOLD" "$RESET"
+}
 
 # Jalankan perintah submenu: cari di PATH dulu, lalu di direktori script ini.
 rz_run() {
@@ -64,64 +107,90 @@ rz_run() {
     fi
 }
 
+# Hitung jumlah akun dari DB. Mencetak tepat SATU angka.
+# (grep -c mencetak "0" tapi exit 1 saat tidak ada yang cocok — jangan
+#  tambahkan `|| echo 0` sesudahnya, itu yang dulu mencetak "0" kedua
+#  dan membuat angka 0 nyasar ke baris sendiri.)
 rz_count() {
     local f
     case "$1" in
         ssh) f="/etc/xray/ssh/.ssh.db" ;;
         *)   f="/etc/xray/$1/.$1.db" ;;
     esac
-    [ -f "$f" ] && grep -c '^### ' "$f" || echo 0
+    if [ -f "$f" ]; then
+        grep -c '^### ' "$f" 2>/dev/null || true
+    else
+        echo 0
+    fi
 }
 
-rz_service_state() {
+# Satu baris service di dalam box: nama + ● ON / ● OFF berwarna.
+_rz_box_svc() {
+    local st col
     if systemctl is-active --quiet "$1" 2>/dev/null; then
-        printf '%bON%b' "$GREEN" "$RESET"
+        st="● ON"; col="$GREEN"
     else
-        printf '%bOFF%b' "$RED" "$RESET"
+        st="● OFF"; col="$RED"
     fi
+    _rz_box_kv "$1" "$st" "$col"
 }
 
 show_status() {
     clear
-    rz_header "ROODYZAIN — MENU UTAMA"
     local domain ip_addr
     domain="$(rz_domain 2>/dev/null || echo "-")"
     ip_addr="$(hostname -I 2>/dev/null | awk '{print $1}')"
     [ -z "$ip_addr" ] && ip_addr="-"
-    echo "Domain   : $domain"
-    echo "IP       : $ip_addr"
-    echo "Tanggal  : $(date '+%Y-%m-%d %H:%M %Z')"
-    echo
-    echo "Jumlah akun:"
-    printf '  SSH          : %s\n' "$(rz_count ssh)"
-    printf '  VMess        : %s\n' "$(rz_count vmess)"
-    printf '  VLess        : %s\n' "$(rz_count vless)"
-    printf '  Trojan       : %s\n' "$(rz_count trojan)"
-    printf '  Shadowsocks  : %s\n' "$(rz_count shadowsocks)"
-    echo
-    echo "Status service:"
-    printf '  xray    : %b\n' "$(rz_service_state xray)"
-    printf '  haproxy : %b\n' "$(rz_service_state haproxy)"
-    printf '  nginx   : %b\n' "$(rz_service_state nginx)"
-    printf '  ssh     : %b\n' "$(rz_service_state ssh)"
-    printf '  dropbear: %b\n' "$(rz_service_state dropbear)"
-    rz_footer
+    _rz_box_top
+    _rz_box_center "ROODYZAIN - MENU UTAMA" "$GOLD"
+    _rz_box_mid
+    _rz_box_kv "Domain" "$domain" "$WHITE"
+    _rz_box_kv "IP" "$ip_addr" "$WHITE"
+    _rz_box_kv "Tanggal" "$(date '+%Y-%m-%d %H:%M %Z')" "$WHITE"
+    _rz_box_div
+    _rz_box_row "AKUN" "$GOLD"
+    _rz_box_kv "SSH" "$(rz_count ssh)" "$WHITE"
+    _rz_box_kv "VMess" "$(rz_count vmess)" "$WHITE"
+    _rz_box_kv "VLess" "$(rz_count vless)" "$WHITE"
+    _rz_box_kv "Trojan" "$(rz_count trojan)" "$WHITE"
+    _rz_box_kv "Shadowsocks" "$(rz_count shadowsocks)" "$WHITE"
+    _rz_box_div
+    _rz_box_row "SERVICE" "$GOLD"
+    _rz_box_svc "xray"
+    _rz_box_svc "haproxy"
+    _rz_box_svc "nginx"
+    _rz_box_svc "ssh"
+    _rz_box_svc "dropbear"
+    _rz_box_bot
+}
+
+_menu_item() {
+    printf '  %b[%s]%b  %b%s%b\n' "$GOLD" "$1" "$RESET" "$WHITE" "$2" "$RESET"
 }
 
 service_menu() {
     while true; do
         clear
-        rz_header "STATUS & RESTART SERVICE"
-        for svc in xray haproxy nginx ssh dropbear; do
-            printf '  %-10s : %b\n' "$svc" "$(rz_service_state "$svc")"
-        done
+        _rz_box_top
+        _rz_box_center "STATUS & RESTART SERVICE" "$GOLD"
+        _rz_box_mid
+        _rz_box_svc "xray"
+        _rz_box_svc "haproxy"
+        _rz_box_svc "nginx"
+        _rz_box_svc "ssh"
+        _rz_box_svc "dropbear"
+        _rz_box_bot
         echo
-        echo "  [1] Restart xray     [4] Restart ssh"
-        echo "  [2] Restart haproxy  [5] Restart dropbear"
-        echo "  [3] Restart nginx    [6] Restart semua service di atas"
-        echo "  [0/x] Kembali"
+        _menu_item "1" "Restart xray"
+        _menu_item "2" "Restart haproxy"
+        _menu_item "3" "Restart nginx"
+        _menu_item "4" "Restart ssh"
+        _menu_item "5" "Restart dropbear"
+        _menu_item "6" "Restart semua service di atas"
+        _menu_item "0" "Kembali"
         echo
-        read -r -p "Pilih [0-6/x]: " pil
+        printf '%bPilih [0-6/x]: %b' "$CYAN" "$RESET"
+        read -r pil
         case "$pil" in
             1) systemctl restart xray 2>/dev/null && echo "xray direstart." || echo "Gagal restart xray." ;;
             2) systemctl restart haproxy 2>/dev/null && echo "haproxy direstart." || echo "Gagal restart haproxy." ;;
@@ -144,16 +213,20 @@ service_menu() {
 main_menu() {
     while true; do
         show_status
-        echo "  [1] Kelola SSH"
-        echo "  [2] Kelola VMess"
-        echo "  [3] Kelola VLess"
-        echo "  [4] Kelola Trojan"
-        echo "  [5] Kelola Shadowsocks"
-        echo "  [6] Features"
-        echo "  [7] Status & Restart Service"
-        echo "  [x] Keluar"
         echo
-        read -r -p "Pilih menu [1-7/x]: " pil
+        _menu_item "1" "Kelola SSH"
+        _menu_item "2" "Kelola VMess"
+        _menu_item "3" "Kelola VLess"
+        _menu_item "4" "Kelola Trojan"
+        _menu_item "5" "Kelola Shadowsocks"
+        _menu_item "6" "Features"
+        _menu_item "7" "Status & Restart Service"
+        _menu_item "x" "Keluar"
+        echo
+        printf '%bROODYZAIN  •  t.me/Uudhh_bot%b\n' "$DIM" "$RESET"
+        echo
+        printf '%bPilih menu [1-7/x]: %b' "$CYAN" "$RESET"
+        read -r pil
         case "$pil" in
             1) rz_run menussh ;;
             2) rz_run menuvmess ;;
