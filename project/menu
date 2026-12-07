@@ -287,10 +287,10 @@ _sys_uptime() {
 # Cetak "rx-val rx-unit tx-val tx-unit total-val total-unit" bulan ini, atau gagal.
 _vnstat_month() {
     command -v vnstat >/dev/null 2>&1 || return 1
-    local mon yr line
-    mon=$(LC_ALL=C date +%b); yr="'$(date +%y)"
-    line=$(LC_ALL=C vnstat -m 2>/dev/null | awk -v m="$mon" -v y="$yr" \
-        '$1==m && $2==y {print $3, $4, $6, $7, $9, $10}' | tail -n 1)
+    local ym mon yr line
+    ym=$(date +%Y-%m); mon=$(LC_ALL=C date +%b); yr="'$(date +%y)"
+    line=$(LC_ALL=C vnstat -m 2>/dev/null | awk -v ym="$ym" -v m="$mon" -v y="$yr" \
+        '$1==ym {print $2, $3, $5, $6, $8, $9} $1==m && $2==y {print $3, $4, $6, $7, $9, $10}' | tail -n 1)
     [ -n "$line" ] || return 1
     printf '%s\n' "$line"
 }
@@ -345,7 +345,7 @@ _udpgw_on() {
 # SLOWDNS (DNSTT) ON bila xray aktif dan ada yang listen UDP 53.
 _slowdns_on() {
     _svc_on xray || return 1
-    ss -uln 2>/dev/null | awk 'NR>1 && $5 ~ /:53$/ {f=1} END{exit !f}'
+    ss -uln 2>/dev/null | awk 'NR>1 && $4 ~ /:53$/ {f=1} END{exit !f}'
 }
 
 # STATUS OK bila semua service utama aktif.
