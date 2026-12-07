@@ -66,9 +66,35 @@ YELLOW='\033[1;33m'
 RED_BG='\033[41m'     # latar banner
 RESET='\033[0m'
 
-# Lebar isi box (di antara kedua │). Total lebar box = BW + 2 = 78.
-BW=76
-_NX_LINE=$(printf '─%.0s' $(seq 1 "$BW"))
+# --- Lebar box adaptif terhadap lebar terminal ---
+# BOX_W = lebar total box (termasuk kedua │). Di terminal lebar (>=78)
+# dipakai 78 seperti dulu; di terminal yang lebih sempit dipakai lebar
+# terminal (batas bawah 56 supaya isi tetap muat). RZ_BOX_W boleh di-set
+# untuk memaksa lebar tertentu (pengujian).
+_nx_term_cols() {
+    local c
+    if [ -n "$RZ_BOX_W" ]; then
+        printf '%s' "$RZ_BOX_W"; return
+    fi
+    c=$(tput cols 2>/dev/null)
+    case "$c" in ''|*[!0-9]*) c="${COLUMNS:-}" ;; esac
+    case "$c" in ''|*[!0-9]*) c=80 ;; esac
+    printf '%s' "$c"
+}
+
+# Hitung ulang BOX_W / BW / _NX_LINE dari lebar terminal saat ini.
+# Dipanggil setiap kali menu dirender supaya rotasi HP ikut terbaca.
+_nx_set_width() {
+    local cols
+    cols=$(_nx_term_cols)
+    case "$cols" in ''|*[!0-9]*) cols=80 ;; esac
+    BOX_W="$cols"
+    [ "$BOX_W" -gt 78 ] && BOX_W=78
+    [ "$BOX_W" -lt 56 ] && BOX_W=56
+    BW=$((BOX_W - 2))
+    _NX_LINE=$(printf '─%.0s' $(seq 1 "$BW"))
+}
+_nx_set_width
 
 _nx_top() { printf '%b┌%s┐%b\n' "$BLUE" "$_NX_LINE" "$RESET"; }
 _nx_bot() { printf '%b└%s┘%b\n' "$BLUE" "$_NX_LINE" "$RESET"; }
@@ -77,19 +103,21 @@ _nx_div() { printf '%b├%s┤%b\n' "$DIM"  "$_NX_LINE" "$RESET"; }
 
 # Baris isi box, seluruh isi satu warna. $1=teks polos, $2=warna.
 _nx_row() {
-    local col="${2:-$WHITE}"
-    printf '%b│ %b%-*s%b %b│%b\n' "$BLUE" "$col" "$((BW - 2))" "$1" "$RESET" "$BLUE" "$RESET"
+    local col="${2:-$WHITE}" txt
+    txt="${1:0:$((BW - 2))}"
+    printf '%b│ %b%-*s%b %b│%b\n' "$BLUE" "$col" "$((BW - 2))" "$txt" "$RESET" "$BLUE" "$RESET"
 }
 
 # Baris judul di tengah box. $1=teks, $2=warna.
 _nx_center() {
-    local col="${2:-$WHITE}"
-    local len=${#1}
+    local col="${2:-$WHITE}" txt="$1"
+    txt="${txt:0:$BW}"
+    local len=${#txt}
     local pad=$((BW - len))
     [ "$pad" -lt 0 ] && pad=0
     local pad_l=$((pad / 2))
     local pad_r=$((pad - pad_l))
-    printf '%b│%*s%b%s%b%*s%b│%b\n' "$BLUE" "$pad_l" "" "$col" "$1" "$RESET" "$pad_r" "" "$BLUE" "$RESET"
+    printf '%b│%*s%b%s%b%*s%b│%b\n' "$BLUE" "$pad_l" "" "$col" "$txt" "$RESET" "$pad_r" "" "$BLUE" "$RESET"
 }
 
 # Baris label : nilai. $1=label, $2=nilai, $3=warna nilai, $4=warna label.
@@ -118,53 +146,94 @@ _nx_banner() {
 
 # Baris progres: label : [####----]  9%  teks-kanan.
 # $1=label, $2=persen (0-100), $3=teks kanan (mis. "1 core" / "378M/1.9G").
+# Panjang bar dan kolom teks kanan menyesuaikan lebar kotak (di BW=76
+# bar 20 + teks 30, sama seperti dulu).
 _nx_bar() {
     local pct="${2:-0}" extra="$3"
-    local filled empty i bar
+    local filled empty i bar bar_len extra_w avail
     case "$pct" in ''|*[!0-9]*) pct=0 ;; esac
     [ "$pct" -gt 100 ] && pct=100
-    filled=$(( pct * 20 / 100 ))
-    empty=$(( 20 - filled ))
+    avail=$((BW - 26))
+    [ "$avail" -lt 10 ] && avail=10
+    bar_len=$((avail * 2 / 5))
+    [ "$bar_len" -lt 8 ] && bar_len=8
+    extra_w=$((avail - bar_len))
+    filled=$(( pct * bar_len / 100 ))
+    empty=$(( bar_len - filled ))
     bar=""
     for ((i = 0; i < filled; i++)); do bar="${bar}#"; done
     for ((i = 0; i < empty; i++)); do bar="${bar}-"; done
-    printf '%b│  %b%-12s%b : %b[%s]%b %b%3s%%%b %b%-30s%b %b│%b\n' \
+    extra="${extra:0:$extra_w}"
+    printf '%b│  %b%-12s%b : %b[%s]%b %b%3s%%%b %b%-*s%b %b│%b\n' \
         "$BLUE" "$GREEN" "$1" "$RESET" "$LGREEN" "$bar" "$RESET" \
-        "$WHITE" "$pct" "$RESET" "$WHITE" "$extra" "$RESET" "$BLUE" "$RESET"
+        "$WHITE" "$pct" "$RESET" "$WHITE" "$extra_w" "$extra" "$RESET" "$BLUE" "$RESET"
 }
 
-# Satu sel grid 3 kolom: "LABEL      : STATUS" (lebar tampak 22).
-# $1=label, $2=status, $3=warna status.
+# Satu sel grid: "LABEL : STATUS", lebar tampak tepat $4 (lebar sel).
+# $1=label, $2=status, $3=warna status, $4=lebar sel.
+# Label akun yang panjang dipersingkat bila tidak muat (SHADOWSOCKS ->
+# SHADOW, HYSTERIA2 -> HYST2); nama service tidak pernah dipersingkat
+# (yang terpanjang, DROPBEAR, selalu muat karena lebar sel minimum 16).
 _nx_cell() {
-    local col="${3:-$WHITE}"
-    printf '%b%-11s%b : %b%-7s%b ' "$GREEN" "$1" "$RESET" "$col" "$2" "$RESET"
+    local col="${3:-$WHITE}" lab="$1" cw="$4"
+    local trail status_w label_w st
+    trail=0; [ "$cw" -ge 18 ] && trail=1
+    if [ "$cw" -ge 22 ]; then status_w=7
+    elif [ "$cw" -ge 17 ]; then status_w=4
+    else status_w=3; fi
+    label_w=$((cw - 3 - status_w - trail))
+    [ "$label_w" -lt 1 ] && label_w=1
+    case "$lab" in
+        SHADOWSOCKS) [ "${#lab}" -gt "$label_w" ] && lab="SHADOW" ;;
+        HYSTERIA2)   [ "${#lab}" -gt "$label_w" ] && lab="HYST2" ;;
+    esac
+    lab="${lab:0:$label_w}"
+    st="${2:0:$status_w}"
+    printf '%b%-*s%b : %b%-*s%b' "$GREEN" "$label_w" "$lab" "$RESET" "$col" "$status_w" "$st" "$RESET"
+    [ "$trail" = "1" ] && printf ' '
 }
 
 # Satu baris grid 3 kolom. $1..$6 = label1, status1, label2, status2, label3, status3.
 # Warna status dihitung dari nilainya (ON/OK hijau, lainnya merah).
+# Lebar sel dihitung dari BW; bila BW < 70, pemisah antar kolom merapat
+# ("│" tanpa spasi) dan padding dalam berkurang supaya tetap muat.
 _nx_grid_row() {
     local c1 c2 c3 col1 col2 col3
+    local pad sep sep_len avail cw0 rem
     case "$2" in ON|OK) col1="$GREEN" ;; *) col1="$RED" ;; esac
     case "$4" in ON|OK) col2="$GREEN" ;; *) col2="$RED" ;; esac
     case "$6" in ON|OK) col3="$GREEN" ;; *) col3="$RED" ;; esac
-    c1="$(_nx_cell "$1" "$2" "$col1")"
-    c2="$(_nx_cell "$3" "$4" "$col2")"
-    c3="$(_nx_cell "$5" "$6" "$col3")"
-    printf '%b│  %s%b │ %s%b │ %s%b  │%b\n' \
-        "$BLUE" "$c1" "$BLUE" "$c2" "$BLUE" "$c3" "$BLUE" "$RESET"
+    if [ "$BW" -ge 70 ]; then pad=2; sep=' │ '; sep_len=3
+    else pad=1; sep='│'; sep_len=1; fi
+    avail=$((BW - 2*pad - 2*sep_len))
+    cw0=$((avail / 3))
+    rem=$((avail % 3))
+    c1="$(_nx_cell "$1" "$2" "$col1" "$cw0")"
+    c2="$(_nx_cell "$3" "$4" "$col2" "$cw0")"
+    c3="$(_nx_cell "$5" "$6" "$col3" "$cw0")"
+    printf '%b│%*s%s%b%s%s%b%s%s%b%*s│%b\n' \
+        "$BLUE" "$pad" "" "$c1" "$BLUE" "$sep" "$c2" "$BLUE" "$sep" "$c3" "$BLUE" "$((pad + rem))" "" "$RESET"
 }
 
 # Satu baris menu 2 kolom. $1=no kiri, $2=label kiri, $3=no kanan, $4=label kanan.
 # Bila nomor kanan kosong, hanya kolom kiri yang ditampilkan.
+# Lebar label dihitung dari BW (di BW=76 masing-masing 28, sama seperti
+# dulu); label yang terlalu panjang dipotong supaya tidak meluber.
 _nx_menu_row() {
     local n1="$1" l1="$2" n2="$3" l2="$4"
+    local lw rem lw2
+    lw=$(( (BW - 20) / 2 ))
+    rem=$(( (BW - 20) % 2 ))
+    lw2=$((lw + rem))
+    l1="${l1:0:$lw}"
+    l2="${l2:0:$lw2}"
     if [ -n "$n2" ]; then
-        printf '%b│  %b%s.)%b  %b%-28s%b    %b%s.)%b  %b%-28s%b  %b│%b\n' \
-            "$BLUE" "$BLUE" "$n1" "$RESET" "$WHITE" "$l1" "$RESET" \
-            "$BLUE" "$n2" "$RESET" "$WHITE" "$l2" "$RESET" "$BLUE" "$RESET"
+        printf '%b│  %b%s.)%b  %b%-*s%b    %b%s.)%b  %b%-*s%b  %b│%b\n' \
+            "$BLUE" "$BLUE" "$n1" "$RESET" "$WHITE" "$lw" "$l1" "$RESET" \
+            "$BLUE" "$n2" "$RESET" "$WHITE" "$lw2" "$l2" "$RESET" "$BLUE" "$RESET"
     else
-        printf '%b│  %b%s.)%b  %b%-28s%b                                        %b│%b\n' \
-            "$BLUE" "$BLUE" "$n1" "$RESET" "$WHITE" "$l1" "$RESET" "$BLUE" "$RESET"
+        printf '%b│  %b%s.)%b  %b%-*s%b%*s%b│%b\n' \
+            "$BLUE" "$BLUE" "$n1" "$RESET" "$WHITE" "$lw" "$l1" "$RESET" "$((BW - 8 - lw))" "" "$BLUE" "$RESET"
     fi
 }
 
@@ -358,6 +427,7 @@ _all_main_on() {
 }
 
 show_status() {
+    _nx_set_width
     clear
     local domain ip_addr isp city
     local cpu_pct mem ram_used ram_total disk_pct disk_used disk_total
@@ -462,6 +532,7 @@ _svc_kv() {
 
 service_menu() {
     while true; do
+        _nx_set_width
         clear
         _nx_top
         _nx_center "STATUS & RESTART SERVICE" "$BLUE"

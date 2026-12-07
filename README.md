@@ -72,7 +72,9 @@ Tampilan menu utama bergaya kotak biru + banner merah: info sistem
 (OS/CPU/RAM/DISK/CITY/ISP/IP/DOMAIN/UPTIME dengan bar progres),
 traffic bulanan & harian (vnstat bila tersedia), grid status service
 (XRAY, NGINX, SSH-WS, DROPBEAR, STUNNEL/OpenVPN, UDPGW, SLOWDNS/DNSTT,
-STATUS, API/Hysteria2), kotak info ROODYZAIN, jumlah akun, lalu menu:
+STATUS, API/Hysteria2), kotak info ROODYZAIN, jumlah akun, lalu menu.
+Lebar kotak mengikuti lebar terminal (maks. 78 kolom, min. 56) supaya
+tetap pas dibaca di HP maupun di desktop.
 
 ```
 [01] SSH / WS           [05] Shadowsocks
