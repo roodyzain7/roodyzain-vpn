@@ -1,0 +1,126 @@
+#!/bin/bash
+# ROODYZAIN — recoveryssh: rekonsiliasi DB akun SSH vs akun sistem.
+# - Untuk tiap user di /etc/xray/ssh/.ssh.db: bila akun sistem tidak ada
+#   (`id` gagal), buat ulang (useradd -M -s /usr/sbin/nologin -e <exp dari DB>
+#   + chpasswd dengan password dari DB) dan laporkan.
+# - Akun sistem yang TIDAK ada di DB (dideteksi sebagai user biasa:
+#   UID >= 1000, shell /usr/sbin/nologin, tidak ada di .ssh.db maupun
+#   .trial.db) ditampilkan dan ditawarkan untuk dihapus — hapus HANYA bila
+#   admin mengetik YA (huruf besar). Bila tidak, dibiarkan.
+# - TIDAK PERNAH menyentuh `root` atau user sistem lain (UID < 1000 atau
+#   shell selain /usr/sbin/nologin).
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+    _rz_ssh_db() { printf '%s/ssh/.ssh.db' "$RZ_XRAY_DIR"; }
+    _rz_trial_db() { printf '%s/ssh/.trial.db' "$RZ_XRAY_DIR"; }
+    rz_db_get_exp() { local f; f="$(_rz_ssh_db)"; [ -f "$f" ] && awk -v u="$2" '$2 == u {print $3; exit}' "$f"; }
+    rz_db_get_id() { local f; f="$(_rz_ssh_db)"; [ -f "$f" ] && awk -v u="$2" '$2 == u {print $4; exit}' "$f"; }
+    rz_users() { local f; f="$(_rz_ssh_db)"; [ -f "$f" ] && awk '/^### / {print $2}' "$f" | awk '!seen[$0]++'; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+SSH_DB="$RZ_XRAY_DIR/ssh/.ssh.db"
+TRIAL_DB="$RZ_XRAY_DIR/ssh/.trial.db"
+
+clear
+rz_header "RECOVERY AKUN SSH"
+
+if [ ! -f "$SSH_DB" ] || [ "$(grep -c '^### ' "$SSH_DB" 2>/dev/null || true)" -eq 0 ]; then
+    echo -e "${YELLOW}Belum ada akun SSH di database — tidak ada yang diperbaiki.${RESET}"
+    read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+    echo
+    exit 0
+fi
+
+repaired=0
+skipped=0
+failed=0
+
+echo "== 1) Periksa akun DB yang hilang dari sistem =="
+while IFS= read -r user; do
+    [ -z "$user" ] && continue
+    [ "$user" = "root" ] && continue
+    if id "$user" >/dev/null 2>&1; then
+        skipped=$((skipped + 1))
+        continue
+    fi
+    exp="$(rz_db_get_exp ssh "$user" 2>/dev/null || true)"
+    pass="$(rz_db_get_id ssh "$user" 2>/dev/null || true)"
+    if [ -z "$exp" ] || [ -z "$pass" ]; then
+        echo -e "${RED}LEWATI: $user — data DB tidak lengkap (exp/password kosong).${RESET}"
+        failed=$((failed + 1))
+        continue
+    fi
+    if useradd -M -s /usr/sbin/nologin -e "$exp" "$user" 2>/dev/null \
+        && printf '%s:%s\n' "$user" "$pass" | chpasswd 2>/dev/null; then
+        chage -E "$exp" "$user" 2>/dev/null
+        echo -e "${GREEN}DIPERBAIKI: $user — akun sistem dibuat ulang (exp $exp).${RESET}"
+        repaired=$((repaired + 1))
+    else
+        echo -e "${RED}GAGAL: $user — useradd/chpasswd gagal.${RESET}"
+        userdel -f "$user" 2>/dev/null || true
+        failed=$((failed + 1))
+    fi
+done < <(rz_users ssh)
+
+echo
+echo "== 2) Akun sistem yang tidak ada di database =="
+# Kandidat yatim: UID >= 1000 + shell /usr/sbin/nologin + tidak ada di
+# .ssh.db maupun .trial.db. Bukan root, bukan user sistem (UID < 1000).
+mapfile -t orphans < <(
+    getent passwd 2>/dev/null | awk -F: '$3 >= 1000 && $7 == "/usr/sbin/nologin" {print $1}' | while read -r u; do
+        [ "$u" = "root" ] && continue
+        grep -qs "^### $u " "$SSH_DB" 2>/dev/null && continue
+        grep -qs "^### $u " "$TRIAL_DB" 2>/dev/null && continue
+        echo "$u"
+    done
+)
+
+deleted=0
+if [ "${#orphans[@]}" -eq 0 ]; then
+    echo "Tidak ada akun sistem yatim."
+else
+    echo -e "${YELLOW}Akun sistem berikut TIDAK ada di database SSH:${RESET}"
+    for u in "${orphans[@]}"; do
+        echo "   - $u"
+    done
+    echo
+    printf 'Hapus SEMUA akun di atas? Ketik YA (huruf besar) untuk hapus, atau Enter untuk biarkan: '
+    read -r ans
+    if [ "$ans" = "YA" ]; then
+        for u in "${orphans[@]}"; do
+            [ "$u" = "root" ] && continue
+            if userdel -f "$u" 2>/dev/null; then
+                echo -e "${GREEN}DIHAPUS: akun sistem '$u'.${RESET}"
+                deleted=$((deleted + 1))
+            else
+                echo -e "${RED}GAGAL hapus '$u'.${RESET}"
+            fi
+        done
+    else
+        echo "Dibiarkan — tidak ada akun yang dihapus."
+    fi
+fi
+
+echo
+rz_footer
+echo "Ringkasan recovery:"
+echo "  Diperbaiki (dibuat ulang) : $repaired"
+echo "  Sudah benar (dilewati)    : $skipped"
+echo "  Gagal diperbaiki          : $failed"
+echo "  Akun sistem yatim dihapus : $deleted"
+read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+echo

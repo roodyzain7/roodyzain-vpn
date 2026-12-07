@@ -19,6 +19,8 @@ Pemakaian:
 import argparse
 import base64
 import hashlib
+import os
+import re
 import select
 import signal
 import socket
@@ -30,6 +32,40 @@ SSH_HOST = "127.0.0.1"
 SSH_PORT = 109  # Dropbear (bukan OpenSSH 22) — lebih ringan, standar script VPN
 BUFLEN = 16384
 IDLE_TIMEOUT = 60
+
+# Header tambahan opsional untuk respons 101 (diatur lewat editresponsews).
+# File berisi SATU baris "Nama: Nilai". Dibaca sekali saat start; bila file
+# tidak ada atau isinya tidak valid, diabaikan dan respons standar dikirim.
+# Logika handshake RFC 6455 tidak berubah.
+WS_EXTRA_HEADER_FILE = os.environ.get("RZ_WS_EXTRA_HEADER", "/etc/xray/ws-extra-header")
+_FORBIDDEN_EXTRA = {
+    "upgrade", "connection", "sec-websocket-accept", "sec-websocket-key",
+    "sec-websocket-version", "host", "content-length", "transfer-encoding",
+}
+EXTRA_HEADER = ""  # diisi saat start oleh main()
+
+
+def extra_ws_header():
+    """Baca & validasi satu header tambahan. Kembalikan 'Nama: Nilai' atau ''."""
+    try:
+        with open(WS_EXTRA_HEADER_FILE, "r", encoding="ascii") as f:
+            line = f.readline().strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    if not line or "\r" in line or "\n" in line or ":" not in line:
+        return ""
+    name, _, value = line.partition(":")
+    name = name.strip()
+    value = value.strip()
+    if not name or not value:
+        return ""
+    if not re.fullmatch(r"[A-Za-z0-9-]+", name):
+        return ""
+    if name.lower() in _FORBIDDEN_EXTRA:
+        return ""
+    if not all(0x20 <= ord(c) <= 0x7E for c in value):
+        return ""
+    return "%s: %s" % (name, value)
 
 
 def websocket_accept(key):
@@ -100,7 +136,8 @@ def handle_client(client, addr):
             "Upgrade: websocket\r\n"
             "Connection: Upgrade\r\n"
             "Sec-WebSocket-Accept: " + websocket_accept(key) + "\r\n"
-            "\r\n"
+            + (EXTRA_HEADER + "\r\n" if EXTRA_HEADER else "")
+            + "\r\n"
         )
         client.sendall(response.encode("ascii"))
 
@@ -178,6 +215,8 @@ def parse_args(argv):
 
 def main(argv=None):
     addr, ports = parse_args(sys.argv[1:] if argv is None else argv)
+    global EXTRA_HEADER
+    EXTRA_HEADER = extra_ws_header()
     stop = threading.Event()
 
     def _shutdown(signum, frame):

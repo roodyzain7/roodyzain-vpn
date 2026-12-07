@@ -1,0 +1,112 @@
+#!/bin/bash
+# ROODYZAIN — limitquotassh: ganti limit kuota GB akun SSH.
+# Batas disimpan di /etc/xray/ssh/.quota.db, format "<user> <GB>".
+# 0 = Unlimited. Baris lama diganti bila sudah ada.
+#
+# CATATAN: file ini HANYA menyimpan batas kuota. Penegakan kuota otomatis
+# (pemutusan sesi saat kuota habis) BELUM ada — jangan anggap kuota sudah
+# ditegakkan hanya karena batas tersimpan di sini.
+#
+# Pakai: limitquotassh            (menu interaktif)
+#        limitquotassh <user> <GB> (langsung set, tanpa menu)
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+    _rz_ssh_db() { printf '%s/ssh/.ssh.db' "$RZ_XRAY_DIR"; }
+    rz_db_get_exp() { local f; f="$(_rz_ssh_db)"; [ -f "$f" ] && awk -v u="$2" '$2 == u {print $3; exit}' "$f"; }
+    rz_users() { local f; f="$(_rz_ssh_db)"; [ -f "$f" ] && awk '/^### / {print $2}' "$f" | awk '!seen[$0]++'; }
+    rz_user_exists() { local f; f="$(_rz_ssh_db)"; [ -f "$f" ] && grep -qs "^### $2 " "$f"; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+SSH_DB="$RZ_XRAY_DIR/ssh/.ssh.db"
+QUOTA_DB="$RZ_XRAY_DIR/ssh/.quota.db"
+
+# Kuota saat ini (angka GB); kosong bila belum pernah diset.
+current_quota() {
+    awk -v u="$1" '$1 == u {print $2; exit}' "$QUOTA_DB" 2>/dev/null
+}
+
+# Simpan batas kuota (ganti baris lama bila ada).
+set_quota() {
+    local user="$1" gb="$2"
+    mkdir -p "$(dirname "$QUOTA_DB")"
+    touch "$QUOTA_DB"
+    grep -v "^${user} " "$QUOTA_DB" > "$QUOTA_DB.tmp" 2>/dev/null || true
+    mv "$QUOTA_DB.tmp" "$QUOTA_DB"
+    printf '%s %s\n' "$user" "$gb" >> "$QUOTA_DB"
+    if [ "$gb" = "0" ]; then
+        echo -e "${GREEN}Limit kuota '$user' diset ke Unlimited (0).${RESET}"
+    else
+        echo -e "${GREEN}Limit kuota '$user' diset ke $gb GB.${RESET}"
+    fi
+    echo -e "${YELLOW}Catatan: ini baru menyimpan batasnya; penegakan kuota otomatis belum ada.${RESET}"
+}
+
+# --- Mode langsung: limitquotassh <user> <GB> ---
+if [ -n "$1" ] && [ -n "$2" ]; then
+    if ! rz_user_exists ssh "$1" 2>/dev/null; then
+        echo -e "${RED}Akun SSH '$1' tidak ditemukan di database.${RESET}"
+        exit 1
+    fi
+    if [[ ! "$2" =~ ^[0-9]+$ ]]; then
+        echo -e "${RED}Kuota harus angka (GB, 0 = Unlimited).${RESET}"
+        exit 1
+    fi
+    set_quota "$1" "$2"
+    exit 0
+fi
+
+# --- Mode interaktif ---
+clear
+rz_header "GANTI LIMIT KUOTA SSH"
+
+if [ ! -f "$SSH_DB" ] || [ "$(grep -c '^### ' "$SSH_DB" 2>/dev/null || true)" -eq 0 ]; then
+    echo -e "${YELLOW}Belum ada akun SSH yang terdaftar.${RESET}"
+    read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+    echo
+    exit 0
+fi
+
+mapfile -t users < <(rz_users ssh)
+i=1
+for u in "${users[@]}"; do
+    q="$(current_quota "$u")"
+    [ -z "$q" ] || [ "$q" = "0" ] && q="Unlimited" || q="$q GB"
+    printf "   %s) %-20s %s\n" "$i" "$u" "$q"
+    i=$((i + 1))
+done
+printf "   Pilih nomor (0 = batal): "
+read -r pil
+if [ "$pil" = "0" ] || [ -z "$pil" ]; then
+    echo "Dibatalkan."
+    exit 0
+fi
+if [[ ! "$pil" =~ ^[0-9]+$ ]] || [ "$pil" -lt 1 ] || [ "$pil" -gt "${#users[@]}" ]; then
+    echo -e "${RED}Pilihan tidak valid.${RESET}"
+    exit 1
+fi
+user="${users[$((pil - 1))]}"
+q="$(current_quota "$user")"
+[ -z "$q" ] || [ "$q" = "0" ] && q="Unlimited" || q="$q GB"
+echo "   User terpilih : $user (kuota saat ini: $q)"
+read -r -p "   Limit kuota baru GB (0 = Unlimited): " gb
+if [[ ! "$gb" =~ ^[0-9]+$ ]]; then
+    echo -e "${RED}Kuota harus angka (GB, 0 = Unlimited).${RESET}"
+    exit 1
+fi
+set_quota "$user" "$gb"
+read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+echo

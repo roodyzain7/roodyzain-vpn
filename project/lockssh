@@ -1,0 +1,146 @@
+#!/bin/bash
+# ROODYZAIN — lockssh: lock / unlock akun SSH.
+# Lock: `passwd -l <user>` + catat user ke /etc/xray/ssh/.lock.db
+# (satu username terkunci per baris) + putuskan sesi yang sedang jalan.
+# Unlock: `passwd -u <user>` + hapus user dari .lock.db.
+# Akun `root` TIDAK PERNAH dikunci. Konfirmasi sebelum lock/unlock.
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+    _rz_ssh_db() { printf '%s/ssh/.ssh.db' "$RZ_XRAY_DIR"; }
+    rz_users() { local f; f="$(_rz_ssh_db)"; [ -f "$f" ] && awk '/^### / {print $2}' "$f" | awk '!seen[$0]++'; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+SSH_DB="$RZ_XRAY_DIR/ssh/.ssh.db"
+LOCK_DB="$RZ_XRAY_DIR/ssh/.lock.db"
+
+# Daftar user terkunci (dari .lock.db, satu per baris).
+locked_users() {
+    [ -f "$LOCK_DB" ] && grep -v '^$' "$LOCK_DB" 2>/dev/null | sort -u
+}
+
+is_locked() {
+    grep -qs "^$1$" "$LOCK_DB" 2>/dev/null
+}
+
+# Pilih user dari RZ_PICK_LIST (sudah terisi). Hasil di $RZ_USER.
+pick_from_list() {
+    local i=1 pil
+    if [ "${#RZ_PICK_LIST[@]}" -eq 0 ]; then
+        echo -e "${YELLOW}Daftar kosong.${RESET}"
+        return 1
+    fi
+    for u in "${RZ_PICK_LIST[@]}"; do
+        printf "   %s) %s\n" "$i" "$u"
+        i=$((i + 1))
+    done
+    printf "   Pilih nomor (0 = batal): "
+    read -r pil
+    if [ "$pil" = "0" ] || [ -z "$pil" ]; then return 1; fi
+    if [[ ! "$pil" =~ ^[0-9]+$ ]] || [ "$pil" -lt 1 ] || [ "$pil" -gt "${#RZ_PICK_LIST[@]}" ]; then
+        echo -e "${RED}Pilihan tidak valid.${RESET}"
+        return 1
+    fi
+    RZ_USER="${RZ_PICK_LIST[$((pil - 1))]}"
+    return 0
+}
+
+confirm() {
+    local prompt="$1" ans
+    printf '%s [y/N]: ' "$prompt"
+    read -r ans
+    [[ "$ans" =~ ^[yY]$ ]]
+}
+
+do_lock() {
+    clear
+    rz_header "LOCK AKUN SSH"
+    mapfile -t RZ_PICK_LIST < <(rz_users ssh | while read -r u; do
+        [ "$u" = "root" ] && continue
+        is_locked "$u" || echo "$u"
+    done)
+    if [ "${#RZ_PICK_LIST[@]}" -eq 0 ]; then
+        echo -e "${YELLOW}Tidak ada akun SSH yang bisa dikunci (semua sudah terkunci / belum ada akun).${RESET}"
+        read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+        echo
+        return
+    fi
+    echo "   Akun yang belum terkunci:"
+    pick_from_list || return
+    local user="$RZ_USER"
+    [ "$user" = "root" ] && { echo -e "${RED}Akun root tidak boleh dikunci.${RESET}"; return; }
+    confirm "   Kunci akun '$user' (putuskan sesinya)?" || { echo "Dibatalkan."; return; }
+    if passwd -l "$user" >/dev/null 2>&1; then
+        mkdir -p "$(dirname "$LOCK_DB")"
+        touch "$LOCK_DB"
+        grep -v "^${user}$" "$LOCK_DB" > "$LOCK_DB.tmp" 2>/dev/null || true
+        mv "$LOCK_DB.tmp" "$LOCK_DB"
+        printf '%s\n' "$user" >> "$LOCK_DB"
+        pkill -u "$user" 2>/dev/null || true
+        echo -e "${GREEN}Akun '$user' TERKUNCI (passwd -l, dicatat di .lock.db, sesi diputus).${RESET}"
+    else
+        echo -e "${RED}Gagal mengunci '$user' (passwd -l gagal — pastikan user sistem ada).${RESET}"
+    fi
+    read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+    echo
+}
+
+do_unlock() {
+    clear
+    rz_header "UNLOCK AKUN SSH"
+    mapfile -t RZ_PICK_LIST < <(locked_users | while read -r u; do
+        [ "$u" = "root" ] && continue
+        id "$u" >/dev/null 2>&1 && echo "$u"
+    done)
+    if [ "${#RZ_PICK_LIST[@]}" -eq 0 ]; then
+        echo -e "${YELLOW}Tidak ada akun SSH terkunci.${RESET}"
+        read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+        echo
+        return
+    fi
+    echo "   Akun SSH terkunci:"
+    pick_from_list || return
+    local user="$RZ_USER"
+    confirm "   Buka kunci akun '$user'?" || { echo "Dibatalkan."; return; }
+    if passwd -u "$user" >/dev/null 2>&1; then
+        grep -v "^${user}$" "$LOCK_DB" > "$LOCK_DB.tmp" 2>/dev/null || true
+        mv "$LOCK_DB.tmp" "$LOCK_DB"
+        echo -e "${GREEN}Akun '$user' DIBUKA (passwd -u, dihapus dari .lock.db).${RESET}"
+    else
+        echo -e "${RED}Gagal membuka '$user' (passwd -u gagal).${RESET}"
+    fi
+    read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+    echo
+}
+
+while true; do
+    clear
+    rz_header "LOCK / UNLOCK AKUN SSH"
+    n_locked="$(locked_users | wc -l)"
+    echo "  Akun terkunci saat ini: $n_locked"
+    echo
+    echo "  [1] Lock Akun"
+    echo "  [2] Unlock Akun"
+    echo "  [0] Kembali"
+    echo
+    read -r -p "Pilih [1-2/0]: " pil
+    case "$pil" in
+        1) do_lock ;;
+        2) do_unlock ;;
+        0|x|X) exit 0 ;;
+        *) echo -e "${RED}Pilihan tidak valid.${RESET}"; sleep 1 ;;
+    esac
+done

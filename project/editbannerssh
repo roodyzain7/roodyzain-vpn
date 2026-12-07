@@ -1,0 +1,152 @@
+#!/bin/bash
+# ROODYZAIN — editbannerssh: edit banner SSH (Dropbear).
+# Banner dibaca Dropbear dari file yang ditunjuk DROPBEAR_BANNER di
+# /etc/default/dropbear (bawaan ROODYZAIN: /etc/dropbear/banner).
+# [1] Ganti banner: ketik teks multi-baris (akhiri dengan baris kosong),
+#     hanya teks polos (ASCII tercetak + tab, tanpa karakter kontrol),
+#     simpan ke file banner + set DROPBEAR_BANNER, restart dropbear.
+# [2] Hapus banner: kosongkan DROPBEAR_BANNER, restart dropbear.
+# [0] Kembali.
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+DROPBEAR_DEFAULT="${RZ_DROPBEAR_DEFAULT:-/etc/default/dropbear}"
+
+# Nilai DROPBEAR_BANNER saat ini (tanpa tanda kutip), kosong bila tidak ada.
+current_banner_path() {
+    [ -f "$DROPBEAR_DEFAULT" ] || return 0
+    sed -n 's/^DROPBEAR_BANNER="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$DROPBEAR_DEFAULT" | head -n 1
+}
+
+# File banner yang dipakai (override env untuk tes, lalu nilai config,
+# lalu bawaan ROODYZAIN).
+banner_file() {
+    if [ -n "${RZ_BANNER_FILE:-}" ]; then
+        printf '%s' "$RZ_BANNER_FILE"
+    else
+        local p; p="$(current_banner_path)"
+        [ -n "$p" ] && printf '%s' "$p" || printf '%s' "/etc/dropbear/banner"
+    fi
+}
+
+# Set DROPBEAR_BANNER di /etc/default/dropbear (ganti baris atau tambah).
+set_banner_config() {
+    local path="$1"
+    touch "$DROPBEAR_DEFAULT" 2>/dev/null || return 1
+    if grep -qs '^DROPBEAR_BANNER=' "$DROPBEAR_DEFAULT"; then
+        sed -i "s|^DROPBEAR_BANNER=.*|DROPBEAR_BANNER=\"$path\"|" "$DROPBEAR_DEFAULT"
+    else
+        printf 'DROPBEAR_BANNER="%s"\n' "$path" >> "$DROPBEAR_DEFAULT"
+    fi
+}
+
+restart_dropbear() {
+    if command -v systemctl >/dev/null 2>&1 \
+        && systemctl is-active --quiet dropbear 2>/dev/null; then
+        if systemctl restart dropbear 2>/dev/null; then
+            echo -e "${GREEN}Dropbear direstart.${RESET}"
+        else
+            echo -e "${YELLOW}Peringatan: restart dropbear gagal.${RESET}"
+        fi
+    else
+        echo -e "${YELLOW}Dropbear tidak aktif / systemctl tidak ada — restart dilewati.${RESET}"
+    fi
+}
+
+show_current() {
+    local bf cfg; bf="$(banner_file)"; cfg="$(current_banner_path)"
+    echo "Banner saat ini (file: $bf):"
+    echo "----------------------------------------"
+    if [ -z "$cfg" ]; then
+        echo "(tidak aktif — DROPBEAR_BANNER kosong di $DROPBEAR_DEFAULT)"
+    elif [ -s "$bf" ]; then
+        cat "$bf"
+    else
+        echo "(belum dipasang / file kosong)"
+    fi
+    echo
+    echo "----------------------------------------"
+}
+
+do_set() {
+    echo "Ketik banner baru, satu baris per baris."
+    echo "Akhiri dengan baris kosong (tekan Enter saja)."
+    echo "Hanya teks polos (huruf/angka/simbol ASCII, tanpa karakter kontrol)."
+    echo
+    local tmp lines=0 line
+    tmp="$(mktemp)"
+    while IFS= read -r line; do
+        [ -z "$line" ] && break
+        if printf '%s' "$line" | LC_ALL=C grep -q '[^ -~\t]'; then
+            echo -e "${RED}Baris mengandung karakter tidak diizinkan (hanya ASCII tercetak + tab). Banner dibatalkan.${RESET}"
+            rm -f "$tmp"
+            return 1
+        fi
+        printf '%s\n' "$line" >> "$tmp"
+        lines=$((lines + 1))
+        if [ "$lines" -ge 30 ]; then
+            echo -e "${YELLOW}Maksimal 30 baris — banner dipotong di sini.${RESET}"
+            break
+        fi
+    done
+    if [ ! -s "$tmp" ]; then
+        echo -e "${RED}Banner kosong — dibatalkan.${RESET}"
+        rm -f "$tmp"
+        return 1
+    fi
+    local bf; bf="$(banner_file)"
+    mkdir -p "$(dirname "$bf")" 2>/dev/null
+    if ! cp "$tmp" "$bf" 2>/dev/null; then
+        echo -e "${RED}Gagal menyimpan banner ke $bf.${RESET}"
+        rm -f "$tmp"
+        return 1
+    fi
+    rm -f "$tmp"
+    if ! set_banner_config "$bf"; then
+        echo -e "${RED}Gagal menulis $DROPBEAR_DEFAULT.${RESET}"
+        return 1
+    fi
+    echo -e "${GREEN}Banner disimpan ke $bf dan DROPBEAR_BANNER diset.${RESET}"
+    restart_dropbear
+}
+
+do_clear() {
+    if ! set_banner_config ""; then
+        echo -e "${RED}Gagal menulis $DROPBEAR_DEFAULT.${RESET}"
+        return 1
+    fi
+    echo -e "${GREEN}DROPBEAR_BANNER dikosongkan (banner tidak lagi ditampilkan).${RESET}"
+    restart_dropbear
+}
+
+while true; do
+    clear
+    rz_header "EDIT BANNER SSH"
+    show_current
+    echo "  [1] Ganti banner"
+    echo "  [2] Hapus banner"
+    echo "  [0] Kembali"
+    echo
+    read -r -p "Pilih [1-2/0]: " pil
+    case "$pil" in
+        1) do_set; read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."; echo ;;
+        2) do_clear; read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."; echo ;;
+        0|x|X) exit 0 ;;
+        *) echo -e "${RED}Pilihan tidak valid.${RESET}"; sleep 1 ;;
+    esac
+done

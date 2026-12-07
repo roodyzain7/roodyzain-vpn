@@ -1,8 +1,11 @@
 #!/bin/bash
-# ROODYZAIN — submenu Kelola SSH.
-# Pilihan: buat akun, trial, perpanjang, hapus, cek akun. Kembali ke `menu`.
+# ROODYZAIN — submenu Kelola SSH (14 item).
+# Pilihan: buat, trial, hapus, cek, perpanjang, detail, limit IP, limit
+# kuota, cek online, lock/unlock, recovery, edit banner, edit respon WS,
+# UDP gateway. Kembali ke `menu`.
 # Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
 
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
 RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
     # shellcheck disable=SC1091
@@ -17,7 +20,36 @@ if ! type rz_header >/dev/null 2>&1; then
     rz_footer() { printf '\n----------------------------------------\n'; }
 fi
 
-GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+# --- Palet premium (sama seperti menu utama) ---
+GOLD='\033[1;33m'    # emas — bingkai & nomor
+CYAN='\033[1;36m'    # cyan — prompt
+WHITE='\033[1;37m'   # putih — label
+DIM='\033[0;90m'     # abu — pemisah & catatan
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+YELLOW='\033[1;33m'
+RESET='\033[0m'
+
+BW=58
+_BW_LINE=$(printf '═%.0s' $(seq 1 "$BW"))
+
+_rz_box_top() { printf '%b╔%s╗%b\n' "$GOLD" "$_BW_LINE" "$RESET"; }
+_rz_box_bot() { printf '%b╚%s╝%b\n' "$GOLD" "$_BW_LINE" "$RESET"; }
+
+# Baris judul di tengah box. $1=teks, $2=warna.
+_rz_box_center() {
+    local col="${2:-$WHITE}"
+    local len=${#1}
+    local pad=$((BW - len))
+    [ "$pad" -lt 0 ] && pad=0
+    local pad_l=$((pad / 2))
+    local pad_r=$((pad - pad_l))
+    printf '%b║%*s%b%s%b%*s%b║%b\n' "$GOLD" "$pad_l" "" "$col" "$1" "$RESET" "$pad_r" "" "$GOLD" "$RESET"
+}
+
+_menu_item() {
+    printf '  %b[%s]%b  %b%s%b\n' "$GOLD" "$1" "$RESET" "$WHITE" "$2" "$RESET"
+}
 
 rz_run() {
     local name="$1"
@@ -45,21 +77,45 @@ back_to_main() {
 
 while true; do
     clear
-    rz_header "KELOLA SSH"
-    echo "  [1] Buat Akun SSH"
-    echo "  [2] Trial SSH (60 menit)"
-    echo "  [3] Perpanjang Akun SSH"
-    echo "  [4] Hapus Akun SSH"
-    echo "  [5] Cek Akun SSH"
-    echo "  [0/x] Kembali ke Menu Utama"
+    _rz_box_top
+    _rz_box_center "KELOLA SSH" "$GOLD"
+    _rz_box_bot
     echo
-    read -r -p "Pilih menu [1-5/0/x]: " pil
+    _menu_item "1" "Buat Akun SSH"
+    _menu_item "2" "Trial SSH (60 menit)"
+    _menu_item "3" "Hapus Akun SSH"
+    _menu_item "4" "Cek Akun SSH"
+    _menu_item "5" "Perpanjang Akun SSH"
+    _menu_item "6" "Detail & Config Akun"
+    _menu_item "7" "Ganti Limit IP User"
+    _menu_item "8" "Ganti Limit Kuota GB"
+    _menu_item "9" "Cek Login Online"
+    _menu_item "10" "Lock / Unlock Akun"
+    _menu_item "11" "Recovery Akun"
+    _menu_item "12" "Edit Banner SSH"
+    _menu_item "13" "Edit Respon HTTP WS"
+    _menu_item "14" "UDP Gateway"
+    _menu_item "0" "Kembali ke Menu Utama"
+    echo
+    printf '%bROODYZAIN  •  t.me/Uudhh_bot%b\n' "$DIM" "$RESET"
+    echo
+    printf '%bPilih menu [1-14/0/x]: %b' "$CYAN" "$RESET"
+    read -r pil
     case "$pil" in
         1) rz_run addssh ;;
         2) rz_run trialssh ;;
-        3) rz_run renewssh ;;
-        4) rz_run dellssh ;;
-        5) rz_run checkssh ;;
+        3) rz_run dellssh ;;
+        4) rz_run checkssh ;;
+        5) rz_run renewssh ;;
+        6) rz_run detailssh ;;
+        7) rz_run limitipssh ;;
+        8) rz_run limitquotassh ;;
+        9) rz_run onlinessh ;;
+        10) rz_run lockssh ;;
+        11) rz_run recoveryssh ;;
+        12) rz_run editbannerssh ;;
+        13) rz_run editresponsews ;;
+        14) rz_run udpgw ;;
         0|x|X) back_to_main ;;
         *)
             echo -e "${RED}Pilihan tidak valid.${RESET}"

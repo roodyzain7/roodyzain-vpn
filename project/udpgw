@@ -1,0 +1,314 @@
+#!/bin/bash
+# ROODYZAIN — udpgw: kelola gateway UDP (badvpn-udpgw) untuk sesi SSH.
+# Gateway UDP dibutuhkan supaya klien SSH bisa memakai UDP (game, DNS,
+# QUIC); tanpa ini klien hanya bisa TCP.
+#
+# Pakai: udpgw            (status + menu singkat)
+#        udpgw status     (tampilkan status saja)
+#        udpgw install    (pasang badvpn-udpgw dari sumber resmi
+#                          ambrop72/badvpn, HANYA target udpgw;
+#                          bila binary sudah ada, build dilewati)
+#        udpgw start|stop|restart
+#                          (kelola service badvpn-udpgw@<port> bila
+#                          unitnya ada)
+#
+# Port badvpn-udpgw: 7100 7200 7400 7500 7600. Port 7300 SENGAJA dilewati
+# karena sudah dipakai ZiVPN (service zivpn) — JANGAN disentuh.
+# Build dari sumber HANYA bila dipanggil eksplisit `install`; perintah
+# lain tidak pernah build. Bila build gagal, laporkan jelas dan keluar 1
+# TANPA merusak service yang sedang jalan.
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+
+UDPGW_BIN="${UDPGW_BIN:-/usr/sbin/badvpn-udpgw}"
+UDPGW_SRC="${UDPGW_SRC:-/usr/local/src/badvpn-src}"
+# 7300 dipakai ZiVPN — jangan dipakai badvpn-udpgw.
+UDPGW_PORTS="${UDPGW_PORTS:-7100 7200 7400 7500 7600}"
+UDPGW_NAME="badvpn-udpgw"
+UDPGW_LOG="${UDPGW_LOG:-/var/log/roodyzain-udpgw-build.log}"
+SYSTEMD_DIR="${UDPGW_SYSTEMD_DIR:-/etc/systemd/system}"
+UNIT="${SYSTEMD_DIR}/${UDPGW_NAME}@.service"
+
+have_systemd() {
+    command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]
+}
+
+# Binary valid bila bisa dieksekusi dan kenal opsi --listen-addr.
+have_bin() {
+    [ -x "$UDPGW_BIN" ] || return 1
+    "$UDPGW_BIN" --help 2>&1 | grep -qi "listen-addr" || return 1
+    return 0
+}
+
+unit_body() {
+    cat <<UNITEOF
+[Unit]
+Description=ROODYZAIN badvpn-udpgw UDP gateway (port %i)
+Documentation=https://github.com/ambrop72/badvpn
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=${UDPGW_BIN} --listen-addr 127.0.0.1:%i --max-clients 1000 --client-socket-sndbuf 0
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+}
+
+write_unit() {
+    install -d -m 0755 "$SYSTEMD_DIR" 2>/dev/null || return 1
+    local tmp
+    tmp="$(mktemp)"
+    unit_body > "$tmp"
+    if [ -f "$UNIT" ] && cmp -s "$tmp" "$UNIT"; then
+        rm -f "$tmp"
+        echo "Unit $UNIT sudah sesuai (tidak diubah)."
+    else
+        install -m 0644 "$tmp" "$UNIT" || { rm -f "$tmp"; return 1; }
+        rm -f "$tmp"
+        echo "Unit ditulis: $UNIT"
+    fi
+    have_systemd && systemctl daemon-reload >/dev/null 2>&1
+    return 0
+}
+
+active_ports() {
+    local p out=""
+    have_systemd || return 0
+    for p in $UDPGW_PORTS; do
+        if systemctl is-active --quiet "${UDPGW_NAME}@${p}.service" 2>/dev/null; then
+            out="$out $p"
+        fi
+    done
+    [ -n "$out" ] && printf '%s' "${out# }"
+    return 0
+}
+
+cmd_status() {
+    rz_header "UDP GATEWAY — STATUS"
+    if have_bin; then
+        echo -e "${GREEN}Binary badvpn-udpgw : ada ($UDPGW_BIN)${RESET}"
+    else
+        echo -e "${YELLOW}Binary badvpn-udpgw : belum ada ($UDPGW_BIN)${RESET}"
+    fi
+    if [ -f "$UNIT" ]; then
+        echo "Unit systemd         : ada ($UNIT)"
+    else
+        echo "Unit systemd         : belum ada"
+    fi
+    local act
+    act="$(active_ports)"
+    if [ -n "$act" ]; then
+        echo -e "${GREEN}Port udpgw aktif     : $act${RESET}"
+    else
+        echo "Port udpgw aktif     : tidak ada"
+    fi
+    echo "----------------------------------------"
+    echo "ZiVPN (jangan disentuh):"
+    if have_systemd && systemctl is-active --quiet zivpn 2>/dev/null; then
+        echo -e "  Service zivpn      : ${GREEN}aktif${RESET}"
+    else
+        echo "  Service zivpn      : tidak aktif / tidak ada"
+    fi
+    if command -v ss >/dev/null 2>&1 && ss -uln 2>/dev/null | grep -q ':7300\b'; then
+        echo -e "  UDP 7300           : ${GREEN}listen (ZiVPN)${RESET}"
+    else
+        echo "  UDP 7300           : tidak listen"
+    fi
+    if have_systemd && systemctl is-active --quiet udp-custom 2>/dev/null; then
+        echo -e "  Service udp-custom : ${GREEN}aktif${RESET}"
+    else
+        echo "  Service udp-custom : tidak aktif / tidak ada"
+    fi
+    rz_footer
+    return 0
+}
+
+ensure_deps() {
+    local missing=""
+    for c in cmake make cc git; do
+        command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
+    done
+    if [ -z "$missing" ]; then
+        echo "Dependency build sudah ada (cmake, make, cc, git)."
+        return 0
+    fi
+    echo "Memasang dependency build:$missing (log: $UDPGW_LOG)..."
+    export DEBIAN_FRONTEND=noninteractive
+    { apt-get update -y; apt-get install -y --no-install-recommends build-essential cmake git ca-certificates; } \
+        >>"$UDPGW_LOG" 2>&1
+    for c in cmake make cc; do
+        command -v "$c" >/dev/null 2>&1 || {
+            echo -e "${RED}Dependency build tidak lengkap ($c) — lihat $UDPGW_LOG.${RESET}"
+            return 1
+        }
+    done
+    echo "Dependency build siap."
+    return 0
+}
+
+fetch_src() {
+    if [ -f "${UDPGW_SRC}/CMakeLists.txt" ]; then
+        echo "Source badvpn sudah ada di $UDPGW_SRC."
+        return 0
+    fi
+    if [ -d "$UDPGW_SRC" ]; then
+        echo "Sisa source rusak, dibersihkan: $UDPGW_SRC"
+        rm -rf "$UDPGW_SRC"
+    fi
+    install -d -m 0755 "$(dirname "$UDPGW_SRC")"
+    echo "Mengunduh source badvpn (log: $UDPGW_LOG)..."
+    if command -v git >/dev/null 2>&1 \
+        && git clone --depth 1 https://github.com/ambrop72/badvpn "$UDPGW_SRC" >>"$UDPGW_LOG" 2>&1; then
+        echo "Source badvpn (git)."
+    elif curl -4 -fsSL --retry 3 --max-time 180 -o /tmp/badvpn-src.tar.gz \
+            "https://codeload.github.com/ambrop72/badvpn/tar.gz/refs/heads/master" >>"$UDPGW_LOG" 2>&1 \
+        && mkdir -p "$UDPGW_SRC" \
+        && tar xzf /tmp/badvpn-src.tar.gz -C "$UDPGW_SRC" --strip-components=1 >>"$UDPGW_LOG" 2>&1; then
+        echo "Source badvpn (tarball)."
+    else
+        echo -e "${RED}Gagal mengunduh source badvpn (git & tarball) — lihat $UDPGW_LOG.${RESET}"
+        return 1
+    fi
+    [ -f "${UDPGW_SRC}/CMakeLists.txt" ] || {
+        echo -e "${RED}Source badvpn tidak valid.${RESET}"
+        return 1
+    }
+    return 0
+}
+
+build_bin() {
+    if have_bin; then
+        echo "Binary $UDPGW_BIN sudah terpasang — build dilewati."
+        return 0
+    fi
+    ensure_deps || return 1
+    fetch_src || return 1
+    # Hanya bangun target udpgw (cepat, tanpa OpenSSL/systemd deps).
+    local flags="-DBUILD_NOTHING_BY_DEFAULT=1 -DBUILD_UDPGW=1"
+    local mark="${UDPGW_SRC}/.rz_cfg"
+    if [ -d "${UDPGW_SRC}/build" ] && [ "$(cat "$mark" 2>/dev/null)" != "$flags" ]; then
+        rm -rf "${UDPGW_SRC}/build"
+    fi
+    printf '%s' "$flags" > "$mark"
+    echo "Meng-compile badvpn-udpgw (beberapa menit, log: $UDPGW_LOG)..."
+    if ( mkdir -p "${UDPGW_SRC}/build" && cd "${UDPGW_SRC}/build" \
+            && cmake .. $flags >>"$UDPGW_LOG" 2>&1 \
+            && make -j"$(nproc 2>/dev/null || echo 2)" badvpn-udpgw >>"$UDPGW_LOG" 2>&1 ); then
+        install -m 0755 "${UDPGW_SRC}/build/udpgw/badvpn-udpgw" "$UDPGW_BIN" \
+            && echo "badvpn-udpgw terpasang: $UDPGW_BIN"
+        rm -rf "${UDPGW_SRC}/build"
+        return 0
+    fi
+    echo -e "${RED}Build badvpn-udpgw GAGAL (lihat $UDPGW_LOG). Service yang sedang jalan tidak diubah.${RESET}"
+    return 1
+}
+
+start_ports() {
+    have_bin || { echo -e "${RED}Binary belum ada — jalankan 'udpgw install' dulu.${RESET}"; return 1; }
+    write_unit || { echo -e "${RED}Gagal menulis unit systemd.${RESET}"; return 1; }
+    if ! have_systemd; then
+        echo -e "${YELLOW}systemd tidak tersedia — unit ditulis tapi tidak dijalankan di sini.${RESET}"
+        return 1
+    fi
+    local p fail=0 started=""
+    for p in $UDPGW_PORTS; do
+        if systemctl enable --now "${UDPGW_NAME}@${p}.service" >/dev/null 2>&1; then
+            started="$started $p"
+        else
+            echo -e "${RED}Port $p gagal dihidupkan.${RESET}"
+            fail=$((fail + 1))
+        fi
+    done
+    [ -n "$started" ] && echo -e "${GREEN}udpgw aktif di 127.0.0.1:$started${RESET}"
+    return $(( fail > 0 ? 1 : 0 ))
+}
+
+manage_ports() {
+    local action="$1" p fail=0
+    if [ ! -f "$UNIT" ]; then
+        echo -e "${RED}Unit $UNIT belum ada — jalankan 'udpgw install' dulu.${RESET}"
+        return 1
+    fi
+    if ! have_systemd; then
+        echo -e "${RED}systemd tidak tersedia di sini.${RESET}"
+        return 1
+    fi
+    for p in $UDPGW_PORTS; do
+        case "$action" in
+            start)   systemctl enable --now "${UDPGW_NAME}@${p}.service" >/dev/null 2>&1 ;;
+            stop)    systemctl disable --now "${UDPGW_NAME}@${p}.service" >/dev/null 2>&1 ;;
+            restart) systemctl restart "${UDPGW_NAME}@${p}.service" >/dev/null 2>&1 ;;
+        esac
+        if [ $? -ne 0 ]; then
+            echo -e "${RED}Port $p: $action gagal.${RESET}"
+            fail=$((fail + 1))
+        fi
+    done
+    [ "$fail" -eq 0 ] && echo -e "${GREEN}udpgw $action selesai untuk port: $UDPGW_PORTS${RESET}"
+    return $(( fail > 0 ? 1 : 0 ))
+}
+
+cmd_install() {
+    [ "$(id -u)" = "0" ] || { echo -e "${RED}Install harus dijalankan sebagai root.${RESET}"; return 1; }
+    build_bin || return 1
+    start_ports
+}
+
+case "${1:-}" in
+    status)
+        cmd_status
+        ;;
+    install)
+        cmd_install
+        ;;
+    start|stop|restart)
+        manage_ports "$1"
+        ;;
+    ""|menu)
+        cmd_status
+        echo
+        echo "  [1] Status"
+        echo "  [2] Install badvpn-udpgw"
+        echo "  [3] Start udpgw"
+        echo "  [4] Stop udpgw"
+        echo "  [5] Restart udpgw"
+        echo "  [0] Kembali"
+        echo
+        read -r -p "Pilih [1-5/0]: " pil
+        case "$pil" in
+            1) cmd_status ;;
+            2) cmd_install ;;
+            3) manage_ports start ;;
+            4) manage_ports stop ;;
+            5) manage_ports restart ;;
+            0|x|X) exit 0 ;;
+            *) echo -e "${RED}Pilihan tidak valid.${RESET}"; exit 1 ;;
+        esac
+        ;;
+    *)
+        echo -e "${RED}Perintah tidak dikenal: $1 (pakai: status | install | start | stop | restart).${RESET}"
+        exit 2
+        ;;
+esac

@@ -1,0 +1,121 @@
+#!/bin/bash
+# ROODYZAIN — detailssh: detail & config akun SSH.
+# Pilih user bernomor, tampilkan username, password, expired, limit IP,
+# limit kuota, status lock, status online, lalu blok config koneksi.
+# DB SSH: /etc/xray/ssh/.ssh.db ("### <user> <YYYY-MM-DD> <password>").
+# Limit IP: /etc/xray/limitipssh.db ("<user> <batas>", 0 = Bebas).
+# Limit kuota: /etc/xray/ssh/.quota.db ("<user> <GB>", 0 = Unlimited).
+# Lock: /etc/xray/ssh/.lock.db (satu username terkunci per baris).
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+    rz_domain() { [ -f "$RZ_XRAY_DIR/domain" ] && head -n 1 "$RZ_XRAY_DIR/domain" || hostname -f; }
+    _rz_ssh_db() { printf '%s/ssh/.ssh.db' "$RZ_XRAY_DIR"; }
+    rz_db_get_exp() { local f; f="$(_rz_ssh_db)"; [ -f "$f" ] && awk -v u="$2" '$2 == u {print $3; exit}' "$f"; }
+    rz_db_get_id() { local f; f="$(_rz_ssh_db)"; [ -f "$f" ] && awk -v u="$2" '$2 == u {print $4; exit}' "$f"; }
+    rz_users() { local f; f="$(_rz_ssh_db)"; [ -f "$f" ] && awk '/^### / {print $2}' "$f" | awk '!seen[$0]++'; }
+    rz_pick_user() {
+        local i=1 pil
+        mapfile -t RZ_PICK_LIST < <(rz_users ssh)
+        if [ "${#RZ_PICK_LIST[@]}" -eq 0 ]; then echo "   Belum ada akun."; return 1; fi
+        for u in "${RZ_PICK_LIST[@]}"; do
+            printf "   %s) %s  (exp %s)\n" "$i" "$u" "$(rz_db_get_exp ssh "$u" 2>/dev/null || echo "-")"
+            i=$((i + 1))
+        done
+        printf "   Pilih nomor: "
+        read -r pil
+        if [[ ! "$pil" =~ ^[0-9]+$ ]] || [ "$pil" -lt 1 ] || [ "$pil" -gt "${#RZ_PICK_LIST[@]}" ]; then
+            echo "   Pilihan tidak valid."; return 1
+        fi
+        RZ_USER="${RZ_PICK_LIST[$((pil - 1))]}"
+        return 0
+    }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; CYAN='\033[0;36m'; RESET='\033[0m'
+SSH_DB="$RZ_XRAY_DIR/ssh/.ssh.db"
+LIMIT_IP_DB="$RZ_XRAY_DIR/limitipssh.db"
+QUOTA_DB="$RZ_XRAY_DIR/ssh/.quota.db"
+LOCK_DB="$RZ_XRAY_DIR/ssh/.lock.db"
+
+# Jumlah sesi aktif user: terbesar dari `who` dan proses sshd/dropbear milik user.
+ssh_sessions() {
+    local user="$1" w p
+    w="$(who 2>/dev/null | awk -v u="$user" '$1 == u' | wc -l)"
+    p="$(ps -u "$user" -o comm= 2>/dev/null | grep -cE '^(sshd|dropbear)$' || true)"
+    if [ "$p" -gt "$w" ]; then echo "$p"; else echo "$w"; fi
+}
+
+clear
+rz_header "DETAIL AKUN SSH"
+
+if [ ! -f "$SSH_DB" ] || [ "$(grep -c '^### ' "$SSH_DB" 2>/dev/null || true)" -eq 0 ]; then
+    echo -e "${YELLOW}Belum ada akun SSH yang terdaftar.${RESET}"
+    read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+    echo
+    exit 0
+fi
+
+rz_pick_user ssh all || {
+    read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+    echo
+    exit 0
+}
+user="$RZ_USER"
+
+passwd="$(rz_db_get_id ssh "$user" 2>/dev/null || true)"
+[ -z "$passwd" ] && passwd="<tidak tersedia>"
+exp="$(rz_db_get_exp ssh "$user" 2>/dev/null || true)"
+[ -z "$exp" ] && exp="-"
+
+limit_ip="$(awk -v u="$user" '$1 == u {print $2; exit}' "$LIMIT_IP_DB" 2>/dev/null)"
+if [ -z "$limit_ip" ] || [ "$limit_ip" = "0" ]; then limit_ip="Bebas"; else limit_ip="$limit_ip IP"; fi
+
+quota="$(awk -v u="$user" '$1 == u {print $2; exit}' "$QUOTA_DB" 2>/dev/null)"
+if [ -z "$quota" ] || [ "$quota" = "0" ]; then quota="Unlimited"; else quota="$quota GB"; fi
+
+if grep -qs "^${user}$" "$LOCK_DB" 2>/dev/null; then
+    lock_status="${RED}TERKUNCI${RESET}"
+else
+    lock_status="${GREEN}Aktif${RESET}"
+fi
+
+sessions="$(ssh_sessions "$user")"
+if [ "$sessions" -gt 0 ]; then
+    online="${GREEN}Online ($sessions sesi)${RESET}"
+else
+    online="Offline"
+fi
+
+domain="$(rz_domain)"
+clear
+rz_header "DETAIL AKUN SSH — $user"
+echo "  Username       : $user"
+echo "  Password       : $passwd"
+echo "  Expired        : $exp"
+echo "  Limit IP       : $limit_ip"
+echo "  Limit Kuota    : $quota"
+echo -e "  Status Lock    : $lock_status"
+echo -e "  Status Online  : $online"
+echo "  ────────────────────────────────────────────────────────"
+echo "  Host / Domain  : $domain"
+echo "  Port TLS       : 443"
+echo "  Port non-TLS   : 80"
+echo "  OpenSSH        : 22"
+echo "  Dropbear       : 109, 143, 222, 444, 2082, 2086, 2095, 8443"
+echo "  WebSocket      : 80, 443 (path /rzssh)"
+rz_footer
+read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+echo

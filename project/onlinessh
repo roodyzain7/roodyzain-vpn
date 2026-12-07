@@ -1,0 +1,160 @@
+#!/bin/bash
+# ROODYZAIN — onlinessh: cek login SSH yang sedang online.
+# Menampilkan user SSH yang sedang login (Dropbear + OpenSSH) beserta
+# IP dan jumlah sesi per user.
+# Sumber: `who` + proses sshd/dropbear milik user (`ps`) + koneksi ESTAB
+# ke port SSH (`ss -tnp`, peer dipetakan ke user lewat pemilik proses soket
+# atau anak prosesnya) + baris login terbaru di /var/log/auth.log
+# (atau /var/log/secure). Jalan normal walau auth.log tidak ada —
+# bagian itu dilewati dan data dari ss/who saja yang ditampilkan.
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+    _rz_ssh_db() { printf '%s/ssh/.ssh.db' "$RZ_XRAY_DIR"; }
+    rz_users() { local f; f="$(_rz_ssh_db)"; [ -f "$f" ] && awk '/^### / {print $2}' "$f" | awk '!seen[$0]++'; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+SSH_DB="$RZ_XRAY_DIR/ssh/.ssh.db"
+DROPBEAR_PORTS="109 143 222 444 2082 2086 2095 8443"
+
+# Log auth: override env (untuk tes) atau deteksi otomatis.
+auth_log() {
+    if [ -n "${RZ_AUTH_LOG:-}" ]; then echo "$RZ_AUTH_LOG"; return; fi
+    if [ -f /var/log/auth.log ]; then echo /var/log/auth.log;
+    elif [ -f /var/log/secure ]; then echo /var/log/secure;
+    else echo ""; fi
+}
+
+# Petakan pid soket ke user: pemilik prosesnya, atau (bila root) user dari
+# anak prosesnya — soket Dropbear/SSH dipegang proses induk root, sedangkan
+# sesi yang sudah login jalan sebagai user di proses turunannya.
+resolve_ss_user() {
+    local pid="$1" u
+    u="$(ps -o user= -p "$pid" 2>/dev/null | tr -d ' ')"
+    if [ -n "$u" ] && [ "$u" != "root" ]; then
+        echo "$u"
+        return 0
+    fi
+    u="$(ps --ppid "$pid" -o user= 2>/dev/null | awk '$1 != "" && $1 != "root" {print $1; exit}')"
+    [ -n "$u" ] && echo "$u" && return 0
+    return 1
+}
+
+is_ssh_port() {
+    local p="$1" x
+    [ "$p" = "22" ] && return 0
+    for x in $DROPBEAR_PORTS; do [ "$p" = "$x" ] && return 0; done
+    return 1
+}
+
+# Gabungkan daftar IP (pisah spasi) jadi satu string unik, pisah koma.
+uniq_ips() {
+    local out
+    out="$(printf '%s\n' $1 2>/dev/null | grep -v '^-$' | grep -v '^$' | sort -u | paste -sd, - 2>/dev/null)"
+    [ -n "$out" ] && printf '%s' "$out" || printf '-'
+}
+
+clear
+rz_header "CEK LOGIN ONLINE — SSH"
+
+if [ ! -f "$SSH_DB" ] || [ "$(grep -c '^### ' "$SSH_DB" 2>/dev/null || true)" -eq 0 ]; then
+    echo -e "${YELLOW}Belum ada akun SSH yang terdaftar.${RESET}"
+    read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+    echo
+    exit 0
+fi
+
+declare -A who_n who_ip ps_n ss_n ss_ip last_login
+log="$(auth_log)"
+
+# 1) `who`: user + IP (kolom terakhir "(IP)").
+while IFS= read -r line; do
+    u="$(echo "$line" | awk '{print $1}')"
+    [ -z "$u" ] && continue
+    ip="$(echo "$line" | awk '{print $NF}' | sed -e 's/^(\(.*\))$/\1/')"
+    case "$ip" in
+        *.*.*.*) : ;;
+        *) ip="-" ;;
+    esac
+    who_n["$u"]=$(( ${who_n["$u"]:-0} + 1 ))
+    who_ip["$u"]="${who_ip["$u"]:-} $ip"
+done < <(who 2>/dev/null)
+
+# 2) Proses sshd/dropbear milik user.
+while IFS= read -r u; do
+    n="$(ps -u "$u" -o comm= 2>/dev/null | grep -cE '^(sshd|dropbear)$' || true)"
+    [ "$n" -gt 0 ] && ps_n["$u"]="$n"
+done < <(rz_users ssh)
+
+# 3) `ss -tnp`: koneksi ESTAB ke port SSH, petakan peer ke user.
+unknown_conns=0
+if command -v ss >/dev/null 2>&1; then
+    while read -r state _rq _sq laddr peer proc; do
+        [ "$state" = "ESTAB" ] || continue
+        lport="${laddr##*:}"
+        is_ssh_port "$lport" || continue
+        pip="${peer%:*}"; pip="${pip#[}"; pip="${pip%]}"
+        pid=""
+        [[ "$proc" =~ pid=([0-9]+) ]] && pid="${BASH_REMATCH[1]}"
+        u=""
+        [ -n "$pid" ] && u="$(resolve_ss_user "$pid" 2>/dev/null || true)"
+        if [ -n "$u" ]; then
+            ss_n["$u"]=$(( ${ss_n["$u"]:-0} + 1 ))
+            ss_ip["$u"]="${ss_ip["$u"]:-} $pip"
+        else
+            unknown_conns=$((unknown_conns + 1))
+        fi
+    done < <(ss -tnp 2>/dev/null | tail -n +2)
+fi
+
+# 4) Login terakhir per user dari auth.log (bila ada).
+if [ -n "$log" ] && [ -f "$log" ]; then
+    while IFS= read -r u; do
+        line="$(grep -E "sshd.*Accepted password for $u from|dropbear.*Password auth succeeded for '$u' from" "$log" 2>/dev/null | tail -n 1)"
+        [ -z "$line" ] && continue
+        ts="$(echo "$line" | awk '{print $1, $2, $3}')"
+        ip="$(echo "$line" | grep -oE 'from [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | awk '{print $2}')"
+        last_login["$u"]="$ts dari $ip"
+    done < <(rz_users ssh)
+fi
+
+online=0
+printf '%-18s %-6s %-32s %s\n' "Username" "Sesi" "IP" "Terakhir login"
+echo "------------------------------------------------------------------------"
+while IFS= read -r u; do
+    n=0
+    [ "${who_n["$u"]:-0}" -gt "$n" ] && n="${who_n["$u"]}"
+    [ "${ps_n["$u"]:-0}" -gt "$n" ] && n="${ps_n["$u"]}"
+    [ "${ss_n["$u"]:-0}" -gt "$n" ] && n="${ss_n["$u"]}"
+    [ "$n" -eq 0 ] && continue
+    ips="$(uniq_ips "${who_ip["$u"]:-} ${ss_ip["$u"]:-}")"
+    printf '%-18s %-6s %-32s %s\n' "$u" "$n" "$ips" "${last_login["$u"]:-"-"}"
+    online=$((online + 1))
+done < <(rz_users ssh)
+
+echo "------------------------------------------------------------------------"
+if [ "$online" -eq 0 ]; then
+    echo -e "${YELLOW}Tidak ada user SSH online.${RESET}"
+else
+    echo -e "${GREEN}Total $online user SSH online.${RESET}"
+fi
+if [ "$unknown_conns" -gt 0 ]; then
+    echo -e "${YELLOW}Catatan: $unknown_conns koneksi ke port SSH tidak bisa dipetakan ke user (pemilik proses tidak dikenal).${RESET}"
+fi
+[ -z "$log" ] && echo -e "${YELLOW}Catatan: log auth (auth.log/secure) tidak ditemukan — info login terakhir dilewati.${RESET}"
+rz_footer
+read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+echo
