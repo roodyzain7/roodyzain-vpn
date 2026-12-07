@@ -3,7 +3,7 @@
 
 Menerima handshake WebSocket di 127.0.0.1:10015, menjawab 101 Switching
 Protocols dengan Sec-WebSocket-Accept yang benar (RFC 6455), lalu
-meneruskan byte mentah dua arah ke SSH di 127.0.0.1:22.
+meneruskan byte mentah dua arah ke Dropbear di 127.0.0.1:109.
 
 Dipakai HAProxy untuk path /rzssh (SSH lewat WebSocket, mis. HTTP Custom).
 Tidak ada framing WebSocket setelah handshake: byte diteruskan apa adanya,
@@ -27,7 +27,7 @@ import threading
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 SSH_HOST = "127.0.0.1"
-SSH_PORT = 22
+SSH_PORT = 109  # Dropbear (bukan OpenSSH 22) — lebih ringan, standar script VPN
 BUFLEN = 16384
 IDLE_TIMEOUT = 60
 
@@ -78,7 +78,7 @@ def relay(src, dst, stop):
 
 
 def handle_client(client, addr):
-    """Satu koneksi: handshake 101, lalu relay mentah ke SSH 22."""
+    """Satu koneksi: handshake 101, lalu relay mentah ke Dropbear 109."""
     target = None
     stop = threading.Event()
     try:
@@ -136,7 +136,7 @@ def serve(addr, ports, stop):
         sock.listen(128)
         sock.settimeout(1.0)
         listeners.append(sock)
-        print("ws.py: listening on %s:%d -> SSH %s:%d" % (addr, port, SSH_HOST, SSH_PORT),
+        print("ws.py: listening on %s:%d -> Dropbear %s:%d" % (addr, port, SSH_HOST, SSH_PORT),
               flush=True)
 
     try:
