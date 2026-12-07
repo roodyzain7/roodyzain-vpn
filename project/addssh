@@ -169,7 +169,7 @@ echo " Dropbear        : 109, 143, 222, 444, 2082, 2086, 2095, 8443"
 echo " WebSocket       : 80, 443 (path /rzssh)"
 echo " Limit IP        : $limit_ip_txt"
 echo " Limit Kuota     : $limit_quota_txt"
-echo " UDPGW           : 7100-7600 (ZiVPN 7300; cek status via menu UDP Gateway)"
+echo " UDPGW           : 7100-7600 (cek status via menu UDP Gateway)"
 rz_footer
 echo -e "${GREEN}Akun SSH '$user' berhasil dibuat.${RESET}"
 echo

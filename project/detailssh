@@ -121,7 +121,7 @@ echo " Dropbear        : 109, 143, 222, 444, 2082, 2086, 2095, 8443"
 echo " WebSocket       : 80, 443 (path /rzssh)"
 echo " Limit IP        : $limit_ip"
 echo " Limit Kuota     : $quota"
-echo " UDPGW           : 7100-7600 (ZiVPN 7300; cek status via menu UDP Gateway)"
+echo " UDPGW           : 7100-7600 (cek status via menu UDP Gateway)"
 echo -e " Status Lock     : $lock_status"
 echo -e " Status Online   : $online"
 rz_footer
