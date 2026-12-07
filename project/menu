@@ -72,14 +72,32 @@ RESET='\033[0m'
 # terminal (batas bawah 56 supaya isi tetap muat). RZ_BOX_W boleh di-set
 # untuk memaksa lebar tertentu (pengujian).
 _nx_term_cols() {
-    local c
+    local c rows cols i
     if [ -n "$RZ_BOX_W" ]; then
         printf '%s' "$RZ_BOX_W"; return
     fi
-    c=$(tput cols 2>/dev/null)
-    case "$c" in ''|*[!0-9]*) c="${COLUMNS:-}" ;; esac
-    case "$c" in ''|*[!0-9]*) c=80 ;; esac
-    printf '%s' "$c"
+    # Baca ukuran terminal; saat login (auto-menu dari .bashrc) ukurannya
+    # kadang belum dinegosiasikan, jadi coba beberapa kali. stty size
+    # dipakai dulu karena jujur (0 bila belum ada), sementara tput cols
+    # sering mengembalikan 80 palsu bila ukurannya belum tersedia.
+    for i in 1 2 3 4 5; do
+        read -r rows cols <<EOF
+$(stty size 2>/dev/null)
+EOF
+        case "$cols" in ''|*[!0-9]*) cols= ;; esac
+        if [ -n "$cols" ] && [ "$cols" -gt 0 ] 2>/dev/null; then
+            printf '%s' "$cols"; return
+        fi
+        c=$(tput cols 2>/dev/null)
+        case "$c" in ''|*[!0-9]*) c= ;; esac
+        if [ -n "$c" ] && [ "$c" -gt 0 ] 2>/dev/null; then
+            printf '%s' "$c"; return
+        fi
+        sleep 0.2
+    done
+    # Fallback: $COLUMNS, lalu 64 (ramah HP, bukan 80).
+    case "${COLUMNS:-}" in ''|*[!0-9]*) : ;; *) printf '%s' "$COLUMNS"; return ;; esac
+    printf '64'
 }
 
 # Hitung ulang BOX_W / BW / _NX_LINE dari lebar terminal saat ini.
