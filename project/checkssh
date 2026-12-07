@@ -20,7 +20,10 @@ if ! type rz_header >/dev/null 2>&1; then
 fi
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
-SSH_DB="/etc/xray/ssh/.ssh.db"
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+SSH_DB="$RZ_XRAY_DIR/ssh/.ssh.db"
+LIMIT_IP_DB="$RZ_XRAY_DIR/limitipssh.db"
+QUOTA_DB="$RZ_XRAY_DIR/ssh/.quota.db"
 
 clear
 rz_header "CEK AKUN SSH"
@@ -34,13 +37,18 @@ fi
 
 now="$(date +%s)"
 total_online=0
-printf '%-20s %-12s %-10s %-8s %s\n' "Username" "Expired" "Sisa" "Sesi" "Status"
-echo "------------------------------------------------------------------"
+printf '%-16s %-12s %-9s %-8s %-9s %-9s %s\n' "Username" "Expired" "Sisa" "Sesi" "LimitIP" "Kuota" "Status"
+echo "--------------------------------------------------------------------------------"
 while IFS= read -r line; do
     user="$(echo "$line" | awk '{print $2}')"
     exp="$(echo "$line" | awk '{print $3}')"
     exp_ts="$(date -d "$exp" +%s 2>/dev/null || echo 0)"
     days_left=$(( (exp_ts - now) / 86400 ))
+
+    limit_ip="$(awk -v u="$user" '$1 == u {print $2; exit}' "$LIMIT_IP_DB" 2>/dev/null)"
+    if [ -z "$limit_ip" ] || [ "$limit_ip" = "0" ]; then limit_ip="Bebas"; else limit_ip="$limit_ip IP"; fi
+    quota="$(awk -v u="$user" '$1 == u {print $2; exit}' "$QUOTA_DB" 2>/dev/null)"
+    if [ -z "$quota" ] || [ "$quota" = "0" ]; then quota="Unlimited"; else quota="$quota GB"; fi
 
     # Sesi aktif: baris `who` untuk user ini; silang dengan proses sshd.
     who_sessions="$(who 2>/dev/null | awk -v u="$user" '$1 == u' | wc -l)"
@@ -58,10 +66,10 @@ while IFS= read -r line; do
         status="AKTIF"
     fi
     [ "$sessions" -gt 0 ] && total_online=$((total_online + 1))
-    printf '%-20s %-12s %-10s %-8s %b\n' "$user" "$exp" "$days_left hari" "$sessions" "$status"
+    printf '%-16s %-12s %-9s %-8s %-9s %-9s %b\n' "$user" "$exp" "$days_left hari" "$sessions" "$limit_ip" "$quota" "$status"
 done < <(grep '^### ' "$SSH_DB")
 
-echo "------------------------------------------------------------------"
+echo "--------------------------------------------------------------------------------"
 echo "Total akun online: $total_online"
 rz_footer
 read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."

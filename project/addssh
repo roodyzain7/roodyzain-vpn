@@ -5,6 +5,7 @@
 # DB SSH: /etc/xray/ssh/.ssh.db, format "### <user> <YYYY-MM-DD> <password>".
 # Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
 
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
 RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
     # shellcheck disable=SC1091
@@ -17,8 +18,8 @@ fi
 if ! type rz_header >/dev/null 2>&1; then
     _rz_db_file() {
         case "$1" in
-            ssh) printf '%s' "/etc/xray/ssh/.ssh.db" ;;
-            *)   printf '%s' "/etc/xray/$1/.$1.db" ;;
+            ssh) printf '%s' "$RZ_XRAY_DIR/ssh/.ssh.db" ;;
+            *)   printf '%s' "$RZ_XRAY_DIR/$1/.$1.db" ;;
         esac
     }
     rz_domain() { [ -f /etc/xray/domain ] && head -n 1 /etc/xray/domain || hostname -f; }
@@ -45,7 +46,9 @@ if ! type rz_header >/dev/null 2>&1; then
 fi
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
-SSH_DB="/etc/xray/ssh/.ssh.db"
+SSH_DB="$RZ_XRAY_DIR/ssh/.ssh.db"
+LIMIT_IP_DB="$RZ_XRAY_DIR/limitipssh.db"
+QUOTA_DB="$RZ_XRAY_DIR/ssh/.quota.db"
 
 clear
 rz_header "BUAT AKUN SSH"
@@ -89,10 +92,20 @@ while true; do
     fi
 done
 
+# --- Limit IP (0 = Bebas); kosong/bukan angka = 0 ---
+read -r -p "Limit IP (0 = Bebas): " limit_ip
+if [[ ! "$limit_ip" =~ ^[0-9]+$ ]]; then
+    limit_ip=0
+fi
+
+# --- Limit kuota GB (0 = Unlimited); kosong/bukan angka = 0 ---
+read -r -p "Limit Kuota GB (0 = Unlimited): " limit_quota
+if [[ ! "$limit_quota" =~ ^[0-9]+$ ]]; then
+    limit_quota=0
+fi
+
 exp="$(rz_date_plus "$days")"
 domain="$(rz_domain)"
-ip_addr="$(hostname -I 2>/dev/null | awk '{print $1}')"
-[ -z "$ip_addr" ] && ip_addr="-"
 
 # --- Buat user Linux tanpa home, shell nologin, expiry = tanggal exp ---
 if ! useradd -M -s /usr/sbin/nologin -e "$exp" "$user" 2>/dev/null; then
@@ -110,26 +123,53 @@ chage -E "$exp" "$user" 2>/dev/null
 mkdir -p "$(dirname "$SSH_DB")"
 rz_db_add ssh "$user" "$exp" "$passwd"
 
+# --- Simpan limit IP (hapus baris bila 0 = Bebas) ---
+mkdir -p "$(dirname "$LIMIT_IP_DB")"
+touch "$LIMIT_IP_DB"
+grep -v "^${user} " "$LIMIT_IP_DB" > "$LIMIT_IP_DB.tmp" 2>/dev/null || true
+mv "$LIMIT_IP_DB.tmp" "$LIMIT_IP_DB"
+if [ "$limit_ip" != "0" ]; then
+    printf '%s %s\n' "$user" "$limit_ip" >> "$LIMIT_IP_DB"
+fi
+
+# --- Simpan limit kuota (hapus baris bila 0 = Unlimited) ---
+mkdir -p "$(dirname "$QUOTA_DB")"
+touch "$QUOTA_DB"
+grep -v "^${user} " "$QUOTA_DB" > "$QUOTA_DB.tmp" 2>/dev/null || true
+mv "$QUOTA_DB.tmp" "$QUOTA_DB"
+if [ "$limit_quota" != "0" ]; then
+    printf '%s %s\n' "$user" "$limit_quota" >> "$QUOTA_DB"
+fi
+
+if [ "$limit_ip" = "0" ]; then limit_ip_txt="Bebas"; else limit_ip_txt="$limit_ip IP"; fi
+if [ "$limit_quota" = "0" ]; then limit_quota_txt="Unlimited"; else limit_quota_txt="$limit_quota GB"; fi
+
 # --- Simpan salinan detail akun untuk arsip ---
-mkdir -p /etc/xray
+mkdir -p "$RZ_XRAY_DIR"
 {
     echo "CEK AKUN SSH"
     echo "Remarks  : $user"
     echo "Domain   : $domain"
     echo "Password : $passwd"
     echo "Expired  : $exp"
-} > "/etc/xray/log-createssh-${user}.log"
+    echo "Limit IP : $limit_ip_txt"
+    echo "Limit Kuota : $limit_quota_txt"
+} > "$RZ_XRAY_DIR/log-createssh-${user}.log"
 
 clear
-rz_header "CEK AKUN SSH"
-echo "Remarks        : $user"
-echo "Domain         : $domain"
-echo "IP             : $ip_addr"
-echo "Password       : $passwd"
-echo "Port SSH       : 22"
-echo "Dropbear       : 109, 143, 222, 444, 2082, 2086, 2095, 8443"
-echo "SSH-WS         : $domain:80 dan $domain:443, path /rzssh"
-echo "Expired        : $exp ($days hari)"
+rz_header "CEK AKUN SSH — $user"
+echo " Host            : $domain"
+echo " Username        : $user"
+echo " Password        : $passwd"
+echo " Expired         : $exp ($days hari)"
+echo " TLS             : 443"
+echo " None TLS        : 80"
+echo " OpenSSH         : 22"
+echo " Dropbear        : 109, 143, 222, 444, 2082, 2086, 2095, 8443"
+echo " WebSocket       : 80, 443 (path /rzssh)"
+echo " Limit IP        : $limit_ip_txt"
+echo " Limit Kuota     : $limit_quota_txt"
+echo " UDPGW           : 7100-7600 (ZiVPN 7300; cek status via menu UDP Gateway)"
 rz_footer
 echo -e "${GREEN}Akun SSH '$user' berhasil dibuat.${RESET}"
 echo

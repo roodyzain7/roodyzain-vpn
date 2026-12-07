@@ -100,22 +100,30 @@ else
 fi
 
 domain="$(rz_domain)"
+now="$(date +%s)"
+exp_ts="$(date -d "$exp" +%s 2>/dev/null || echo 0)"
+days_left=$(( (exp_ts - now) / 86400 ))
+if [ "$days_left" -lt 0 ]; then
+    exp_txt="$exp (EXPIRED)"
+else
+    exp_txt="$exp ($days_left hari)"
+fi
 clear
-rz_header "DETAIL AKUN SSH — $user"
-echo "  Username       : $user"
-echo "  Password       : $passwd"
-echo "  Expired        : $exp"
-echo "  Limit IP       : $limit_ip"
-echo "  Limit Kuota    : $quota"
-echo -e "  Status Lock    : $lock_status"
-echo -e "  Status Online  : $online"
-echo "  ────────────────────────────────────────────────────────"
-echo "  Host / Domain  : $domain"
-echo "  Port TLS       : 443"
-echo "  Port non-TLS   : 80"
-echo "  OpenSSH        : 22"
-echo "  Dropbear       : 109, 143, 222, 444, 2082, 2086, 2095, 8443"
-echo "  WebSocket      : 80, 443 (path /rzssh)"
+rz_header "CEK AKUN SSH — $user"
+echo " Host            : $domain"
+echo " Username        : $user"
+echo " Password        : $passwd"
+echo " Expired         : $exp_txt"
+echo " TLS             : 443"
+echo " None TLS        : 80"
+echo " OpenSSH         : 22"
+echo " Dropbear        : 109, 143, 222, 444, 2082, 2086, 2095, 8443"
+echo " WebSocket       : 80, 443 (path /rzssh)"
+echo " Limit IP        : $limit_ip"
+echo " Limit Kuota     : $quota"
+echo " UDPGW           : 7100-7600 (ZiVPN 7300; cek status via menu UDP Gateway)"
+echo -e " Status Lock     : $lock_status"
+echo -e " Status Online   : $online"
 rz_footer
 read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
 echo

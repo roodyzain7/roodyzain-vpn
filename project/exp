@@ -11,6 +11,7 @@
 # yang dihapus, service xray direstart sekali di akhir.
 # Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
 
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
 RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
     # shellcheck disable=SC1091
@@ -23,11 +24,11 @@ fi
 if ! type rz_header >/dev/null 2>&1; then
     _rz_db_file() {
         case "$1" in
-            ssh) printf '%s' "/etc/xray/ssh/.ssh.db" ;;
-            *)   printf '%s' "/etc/xray/$1/.$1.db" ;;
+            ssh) printf '%s' "$RZ_XRAY_DIR/ssh/.ssh.db" ;;
+            *)   printf '%s' "$RZ_XRAY_DIR/$1/.$1.db" ;;
         esac
     }
-    rz_domain() { [ -f /etc/xray/domain ] && head -n 1 /etc/xray/domain || hostname -f; }
+    rz_domain() { [ -f "$RZ_XRAY_DIR/domain" ] && head -n 1 "$RZ_XRAY_DIR/domain" || hostname -f; }
     rz_uuid() { cat /proc/sys/kernel/random/uuid; }
     rz_date_plus() { date -d "+${1:-30} days" +%Y-%m-%d; }
     rz_db_add() {
@@ -50,9 +51,9 @@ if ! type rz_header >/dev/null 2>&1; then
     rz_footer() { printf '\n----------------------------------------\n'; }
 fi
 
-EXP_LOG="/var/log/xray/exp.log"
-SSH_DB="/etc/xray/ssh/.ssh.db"
-TRIAL_DB="/etc/xray/ssh/.trial.db"
+EXP_LOG="${RZ_EXP_LOG:-/var/log/xray/exp.log}"
+SSH_DB="$RZ_XRAY_DIR/ssh/.ssh.db"
+TRIAL_DB="$RZ_XRAY_DIR/ssh/.trial.db"
 TODAY="$(date +%Y-%m-%d)"
 TODAY_TS="$(date -d "$TODAY" +%s)"
 NOW_TS="$(date +%s)"
@@ -68,7 +69,7 @@ log() {
 # --- Xray: satu protokol ---
 expire_xray_proto() {
     local proto="$1"
-    local db="/etc/xray/$proto/.$proto.db"
+    local db="$RZ_XRAY_DIR/$proto/.$proto.db"
     [ -f "$db" ] || return 0
     while IFS= read -r line; do
         local user exp exp_ts
@@ -95,7 +96,7 @@ expire_xray_proto() {
                 log "PERHATIAN: rz_xray_del tidak ada — $proto/$user hanya dihapus dari DB, bersihkan config manual."
             fi
             rz_db_del "$proto" "$user"
-            rm -f "/etc/xray/$proto/log-create-${user}.log"
+            rm -f "$RZ_XRAY_DIR/$proto/log-create-${user}.log"
             log "EXPIRED $proto user=$user exp=$exp"
             XRAY_REMOVED=1
             TOTAL_REMOVED=$((TOTAL_REMOVED + 1))
@@ -117,7 +118,7 @@ if [ -f "$SSH_DB" ]; then
         if [ "$exp_ts" -lt "$TODAY_TS" ]; then
             userdel -f "$user" 2>/dev/null
             rz_db_del ssh "$user"
-            rm -f "/etc/xray/log-createssh-${user}.log"
+            rm -f "$RZ_XRAY_DIR/log-createssh-${user}.log"
             log "EXPIRED ssh user=$user exp=$exp"
             TOTAL_REMOVED=$((TOTAL_REMOVED + 1))
         fi
@@ -134,7 +135,7 @@ if [ -f "$TRIAL_DB" ]; then
             userdel -f "$user" 2>/dev/null
             sed -i "/^### $user /d" "$TRIAL_DB"
             rz_db_del ssh "$user"
-            rm -f "/etc/xray/log-createssh-${user}.log"
+            rm -f "$RZ_XRAY_DIR/log-createssh-${user}.log"
             log "EXPIRED trial user=$user epoch=$epoch"
             TOTAL_REMOVED=$((TOTAL_REMOVED + 1))
         fi
