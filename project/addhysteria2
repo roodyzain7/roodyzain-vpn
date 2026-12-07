@@ -2,7 +2,7 @@
 # ROODYZAIN — addhysteria2: buat akun Hysteria2.
 # Alur: prompt nama + password + masa aktif -> validasi -> tambah user
 # ke /etc/hysteria2/config.yaml (auth.userpass, via Python+PyYAML) ->
-# simpan DB -> restart hysteria2 -> cetak blok CEK AKUN HYSTERIA2.
+# simpan DB -> restart hysteria2 -> cetak blok akun format baru.
 # DB: /etc/xray/hysteria2/.hysteria.db, format
 # "### <user> <YYYY-MM-DD> <password>".
 # Config Hysteria2 TIDAK menyimpan expiry — expiry hanya di DB dan
@@ -125,7 +125,63 @@ hy2_restart() {
 # (hysteria2://user:pass@domain:443?insecure=0&sni=domain#user).
 hy2_link() {
     local user="$1" pass="$2" domain="$3"
-    HY2_U="$user" HY2_P="$pass" HY2_D="$domain" python3 -c 'import os, urllib.parse; u = urllib.parse.quote(os.environ["HY2_U"], safe=""); p = urllib.parse.quote(os.environ["HY2_P"], safe=""); d = os.environ["HY2_D"]; print("hysteria2://%s:%s@%s:443?insecure=0&sni=%s#%s" % (u, p, d, d, u))'
+    HY2_U="$user" HY2_P="$pass" HY2_D="$domain" python3 -c 'import os, urllib.parse; u = urllib.parse.quote(os.environ["HY2_U"], safe=""); p = urllib.parse.quote(os.environ["HY2_P"], safe=""); d = os.environ["HY2_D"]; print("hysteria2://%s:%s@%s:443?insecure=0&sni=%s#Hysteria2-%s" % (u, p, d, d, u))'
+}
+
+# hy2_ip — IP publik VPS untuk baris "IP Address".
+# Override RZ_IP (pengujian); coba ifconfig.me, fallback hostname -I.
+hy2_ip() {
+    local ip
+    if [ -n "${RZ_IP:-}" ]; then
+        echo "$RZ_IP"
+        return 0
+    fi
+    ip="$(curl -fsS --max-time 5 https://ifconfig.me 2>/dev/null || true)"
+    if [ -z "$ip" ]; then
+        ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    fi
+    echo "${ip:-}"
+}
+
+# hy2_show_account <user> <pass> <exp YYYY-MM-DD> <quota GB|kosong> <domain> <ip>
+# Cetak blok akun Hysteria2 format baru (ala IPTUNNELS, data ROODYZAIN).
+# quota kosong = Unlimited; trial = 1 GB (konvensi sama seperti trialssh).
+hy2_show_account() {
+    local user="$1" pass="$2" exp="$3" quota="$4" domain="$5" ip="$6"
+    local sub limit exp_long link
+    if [ -n "$quota" ]; then
+        sub="Quota"
+        limit="$quota GB"
+    else
+        sub="Unlimited"
+        limit="Unlimited"
+    fi
+    exp_long="$(LC_TIME=C date -d "$exp" '+%d %B %Y 00:00:00' 2>/dev/null || echo "$exp")"
+    link="$(hy2_link "$user" "$pass" "$domain")"
+    echo "--- Hysteria2 Account Added ---"
+    echo "========================"
+    echo "Terima Kasih Sudah Order"
+    echo "     ROODYZAIN"
+    echo "    Hysteria2 Account"
+    echo "========================"
+    echo "Details Account"
+    echo "Username            : $user"
+    echo "Password/UUID       : $pass"
+    echo "Subscription        : $sub"
+    echo "Traffic Limit       : $limit"
+    echo "Tanggal Expired     : $exp_long"
+    echo "========================"
+    echo "Codename Server     : ROODYZAIN-ID"
+    echo "Domain              : $domain"
+    echo "IP Address          : $ip"
+    echo "Transport           : UDP (Hysteria2)"
+    echo "Port                : 443"
+    echo "SNI (ServerName)    : $domain"
+    echo "========================"
+    echo
+    echo "Hysteria2 (HTTPS/TLS Based):"
+    echo "$link"
+    echo "========================"
 }
 
 clear
@@ -185,26 +241,13 @@ hy2_db_add "$user" "$exp" "$passwd"
 # --- Restart hysteria2 supaya akun baru aktif ---
 hy2_restart
 
-# --- Simpan salinan detail akun untuk arsip ---
-mkdir -p "$RZ_XRAY_DIR"
-{
-    echo "CEK AKUN HYSTERIA2"
-    echo "Remarks  : $user"
-    echo "Domain   : $domain"
-    echo "Username : $user"
-    echo "Password : $passwd"
-    echo "Expired  : $exp"
-} > "$RZ_XRAY_DIR/log-createhysteria2-${user}.log"
-
+# --- Cetak + arsip blok akun (format baru, data ROODYZAIN) ---
+ip="$(hy2_ip)"
 clear
-rz_header "CEK AKUN HYSTERIA2 — $user"
-echo " Server          : $domain"
-echo " Port            : 443 (UDP)"
-echo " Username        : $user"
-echo " Password        : $passwd"
-echo " Expired         : $exp ($days hari)"
-echo " Config          : $(hy2_link "$user" "$passwd" "$domain")"
-rz_footer
+block="$(hy2_show_account "$user" "$passwd" "$exp" "" "$domain" "$ip")"
+mkdir -p "$RZ_XRAY_DIR"
+printf '%s\n' "$block" > "$RZ_XRAY_DIR/log-createhysteria2-${user}.log"
+printf '%s\n' "$block"
 echo -e "${GREEN}Akun Hysteria2 '$user' berhasil dibuat.${RESET}"
 echo
 read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
