@@ -68,12 +68,21 @@ bash uninstall.sh
 
 ## Menu
 
+Tampilan menu utama bergaya kotak biru + banner merah: info sistem
+(OS/CPU/RAM/DISK/CITY/ISP/IP/DOMAIN/UPTIME dengan bar progres),
+traffic bulanan & harian (vnstat bila tersedia), grid status service
+(XRAY, NGINX, SSH-WS, DROPBEAR, STUNNEL/OpenVPN, UDPGW, SLOWDNS/DNSTT,
+STATUS, API/Hysteria2), kotak info ROODYZAIN, jumlah akun, lalu menu:
+
 ```
-[1] Kelola SSH          [5] Kelola Shadowsocks
-[2] Kelola VMess        [6] Features
-[3] Kelola VLess        [7] Status & Restart Service
-[4] Kelola Trojan       [x] Keluar
+[01] SSH / WS           [05] Shadowsocks
+[02] VMess              [06] Features
+[03] VLess              [07] Status & Restart Service
+[04] Trojan             [08] Hysteria2
+                        [00] Keluar
 ```
+
+Ketik nomor (1 atau 01, dst.) atau `x` untuk keluar.
 
 Tiap submenu protokol: 1 Buat Akun, 2 Trial, 3 Perpanjang, 4 Hapus,
 5 Cek Akun. Features: limit IP, limit IP SSH, kuota, autokill, cek expired,

@@ -1,6 +1,9 @@
 #!/bin/bash
 # ROODYZAIN — menu utama panel VPN (original, dari nol).
-# Menampilkan ringkasan sistem lalu memanggil submenu per protokol.
+# Tampilan bergaya kotak biru + banner merah (ditulis ulang sebagai kode
+# original ROODYZAIN — bukan salinan kode pihak ketiga).
+# Menampilkan ringkasan sistem, traffic, status service, jumlah akun,
+# lalu memanggil submenu per protokol.
 # Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
 #
 # Cara pakai: ketik `menu` (terpasang di /usr/bin/menu saat instalasi).
@@ -48,49 +51,121 @@ if ! type rz_header >/dev/null 2>&1; then
     rz_footer() { printf '\n----------------------------------------\n'; }
 fi
 
-# --- Palet premium ---
-GOLD='\033[1;33m'    # emas — bingkai & judul
-CYAN='\033[1;36m'    # cyan — label
-WHITE='\033[1;37m'   # putih — nilai
-DIM='\033[0;90m'     # abu — pemisah & catatan
-GREEN='\033[0;32m'   # ON
-RED='\033[0;31m'     # OFF
+# Versi ROODYZAIN (sama dengan README.md).
+RZ_VERSION="1.0.0"
+
+# --- Palet gaya kotak biru + banner merah ---
+BLUE='\033[1;34m'     # biru — bingkai kotak & nomor menu
+GREEN='\033[0;32m'    # hijau — label
+LGREEN='\033[1;32m'   # hijau terang — nilai & teks banner
+WHITE='\033[1;37m'    # putih — nilai
+CYAN='\033[1;36m'     # cyan
+DIM='\033[0;90m'      # abu — pemisah & catatan
+RED='\033[0;31m'      # OFF
 YELLOW='\033[1;33m'
+RED_BG='\033[41m'     # latar banner
 RESET='\033[0m'
 
-# Lebar isi box (di antara kedua ║). Total lebar box = BW + 2.
-BW=58
-_BW_LINE=$(printf '═%.0s' $(seq 1 "$BW"))
-_BW_DASH=$(printf '─%.0s' $(seq 1 "$BW"))
+# Lebar isi box (di antara kedua │). Total lebar box = BW + 2 = 78.
+BW=76
+_NX_LINE=$(printf '─%.0s' $(seq 1 "$BW"))
 
-_rz_box_top() { printf '%b╔%s╗%b\n' "$GOLD" "$_BW_LINE" "$RESET"; }
-_rz_box_bot() { printf '%b╚%s╝%b\n' "$GOLD" "$_BW_LINE" "$RESET"; }
-_rz_box_mid() { printf '%b╠%s╣%b\n' "$GOLD" "$_BW_LINE" "$RESET"; }
-_rz_box_div() { printf '%b╟%s╢%b\n' "$DIM"  "$_BW_DASH" "$RESET"; }
+_nx_top() { printf '%b┌%s┐%b\n' "$BLUE" "$_NX_LINE" "$RESET"; }
+_nx_bot() { printf '%b└%s┘%b\n' "$BLUE" "$_NX_LINE" "$RESET"; }
+_nx_mid() { printf '%b├%s┤%b\n' "$BLUE" "$_NX_LINE" "$RESET"; }
+_nx_div() { printf '%b├%s┤%b\n' "$DIM"  "$_NX_LINE" "$RESET"; }
 
-# Baris isi box, seluruh isi satu warna. $1=teks polos, $2=warna (default WHITE).
-_rz_box_row() {
+# Baris isi box, seluruh isi satu warna. $1=teks polos, $2=warna.
+_nx_row() {
     local col="${2:-$WHITE}"
-    printf '%b║ %b%-*s%b %b║%b\n' "$GOLD" "$col" "$((BW - 2))" "$1" "$RESET" "$GOLD" "$RESET"
+    printf '%b│ %b%-*s%b %b│%b\n' "$BLUE" "$col" "$((BW - 2))" "$1" "$RESET" "$BLUE" "$RESET"
 }
 
 # Baris judul di tengah box. $1=teks, $2=warna.
-_rz_box_center() {
+_nx_center() {
     local col="${2:-$WHITE}"
     local len=${#1}
     local pad=$((BW - len))
     [ "$pad" -lt 0 ] && pad=0
     local pad_l=$((pad / 2))
     local pad_r=$((pad - pad_l))
-    printf '%b║%*s%b%s%b%*s%b║%b\n' "$GOLD" "$pad_l" "" "$col" "$1" "$RESET" "$pad_r" "" "$GOLD" "$RESET"
+    printf '%b│%*s%b%s%b%*s%b│%b\n' "$BLUE" "$pad_l" "" "$col" "$1" "$RESET" "$pad_r" "" "$BLUE" "$RESET"
 }
 
-# Baris label : nilai di dalam box. $1=label, $2=nilai, $3=warna nilai.
-_rz_box_kv() {
+# Baris label : nilai. $1=label, $2=nilai, $3=warna nilai, $4=warna label.
+_nx_kv() {
     local col="${3:-$WHITE}"
-    local val="${2:0:$((BW - 20))}"
-    printf '%b║  %b%-14s%b : %b%-*s%b %b║%b\n' \
-        "$GOLD" "$CYAN" "$1" "$RESET" "$col" "$((BW - 20))" "$val" "$RESET" "$GOLD" "$RESET"
+    local lcol="${4:-$GREEN}"
+    local val="${2:0:$((BW - 18))}"
+    printf '%b│  %b%-12s%b : %b%-*s%b %b│%b\n' \
+        "$BLUE" "$lcol" "$1" "$RESET" "$col" "$((BW - 18))" "$val" "$RESET" "$BLUE" "$RESET"
+}
+
+# Banner atas: latar merah, teks hijau terang di tengah, bingkai biru.
+_nx_banner() {
+    local text="ROODYZAIN"
+    local pad=$(( (BW - ${#text}) / 2 ))
+    local padr=$(( BW - ${#text} - pad ))
+    printf '%b│%b' "$BLUE" "$RESET"
+    printf '%b' "$RED_BG"
+    printf '%*s' "$pad" ""
+    printf '%b%s' "$LGREEN" "$text"
+    printf '%b' "$RED_BG"
+    printf '%*s' "$padr" ""
+    printf '%b' "$RESET"
+    printf '%b│%b\n' "$BLUE" "$RESET"
+}
+
+# Baris progres: label : [####----]  9%  teks-kanan.
+# $1=label, $2=persen (0-100), $3=teks kanan (mis. "1 core" / "378M/1.9G").
+_nx_bar() {
+    local pct="${2:-0}" extra="$3"
+    local filled empty i bar
+    case "$pct" in ''|*[!0-9]*) pct=0 ;; esac
+    [ "$pct" -gt 100 ] && pct=100
+    filled=$(( pct * 20 / 100 ))
+    empty=$(( 20 - filled ))
+    bar=""
+    for ((i = 0; i < filled; i++)); do bar="${bar}#"; done
+    for ((i = 0; i < empty; i++)); do bar="${bar}-"; done
+    printf '%b│  %b%-12s%b : %b[%s]%b %b%3s%%%b %b%-30s%b %b│%b\n' \
+        "$BLUE" "$GREEN" "$1" "$RESET" "$LGREEN" "$bar" "$RESET" \
+        "$WHITE" "$pct" "$RESET" "$WHITE" "$extra" "$RESET" "$BLUE" "$RESET"
+}
+
+# Satu sel grid 3 kolom: "LABEL      : STATUS" (lebar tampak 22).
+# $1=label, $2=status, $3=warna status.
+_nx_cell() {
+    local col="${3:-$WHITE}"
+    printf '%b%-11s%b : %b%-7s%b ' "$GREEN" "$1" "$RESET" "$col" "$2" "$RESET"
+}
+
+# Satu baris grid 3 kolom. $1..$6 = label1, status1, label2, status2, label3, status3.
+# Warna status dihitung dari nilainya (ON/OK hijau, lainnya merah).
+_nx_grid_row() {
+    local c1 c2 c3 col1 col2 col3
+    case "$2" in ON|OK) col1="$GREEN" ;; *) col1="$RED" ;; esac
+    case "$4" in ON|OK) col2="$GREEN" ;; *) col2="$RED" ;; esac
+    case "$6" in ON|OK) col3="$GREEN" ;; *) col3="$RED" ;; esac
+    c1="$(_nx_cell "$1" "$2" "$col1")"
+    c2="$(_nx_cell "$3" "$4" "$col2")"
+    c3="$(_nx_cell "$5" "$6" "$col3")"
+    printf '%b│  %s%b │ %s%b │ %s%b  │%b\n' \
+        "$BLUE" "$c1" "$BLUE" "$c2" "$BLUE" "$c3" "$BLUE" "$RESET"
+}
+
+# Satu baris menu 2 kolom. $1=no kiri, $2=label kiri, $3=no kanan, $4=label kanan.
+# Bila nomor kanan kosong, hanya kolom kiri yang ditampilkan.
+_nx_menu_row() {
+    local n1="$1" l1="$2" n2="$3" l2="$4"
+    if [ -n "$n2" ]; then
+        printf '%b│  %b%s.)%b  %b%-28s%b    %b%s.)%b  %b%-28s%b  %b│%b\n' \
+            "$BLUE" "$BLUE" "$n1" "$RESET" "$WHITE" "$l1" "$RESET" \
+            "$BLUE" "$n2" "$RESET" "$WHITE" "$l2" "$RESET" "$BLUE" "$RESET"
+    else
+        printf '%b│  %b%s.)%b  %b%-28s%b                                        %b│%b\n' \
+            "$BLUE" "$BLUE" "$n1" "$RESET" "$WHITE" "$l1" "$RESET" "$BLUE" "$RESET"
+    fi
 }
 
 # Jalankan perintah submenu: cari di PATH dulu, lalu di direktori script ini.
@@ -127,65 +202,276 @@ rz_count() {
     fi
 }
 
-# Satu baris service di dalam box: nama + ● ON / ● OFF berwarna.
-_rz_box_svc() {
-    local st col
-    if systemctl is-active --quiet "$1" 2>/dev/null; then
-        st="● ON"; col="$GREEN"
+# --- Pengumpulan info sistem (ringan, tanpa dependensi aneh) ---
+
+# KB -> "378M" / "1.9G" / "512K".
+_fmt_kb() {
+    local kb="${1:-0}"
+    case "$kb" in ''|*[!0-9]*) kb=0 ;; esac
+    if [ "$kb" -ge 1048576 ]; then
+        awk -v k="$kb" 'BEGIN{printf "%.1fG", k/1048576}'
+    elif [ "$kb" -ge 1024 ]; then
+        awk -v k="$kb" 'BEGIN{printf "%dM", k/1024}'
     else
-        st="● OFF"; col="$RED"
+        printf '%sK' "$kb"
     fi
-    _rz_box_kv "$1" "$st" "$col"
+}
+
+_sys_os() {
+    local os=""
+    if [ -f /etc/os-release ]; then
+        os=$(grep '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d '"')
+    fi
+    [ -z "$os" ] && os=$(lsb_release -d 2>/dev/null | cut -f2-)
+    [ -z "$os" ] && os=$(uname -srm 2>/dev/null)
+    printf '%s' "${os:-"-"}"
+}
+
+# Persen pemakaian CPU (delta /proc/stat selama 0.5 detik).
+_cpu_pct() {
+    local l1 l2
+    l1=$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8, $5}' /proc/stat 2>/dev/null)
+    sleep 0.5
+    l2=$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8, $5}' /proc/stat 2>/dev/null)
+    awk -v a="$l1" -v b="$l2" 'BEGIN{
+        split(a, x); split(b, y);
+        t = y[1]-x[1]; i = y[2]-x[2];
+        if (t > 0) printf "%d", int(100*(t-i)/t + 0.5); else printf "0";
+    }'
+}
+
+# Cetak "persen terpakai-manusia total-manusia" untuk RAM.
+_mem_info() {
+    local total avail used pct
+    total=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null)
+    avail=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null)
+    if [ -z "$total" ] || [ "$total" -le 0 ] 2>/dev/null; then
+        echo "0 - -"; return
+    fi
+    used=$(( total - avail ))
+    pct=$(( used * 100 / total ))
+    printf '%s %s %s\n' "$pct" "$(_fmt_kb "$used")" "$(_fmt_kb "$total")"
+}
+
+# Cetak "persen terpakai-manusia total-manusia" untuk partisi root.
+_disk_info() {
+    local used total pct
+    set -- $(df -k / 2>/dev/null | awk 'NR==2{print $3, $2, $5}')
+    used="${1:-0}"; total="${2:-0}"; pct="${3:-0%}"
+    pct="${pct%\%}"
+    printf '%s %s %s\n' "$pct" "$(_fmt_kb "$used")" "$(_fmt_kb "$total")"
+}
+
+_sys_ip() {
+    local ip=""
+    ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+    if [ -z "$ip" ]; then
+        ip=$(curl -fsS --max-time 3 https://ifconfig.me 2>/dev/null \
+            || curl -fsS --max-time 3 http://ifconfig.me 2>/dev/null)
+    fi
+    printf '%s' "${ip:-"-"}"
+}
+
+# "up 5 hours, 2 minutes" -> "5 jam, 2 menit".
+_sys_uptime() {
+    local u
+    u=$(uptime -p 2>/dev/null | sed 's/^up //')
+    if [ -z "$u" ]; then printf '%s' "-"; return; fi
+    printf '%s' "$u" | sed -e 's/ weeks\?/ minggu/g' -e 's/ days\?/ hari/g' \
+        -e 's/ hours\?/ jam/g' -e 's/ minutes\?/ menit/g' \
+        -e 's/ months\?/ bulan/g' -e 's/ years\?/ tahun/g'
+}
+
+# --- Traffic (vnstat bila ada; tanpa vnstat tampilkan "-") ---
+
+# Cetak "rx-val rx-unit tx-val tx-unit total-val total-unit" bulan ini, atau gagal.
+_vnstat_month() {
+    command -v vnstat >/dev/null 2>&1 || return 1
+    local mon yr line
+    mon=$(LC_ALL=C date +%b); yr="'$(date +%y)"
+    line=$(LC_ALL=C vnstat -m 2>/dev/null | awk -v m="$mon" -v y="$yr" \
+        '$1==m && $2==y {print $3, $4, $6, $7, $9, $10}' | tail -n 1)
+    [ -n "$line" ] || return 1
+    printf '%s\n' "$line"
+}
+
+# Cetak "rx-val rx-unit tx-val tx-unit total-val total-unit" hari ini, atau gagal.
+_vnstat_day() {
+    command -v vnstat >/dev/null 2>&1 || return 1
+    local day line
+    day=$(date +%F)
+    line=$(LC_ALL=C vnstat -d 2>/dev/null | awk -v d="$day" \
+        '$1==d {print $2, $3, $5, $6, $8, $9}' | tail -n 1)
+    [ -n "$line" ] || return 1
+    printf '%s\n' "$line"
+}
+
+# Laju traffic saat ini (kbit/s) dari delta /proc/net/dev selama 0.5 detik.
+_traffic_rate() {
+    local iface rx1 tx1 rx2 tx2
+    iface=$(ip route 2>/dev/null | awk '/^default/{print $5; exit}')
+    [ -z "$iface" ] && iface="eth0"
+    read -r rx1 tx1 <<EOF
+$(awk -v i="$iface" '$1==i":"{print $2, $10}' /proc/net/dev 2>/dev/null)
+EOF
+    sleep 0.5
+    read -r rx2 tx2 <<EOF
+$(awk -v i="$iface" '$1==i":"{print $2, $10}' /proc/net/dev 2>/dev/null)
+EOF
+    case "$rx1$tx1$rx2$tx2" in ''|*[!0-9]*) printf '0.00'; return ;; esac
+    awk -v r1="$rx1" -v t1="$tx1" -v r2="$rx2" -v t2="$tx2" \
+        'BEGIN{ d=(r2-r1)+(t2-t1); if (d<0) d=0; printf "%.2f", d*8/0.5/1000 }'
+}
+
+# --- Status service (tetap memakai systemctl is-active seperti menu lama) ---
+
+_svc_on() {  # $1=nama service -> 0 bila aktif
+    systemctl is-active --quiet "$1" 2>/dev/null
+}
+
+_svc_state() {  # $1=nama service -> cetak ON/OFF
+    if _svc_on "$1"; then echo "ON"; else echo "OFF"; fi
+}
+
+# UDPGW ON bila salah satu service badvpn-<port> aktif.
+_udpgw_on() {
+    local p
+    for p in 7100 7200 7300 7400 7500 7600; do
+        _svc_on "badvpn-$p" && return 0
+    done
+    return 1
+}
+
+# SLOWDNS (DNSTT) ON bila xray aktif dan ada yang listen UDP 53.
+_slowdns_on() {
+    _svc_on xray || return 1
+    ss -uln 2>/dev/null | awk 'NR>1 && $5 ~ /:53$/ {f=1} END{exit !f}'
+}
+
+# STATUS OK bila semua service utama aktif.
+_all_main_on() {
+    local s
+    for s in xray haproxy nginx dropbear ws-stunnel; do
+        _svc_on "$s" || return 1
+    done
+    return 0
 }
 
 show_status() {
     clear
-    local domain ip_addr
+    local domain ip_addr isp city
+    local cpu_pct mem ram_used ram_total disk_pct disk_used disk_total
+    local month_rx month_tx month_total day_rx day_tx day_total rate
+    local mon_name day_name _m _d
+
     domain="$(rz_domain 2>/dev/null || echo "-")"
-    ip_addr="$(hostname -I 2>/dev/null | awk '{print $1}')"
-    [ -z "$ip_addr" ] && ip_addr="-"
-    _rz_box_top
-    _rz_box_center "ROODYZAIN - MENU UTAMA" "$GOLD"
-    _rz_box_mid
-    _rz_box_kv "Domain" "$domain" "$WHITE"
-    _rz_box_kv "IP" "$ip_addr" "$WHITE"
-    _rz_box_kv "ISP" "$(rz_isp 2>/dev/null || echo "-")" "$WHITE"
-    _rz_box_kv "Kota" "$(rz_city 2>/dev/null || echo "-")" "$WHITE"
-    _rz_box_kv "Tanggal" "$(date '+%Y-%m-%d %H:%M %Z')" "$WHITE"
-    _rz_box_div
-    _rz_box_row "AKUN" "$GOLD"
-    _rz_box_kv "SSH" "$(rz_count ssh)" "$WHITE"
-    _rz_box_kv "VMess" "$(rz_count vmess)" "$WHITE"
-    _rz_box_kv "VLess" "$(rz_count vless)" "$WHITE"
-    _rz_box_kv "Trojan" "$(rz_count trojan)" "$WHITE"
-    _rz_box_kv "Shadowsocks" "$(rz_count shadowsocks)" "$WHITE"
-    _rz_box_kv "Hysteria2" "$(rz_count hysteria2)" "$WHITE"
-    _rz_box_div
-    _rz_box_row "SERVICE" "$GOLD"
-    _rz_box_svc "xray"
-    _rz_box_svc "haproxy"
-    _rz_box_svc "nginx"
-    _rz_box_svc "ssh"
-    _rz_box_svc "dropbear"
-    _rz_box_bot
+    ip_addr="$(_sys_ip)"
+    isp="$(rz_isp 2>/dev/null || echo "-")"
+    city="$(rz_city 2>/dev/null || echo "-")"
+
+    cpu_pct="$(_cpu_pct)"
+    set -- $(_mem_info); mem="$1"; ram_used="$2"; ram_total="$3"
+    set -- $(_disk_info); disk_pct="$1"; disk_used="$2"; disk_total="$3"
+
+    # --- Banner + info sistem ---
+    _nx_top
+    _nx_banner
+    _nx_mid
+    _nx_kv "OS" "$(_sys_os)"
+    _nx_bar "CPU" "$cpu_pct" "$(nproc 2>/dev/null || echo 1) core"
+    _nx_bar "RAM" "$mem" "$ram_used/$ram_total"
+    _nx_bar "DISK" "$disk_pct" "$disk_used/$disk_total"
+    _nx_kv "CITY" "$city"
+    _nx_kv "ISP" "$isp"
+    _nx_kv "IP" "$ip_addr" "$BLUE"
+    _nx_kv "DOMAIN" "$domain" "$BLUE"
+    _nx_kv "UPTIME" "$(_sys_uptime)"
+
+    # --- Traffic ---
+    _nx_div
+    mon_name=$(LC_ALL=C date +%B); day_name=$(LC_ALL=C date +%A)
+    _m="$(_vnstat_month 2>/dev/null)"
+    if [ -n "$_m" ]; then
+        set -- $_m; month_rx="$1 $2"; month_tx="$3 $4"; month_total="$5 $6"
+    else
+        month_rx="-"; month_tx="-"; month_total="-"
+    fi
+    _d="$(_vnstat_day 2>/dev/null)"
+    if [ -n "$_d" ]; then
+        set -- $_d; day_rx="$1 $2"; day_tx="$3 $4"; day_total="$5 $6"
+    else
+        day_rx="-"; day_tx="-"; day_total="-"
+    fi
+    rate="$(_traffic_rate)"
+    _nx_kv "MONTH" "$month_total   [$mon_name]"
+    _nx_kv "RX" "$month_rx"
+    _nx_kv "TX" "$month_tx"
+    _nx_div
+    _nx_kv "DAY" "$day_total   [$day_name]"
+    _nx_kv "RX" "$day_rx"
+    _nx_kv "TX" "$day_tx"
+    _nx_kv "TRAFFIC" "$rate kbit/s"
+    _nx_bot
+    echo
+
+    # --- Grid service ---
+    local st_xray st_nginx st_sshws st_drop st_stun st_udpgw st_slow st_stat st_api
+    st_xray="$(_svc_state xray)"
+    st_nginx="$(_svc_state nginx)"
+    st_sshws="$(_svc_state ws-stunnel)"
+    st_drop="$(_svc_state dropbear)"
+    st_stun="$(_svc_state openvpn-server@server)"
+    if _udpgw_on; then st_udpgw="ON"; else st_udpgw="OFF"; fi
+    if _slowdns_on; then st_slow="ON"; else st_slow="OFF"; fi
+    if _all_main_on; then st_stat="OK"; else st_stat="CEK"; fi
+    st_api="$(_svc_state hysteria2)"
+    _nx_top
+    _nx_grid_row "XRAY" "$st_xray" "NGINX" "$st_nginx" "SSH-WS" "$st_sshws"
+    _nx_grid_row "DROPBEAR" "$st_drop" "STUNNEL" "$st_stun" "UDPGW" "$st_udpgw"
+    _nx_grid_row "SLOWDNS" "$st_slow" "STATUS" "$st_stat" "API" "$st_api"
+    _nx_bot
+    echo
+
+    # --- Kotak info ROODYZAIN ---
+    _nx_top
+    _nx_kv "Version" "$RZ_VERSION"
+    _nx_kv "Order By" "ROODYZAIN"
+    _nx_kv "Client Name" "ROODYZAIN"
+    _nx_kv "Domain" "$domain"
+    _nx_bot
+    echo
+
+    # --- Jumlah akun ---
+    _nx_top
+    _nx_row "AKUN" "$GREEN"
+    _nx_grid_row "SSH" "$(rz_count ssh)" "VMESS" "$(rz_count vmess)" "VLESS" "$(rz_count vless)"
+    _nx_grid_row "TROJAN" "$(rz_count trojan)" "SHADOWSOCKS" "$(rz_count shadowsocks)" "HYSTERIA2" "$(rz_count hysteria2)"
+    _nx_bot
 }
 
 _menu_item() {
-    printf '  %b[%s]%b  %b%s%b\n' "$GOLD" "$1" "$RESET" "$WHITE" "$2" "$RESET"
+    printf '  %b[%s]%b  %b%s%b\n' "$BLUE" "$1" "$RESET" "$WHITE" "$2" "$RESET"
+}
+
+# Satu baris service "nama : ON/OFF" berwarna (untuk service_menu).
+_svc_kv() {
+    local st
+    st="$(_svc_state "$1")"
+    if [ "$st" = "ON" ]; then _nx_kv "$1" "$st" "$GREEN"; else _nx_kv "$1" "$st" "$RED"; fi
 }
 
 service_menu() {
     while true; do
         clear
-        _rz_box_top
-        _rz_box_center "STATUS & RESTART SERVICE" "$GOLD"
-        _rz_box_mid
-        _rz_box_svc "xray"
-        _rz_box_svc "haproxy"
-        _rz_box_svc "nginx"
-        _rz_box_svc "ssh"
-        _rz_box_svc "dropbear"
-        _rz_box_bot
+        _nx_top
+        _nx_center "STATUS & RESTART SERVICE" "$BLUE"
+        _nx_mid
+        _svc_kv "xray"
+        _svc_kv "haproxy"
+        _svc_kv "nginx"
+        _svc_kv "ssh"
+        _svc_kv "dropbear"
+        _nx_bot
         echo
         _menu_item "1" "Restart xray"
         _menu_item "2" "Restart haproxy"
@@ -220,30 +506,28 @@ main_menu() {
     while true; do
         show_status
         echo
-        _menu_item "1" "Kelola SSH"
-        _menu_item "2" "Kelola VMess"
-        _menu_item "3" "Kelola VLess"
-        _menu_item "4" "Kelola Trojan"
-        _menu_item "5" "Kelola Shadowsocks"
-        _menu_item "6" "Features"
-        _menu_item "7" "Status & Restart Service"
-        _menu_item "8" "Kelola Hysteria2"
-        _menu_item "x" "Keluar"
+        _nx_top
+        _nx_menu_row "01" "SSH / WS" "05" "SHADOWSOCKS"
+        _nx_menu_row "02" "VMESS" "06" "FEATURES"
+        _nx_menu_row "03" "VLESS" "07" "STATUS & RESTART"
+        _nx_menu_row "04" "TROJAN" "08" "HYSTERIA2"
+        _nx_menu_row "00" "EXIT" "" ""
+        _nx_bot
         echo
         printf '%bROODYZAIN  •  t.me/Uudhh_bot%b\n' "$DIM" "$RESET"
         echo
-        printf '%bPilih menu [1-8/x]: %b' "$CYAN" "$RESET"
+        printf '%bPilih menu > %b' "$CYAN" "$RESET"
         read -r pil
         case "$pil" in
-            1) rz_run menussh ;;
-            2) rz_run menuvmess ;;
-            3) rz_run menuvless ;;
-            4) rz_run menutrojan ;;
-            5) rz_run menushadowsocks ;;
-            6) rz_run features ;;
-            7) service_menu ;;
-            8) rz_run menuhysteria2 ;;
-            x|X)
+            1|01) rz_run menussh ;;
+            2|02) rz_run menuvmess ;;
+            3|03) rz_run menuvless ;;
+            4|04) rz_run menutrojan ;;
+            5|05) rz_run menushadowsocks ;;
+            6|06) rz_run features ;;
+            7|07) service_menu ;;
+            8|08) rz_run menuhysteria2 ;;
+            0|00|x|X)
                 echo
                 echo -e "${GREEN}Terima kasih. Ketik 'menu' untuk membuka panel lagi.${RESET}"
                 exit 0
