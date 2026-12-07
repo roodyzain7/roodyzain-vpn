@@ -1,0 +1,193 @@
+#!/bin/bash
+# ROODYZAIN — dellhysteria2: hapus akun Hysteria2.
+# Alur: daftar bernomor dari DB -> pilih nomor atau ketik nama ->
+# konfirmasi ketik YA -> hapus user dari config Hysteria2
+# (auth.userpass, via Python+PyYAML) + hapus dari DB -> restart hysteria2.
+# User bawaan "hysteria" DILINDUNGI: tidak bisa dihapus bila dia TIDAK
+# ada di DB (karena dia akun awal sistem, bukan akun yang dikelola).
+# Bila "hysteria" sudah ada di DB (admin sengaja mengelolanya), dia
+# boleh dihapus seperti akun biasa.
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+RZ_HYSTERIA_CONFIG="${RZ_HYSTERIA_CONFIG:-/etc/hysteria2/config.yaml}"
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+    rz_domain() { [ -f "$RZ_XRAY_DIR/domain" ] && head -n 1 "$RZ_XRAY_DIR/domain" || hostname -f; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+HY2_DIR="$RZ_XRAY_DIR/hysteria2"
+HY2_DB="$HY2_DIR/.hysteria.db"
+HY2_TRIAL_DB="$HY2_DIR/.trial.db"
+HY2_CFG="$RZ_HYSTERIA_CONFIG"
+HY2_BUILTIN_USER="hysteria"
+
+# --- Helper Hysteria2 (lihat addhysteria2 untuk penjelasan) ---
+hy2_cfg() {
+    local op="$1" user="$2" pass="${3:-}"
+    HY2_CFG_PATH="$HY2_CFG" HY2_OP="$op" HY2_USER="$user" HY2_PASS="$pass" python3 - <<'PYEOF'
+import os, sys
+try:
+    import yaml
+except ImportError:
+    print("hy2_cfg: PyYAML tidak tersedia (python3-yaml).", file=sys.stderr)
+    sys.exit(2)
+cfg = os.environ["HY2_CFG_PATH"]
+op = os.environ["HY2_OP"]
+user = os.environ["HY2_USER"]
+pw = os.environ["HY2_PASS"]
+try:
+    with open(cfg) as f:
+        data = yaml.safe_load(f) or {}
+except FileNotFoundError:
+    print("hy2_cfg: config tidak ditemukan: %s" % cfg, file=sys.stderr)
+    sys.exit(1)
+auth = data.setdefault("auth", {})
+if not isinstance(auth, dict):
+    print("hy2_cfg: bagian 'auth' bukan mapping.", file=sys.stderr)
+    sys.exit(1)
+if op == "add":
+    auth["type"] = "userpass"
+    up = auth.setdefault("userpass", {})
+    if not isinstance(up, dict):
+        print("hy2_cfg: 'auth.userpass' bukan mapping.", file=sys.stderr)
+        sys.exit(1)
+    up[user] = pw
+elif op == "del":
+    up = (data.get("auth") or {}).get("userpass")
+    if not isinstance(up, dict) or user not in up:
+        print("hy2_cfg: user '%s' tidak ada di config." % user, file=sys.stderr)
+        sys.exit(1)
+    del up[user]
+elif op == "has":
+    up = (data.get("auth") or {}).get("userpass")
+    sys.exit(0 if isinstance(up, dict) and user in up else 1)
+else:
+    print("hy2_cfg: op tidak dikenal: %s" % op, file=sys.stderr)
+    sys.exit(1)
+if op in ("add", "del"):
+    with open(cfg, "w") as f:
+        yaml.safe_dump(data, f, sort_keys=False, default_flow_style=False,
+                       allow_unicode=True)
+PYEOF
+}
+
+# hy2_db_del <user> — hapus dari DB utama DAN trial.
+hy2_db_del() {
+    local user="$1" db tmp
+    for db in "$HY2_DB" "$HY2_TRIAL_DB"; do
+        if [ -f "$db" ]; then
+            tmp="${db}.tmp"
+            grep -v "^### ${user} " "$db" > "$tmp" 2>/dev/null || true
+            mv "$tmp" "$db"
+        fi
+    done
+}
+
+# hy2_db_get_exp <user> — cetak YYYY-MM-DD (trial: epoch -> tanggal).
+hy2_db_get_exp() {
+    local user="$1" exp
+    exp="$(awk -v u="$user" '$1 == "###" && $2 == u { print $3 }' "$HY2_DB" 2>/dev/null | head -n 1)"
+    if [ -n "$exp" ]; then echo "$exp"; return 0; fi
+    exp="$(awk -v u="$user" '$1 == "###" && $2 == u { print $3 }' "$HY2_TRIAL_DB" 2>/dev/null | head -n 1)"
+    if [ -n "$exp" ]; then date -d "@$exp" +%Y-%m-%d 2>/dev/null || echo "$exp"; return 0; fi
+    return 1
+}
+
+# hy2_in_db <user> — return 0 bila user tercatat di DB utama atau trial.
+hy2_in_db() {
+    local user="$1"
+    grep -qs "^### ${user} " "$HY2_DB" 2>/dev/null && return 0
+    grep -qs "^### ${user} " "$HY2_TRIAL_DB" 2>/dev/null && return 0
+    return 1
+}
+
+# hy2_users — cetak satu username per baris (DB utama + trial, unik).
+hy2_users() {
+    {
+        [ -f "$HY2_DB" ] && awk '/^### / { print $2 }' "$HY2_DB"
+        [ -f "$HY2_TRIAL_DB" ] && awk '/^### / { print $2 }' "$HY2_TRIAL_DB"
+    } 2>/dev/null | awk '!seen[$0]++'
+}
+
+# hy2_pick_user — daftar bernomor, terima nomor atau nama. Hasil di HY2_PICK.
+hy2_pick_user() {
+    local i=1 pil
+    mapfile -t HY2_PICK_LIST < <(hy2_users)
+    if [ "${#HY2_PICK_LIST[@]}" -eq 0 ]; then
+        echo "   Belum ada akun."
+        return 1
+    fi
+    for u in "${HY2_PICK_LIST[@]}"; do
+        printf "   %s) %s  (exp %s)\n" "$i" "$u" "$(hy2_db_get_exp "$u" 2>/dev/null || echo "-")"
+        i=$((i + 1))
+    done
+    printf "   Pilih nomor atau ketik nama: "
+    read -r pil
+    if [[ "$pil" =~ ^[0-9]+$ ]] && [ "$pil" -ge 1 ] && [ "$pil" -le "${#HY2_PICK_LIST[@]}" ]; then
+        HY2_PICK="${HY2_PICK_LIST[$((pil - 1))]}"
+        return 0
+    fi
+    if hy2_in_db "$pil"; then
+        HY2_PICK="$pil"
+        return 0
+    fi
+    # Nama bukan nomor dan bukan di DB: bila itu user bawaan, beri
+    # pesan perlindungan yang jelas (bukan sekadar "tidak valid").
+    if [ "$pil" = "$HY2_BUILTIN_USER" ]; then
+        echo "   Akun '$pil' adalah akun bawaan sistem dan tidak tercatat di DB — tidak bisa dihapus dari sini."
+        return 1
+    fi
+    echo "   Pilihan tidak valid."
+    return 1
+}
+
+hy2_restart() {
+    if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+        systemctl restart hysteria2 2>/dev/null \
+            || echo "Peringatan: systemctl restart hysteria2 gagal." >&2
+    else
+        echo "Peringatan: systemd tidak tersedia, lewati restart hysteria2." >&2
+    fi
+    return 0
+}
+
+clear
+rz_header "HAPUS AKUN HYSTERIA2"
+
+hy2_pick_user || exit 1
+user="$HY2_PICK"
+
+# --- Lindungi user bawaan bila dia tidak dikelola via DB ---
+if [ "$user" = "$HY2_BUILTIN_USER" ] && ! hy2_in_db "$user"; then
+    echo -e "${RED}Akun '$user' adalah akun bawaan sistem dan tidak tercatat di DB — tidak bisa dihapus dari sini.${RESET}"
+    echo "Bila memang ingin menghapusnya, tambahkan dulu sebagai akun yang dikelola (buat akun bernama '$user' lewat addhysteria2), lalu hapus."
+    exit 1
+fi
+
+printf "   Hapus akun '%s'? Ketik YA untuk konfirmasi: " "$user"
+read -r yn
+case "$yn" in
+    YA) ;;
+    *) echo "Dibatalkan."; exit 0 ;;
+esac
+
+# Hapus dari config (bila ada di sana; bila tidak ada, lanjut ke DB).
+hy2_cfg del "$user" 2>/dev/null || echo "   (user tidak ada di config Hysteria2, hanya dihapus dari DB.)"
+hy2_db_del "$user"
+rm -f "$RZ_XRAY_DIR/log-createhysteria2-${user}.log"
+hy2_restart
+
+rz_footer
+echo -e "${GREEN}Akun Hysteria2 '$user' sudah dihapus.${RESET}"

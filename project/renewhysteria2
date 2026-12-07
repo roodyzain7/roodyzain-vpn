@@ -1,0 +1,122 @@
+#!/bin/bash
+# ROODYZAIN — renewhysteria2: perpanjang akun Hysteria2.
+# Alur: daftar bernomor dari DB -> pilih nomor -> input tambah hari ->
+# hitung exp baru (dari exp lama; bila sudah lewat, dari hari ini) ->
+# update DB (hapus lalu tambah lagi dengan password lama).
+# Hysteria2 TIDAK menyimpan expiry di config — expiry hanya di DB,
+# jadi config tidak disentuh dan service tidak perlu direstart.
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+    rz_date_plus() { date -d "+${1:-30} days" +%Y-%m-%d; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+HY2_DIR="$RZ_XRAY_DIR/hysteria2"
+HY2_DB="$HY2_DIR/.hysteria.db"
+HY2_TRIAL_DB="$HY2_DIR/.trial.db"
+
+# hy2_db_add <user> <exp> <pass> — simpan ke DB utama.
+hy2_db_add() {
+    local user="$1" exp="$2" pass="$3" tmp
+    mkdir -p "$HY2_DIR"
+    touch "$HY2_DB"
+    tmp="${HY2_DB}.tmp"
+    grep -v "^### ${user} " "$HY2_DB" > "$tmp" 2>/dev/null || true
+    mv "$tmp" "$HY2_DB"
+    printf '### %s %s %s\n' "$user" "$exp" "$pass" >> "$HY2_DB"
+}
+
+# hy2_db_del <user> — hapus dari DB utama DAN trial.
+hy2_db_del() {
+    local user="$1" db tmp
+    for db in "$HY2_DB" "$HY2_TRIAL_DB"; do
+        if [ -f "$db" ]; then
+            tmp="${db}.tmp"
+            grep -v "^### ${user} " "$db" > "$tmp" 2>/dev/null || true
+            mv "$tmp" "$db"
+        fi
+    done
+}
+
+clear
+rz_header "PERPANJANG AKUN HYSTERIA2"
+
+if [ ! -f "$HY2_DB" ] || [ "$(grep -c '^### ' "$HY2_DB" 2>/dev/null || echo 0)" -eq 0 ]; then
+    echo -e "${YELLOW}Belum ada akun Hysteria2 yang terdaftar.${RESET}"
+    read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+    echo
+    exit 0
+fi
+
+mapfile -t rows < <(grep '^### ' "$HY2_DB")
+total="${#rows[@]}"
+now="$(date +%s)"
+printf '%-4s %-20s %-12s %s\n' "No" "Username" "Expired" "Sisa"
+echo "--------------------------------------------------"
+i=1
+for line in "${rows[@]}"; do
+    u="$(echo "$line" | awk '{print $2}')"
+    e="$(echo "$line" | awk '{print $3}')"
+    e_ts="$(date -d "$e" +%s 2>/dev/null || echo 0)"
+    left=$(( (e_ts - now) / 86400 ))
+    [ "$left" -lt 0 ] && left=0
+    printf '%-4s %-20s %-12s %s hari\n' "$i" "$u" "$e" "$left"
+    i=$((i + 1))
+done
+echo
+
+while true; do
+    read -r -p "Pilih nomor akun [1-$total] atau x untuk batal: " pil
+    if [[ "$pil" =~ ^[xX]$ ]]; then
+        echo "Dibatalkan."
+        exit 0
+    elif [[ "$pil" =~ ^[0-9]+$ ]] && [ "$pil" -ge 1 ] && [ "$pil" -le "$total" ]; then
+        break
+    else
+        echo -e "${RED}Nomor tidak valid.${RESET}"
+    fi
+done
+
+user="$(echo "${rows[$((pil - 1))]}" | awk '{print $2}')"
+old_exp="$(echo "${rows[$((pil - 1))]}" | awk '{print $3}')"
+passwd="$(echo "${rows[$((pil - 1))]}" | awk '{print $4}')"
+old_ts="$(date -d "$old_exp" +%s 2>/dev/null || echo 0)"
+days_left=$(( (old_ts - now) / 86400 ))
+echo "Akun        : $user"
+echo "Expired lama: $old_exp (sisa $days_left hari)"
+
+while true; do
+    read -r -p "Tambah masa aktif (hari): " add_days
+    if [[ "$add_days" =~ ^[0-9]+$ ]] && [ "$add_days" -ge 1 ]; then
+        break
+    fi
+    echo -e "${RED}Masukkan angka >= 1.${RESET}"
+done
+
+# Bila exp lama sudah lewat, hitung dari hari ini agar tidak makin mundur.
+if [ "$old_ts" -ge "$now" ]; then
+    new_exp="$(date -d "$old_exp +$add_days days" +%Y-%m-%d)"
+else
+    new_exp="$(rz_date_plus "$add_days")"
+fi
+
+hy2_db_del "$user"
+hy2_db_add "$user" "$new_exp" "$passwd"
+
+echo
+echo -e "${GREEN}Akun '$user' diperpanjang sampai $new_exp.${RESET}"
+read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+echo

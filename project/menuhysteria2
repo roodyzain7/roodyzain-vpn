@@ -1,0 +1,105 @@
+#!/bin/bash
+# ROODYZAIN — submenu Kelola Hysteria2 (5 item + kembali).
+# Pilihan: buat, trial, hapus, cek, perpanjang. Kembali ke `menu`.
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+fi
+
+# --- Palet premium (sama seperti menu utama) ---
+GOLD='\033[1;33m'    # emas — bingkai & nomor
+CYAN='\033[1;36m'    # cyan — prompt
+WHITE='\033[1;37m'   # putih — label
+DIM='\033[0;90m'     # abu — pemisah & catatan
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+YELLOW='\033[1;33m'
+RESET='\033[0m'
+
+BW=58
+_BW_LINE=$(printf '═%.0s' $(seq 1 "$BW"))
+
+_rz_box_top() { printf '%b╔%s╗%b\n' "$GOLD" "$_BW_LINE" "$RESET"; }
+_rz_box_bot() { printf '%b╚%s╝%b\n' "$GOLD" "$_BW_LINE" "$RESET"; }
+
+# Baris judul di tengah box. $1=teks, $2=warna.
+_rz_box_center() {
+    local col="${2:-$WHITE}"
+    local len=${#1}
+    local pad=$((BW - len))
+    [ "$pad" -lt 0 ] && pad=0
+    local pad_l=$((pad / 2))
+    local pad_r=$((pad - pad_l))
+    printf '%b║%*s%b%s%b%*s%b║%b\n' "$GOLD" "$pad_l" "" "$col" "$1" "$RESET" "$pad_r" "" "$GOLD" "$RESET"
+}
+
+_menu_item() {
+    printf '  %b[%s]%b  %b%s%b\n' "$GOLD" "$1" "$RESET" "$WHITE" "$2" "$RESET"
+}
+
+rz_run() {
+    local name="$1"
+    if command -v "$name" >/dev/null 2>&1; then
+        "$name"
+    elif [ -x "$RZ_SCRIPT_DIR/$name" ]; then
+        "$RZ_SCRIPT_DIR/$name"
+    elif [ -x "/usr/bin/$name" ]; then
+        "/usr/bin/$name"
+    else
+        echo -e "${YELLOW}Perintah '$name' belum terpasang di server ini.${RESET}"
+        read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+        echo
+    fi
+}
+
+back_to_main() {
+    if command -v menu >/dev/null 2>&1; then
+        menu
+    elif [ -x "$RZ_SCRIPT_DIR/menu" ]; then
+        "$RZ_SCRIPT_DIR/menu"
+    fi
+    exit 0
+}
+
+while true; do
+    clear
+    _rz_box_top
+    _rz_box_center "KELOLA HYSTERIA2" "$GOLD"
+    _rz_box_bot
+    echo
+    _menu_item "1" "Buat Akun Hysteria2"
+    _menu_item "2" "Trial Hysteria2"
+    _menu_item "3" "Hapus Akun Hysteria2"
+    _menu_item "4" "Cek Akun Hysteria2"
+    _menu_item "5" "Perpanjang Akun Hysteria2"
+    _menu_item "0" "Kembali ke Menu Utama"
+    echo
+    printf '%bROODYZAIN  •  t.me/Uudhh_bot%b\n' "$DIM" "$RESET"
+    echo
+    printf '%bPilih menu [1-5/0/x]: %b' "$CYAN" "$RESET"
+    read -r pil
+    case "$pil" in
+        1) rz_run addhysteria2 ;;
+        2) rz_run trialhysteria2 ;;
+        3) rz_run dellhysteria2 ;;
+        4) rz_run checkhysteria2 ;;
+        5) rz_run renewhysteria2 ;;
+        0|x|X) back_to_main ;;
+        *)
+            echo -e "${RED}Pilihan tidak valid.${RESET}"
+            sleep 1
+            ;;
+    esac
+done

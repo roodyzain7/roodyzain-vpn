@@ -117,6 +117,7 @@ rz_count() {
     local f
     case "$1" in
         ssh) f="/etc/xray/ssh/.ssh.db" ;;
+        hysteria2) f="/etc/xray/hysteria2/.hysteria.db" ;;
         *)   f="/etc/xray/$1/.$1.db" ;;
     esac
     if [ -f "$f" ]; then
@@ -158,6 +159,7 @@ show_status() {
     _rz_box_kv "VLess" "$(rz_count vless)" "$WHITE"
     _rz_box_kv "Trojan" "$(rz_count trojan)" "$WHITE"
     _rz_box_kv "Shadowsocks" "$(rz_count shadowsocks)" "$WHITE"
+    _rz_box_kv "Hysteria2" "$(rz_count hysteria2)" "$WHITE"
     _rz_box_div
     _rz_box_row "SERVICE" "$GOLD"
     _rz_box_svc "xray"
@@ -225,11 +227,12 @@ main_menu() {
         _menu_item "5" "Kelola Shadowsocks"
         _menu_item "6" "Features"
         _menu_item "7" "Status & Restart Service"
+        _menu_item "8" "Kelola Hysteria2"
         _menu_item "x" "Keluar"
         echo
         printf '%bROODYZAIN  •  t.me/Uudhh_bot%b\n' "$DIM" "$RESET"
         echo
-        printf '%bPilih menu [1-7/x]: %b' "$CYAN" "$RESET"
+        printf '%bPilih menu [1-8/x]: %b' "$CYAN" "$RESET"
         read -r pil
         case "$pil" in
             1) rz_run menussh ;;
@@ -239,6 +242,7 @@ main_menu() {
             5) rz_run menushadowsocks ;;
             6) rz_run features ;;
             7) service_menu ;;
+            8) rz_run menuhysteria2 ;;
             x|X)
                 echo
                 echo -e "${GREEN}Terima kasih. Ketik 'menu' untuk membuka panel lagi.${RESET}"

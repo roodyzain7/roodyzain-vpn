@@ -1,0 +1,213 @@
+#!/bin/bash
+# ROODYZAIN — trialhysteria2: buat akun Hysteria2 trial dengan masa fleksibel.
+# Nama trial-XXXXXX acak, password acak, masa ditanya ke admin
+# (contoh: 20m, 1h, 1d; kosong = 60m).
+# Epoch kedaluwarsa dicatat di /etc/xray/hysteria2/.trial.db dengan format
+# "### <trial-xxxxxx> <epoch> <password>" agar `exp` bisa menghapusnya.
+# Akun juga dicatat di DB Hysteria2 (exp = tanggal kedaluwarsa) supaya
+# tampil di daftar akun. User juga ditambahkan ke config Hysteria2
+# (auth.userpass) dan dihapus lagi oleh `exp` saat trial berakhir.
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+RZ_HYSTERIA_CONFIG="${RZ_HYSTERIA_CONFIG:-/etc/hysteria2/config.yaml}"
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+    rz_domain() { [ -f "$RZ_XRAY_DIR/domain" ] && head -n 1 "$RZ_XRAY_DIR/domain" || hostname -f; }
+    rz_random_pass() { tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 16; echo; }
+    rz_trial_name() { printf 'trial-%s' "$(tr -dc 'a-z0-9' < /dev/urandom | head -c 6)"; echo; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+HY2_DIR="$RZ_XRAY_DIR/hysteria2"
+HY2_DB="$HY2_DIR/.hysteria.db"
+HY2_TRIAL_DB="$HY2_DIR/.trial.db"
+HY2_CFG="$RZ_HYSTERIA_CONFIG"
+
+# --- Helper Hysteria2 (lihat addhysteria2 untuk penjelasan) ---
+hy2_cfg() {
+    local op="$1" user="$2" pass="${3:-}"
+    HY2_CFG_PATH="$HY2_CFG" HY2_OP="$op" HY2_USER="$user" HY2_PASS="$pass" python3 - <<'PYEOF'
+import os, sys
+try:
+    import yaml
+except ImportError:
+    print("hy2_cfg: PyYAML tidak tersedia (python3-yaml).", file=sys.stderr)
+    sys.exit(2)
+cfg = os.environ["HY2_CFG_PATH"]
+op = os.environ["HY2_OP"]
+user = os.environ["HY2_USER"]
+pw = os.environ["HY2_PASS"]
+try:
+    with open(cfg) as f:
+        data = yaml.safe_load(f) or {}
+except FileNotFoundError:
+    print("hy2_cfg: config tidak ditemukan: %s" % cfg, file=sys.stderr)
+    sys.exit(1)
+auth = data.setdefault("auth", {})
+if not isinstance(auth, dict):
+    print("hy2_cfg: bagian 'auth' bukan mapping.", file=sys.stderr)
+    sys.exit(1)
+if op == "add":
+    auth["type"] = "userpass"
+    up = auth.setdefault("userpass", {})
+    if not isinstance(up, dict):
+        print("hy2_cfg: 'auth.userpass' bukan mapping.", file=sys.stderr)
+        sys.exit(1)
+    up[user] = pw
+elif op == "del":
+    up = (data.get("auth") or {}).get("userpass")
+    if not isinstance(up, dict) or user not in up:
+        print("hy2_cfg: user '%s' tidak ada di config." % user, file=sys.stderr)
+        sys.exit(1)
+    del up[user]
+elif op == "has":
+    up = (data.get("auth") or {}).get("userpass")
+    sys.exit(0 if isinstance(up, dict) and user in up else 1)
+else:
+    print("hy2_cfg: op tidak dikenal: %s" % op, file=sys.stderr)
+    sys.exit(1)
+if op in ("add", "del"):
+    with open(cfg, "w") as f:
+        yaml.safe_dump(data, f, sort_keys=False, default_flow_style=False,
+                       allow_unicode=True)
+PYEOF
+}
+
+hy2_db_add() {
+    local user="$1" exp="$2" pass="$3" tmp
+    mkdir -p "$HY2_DIR"
+    touch "$HY2_DB"
+    tmp="${HY2_DB}.tmp"
+    grep -v "^### ${user} " "$HY2_DB" > "$tmp" 2>/dev/null || true
+    mv "$tmp" "$HY2_DB"
+    printf '### %s %s %s\n' "$user" "$exp" "$pass" >> "$HY2_DB"
+}
+
+hy2_trial_add() {
+    local user="$1" epoch="$2" pass="$3" tmp
+    mkdir -p "$HY2_DIR"
+    touch "$HY2_TRIAL_DB"
+    tmp="${HY2_TRIAL_DB}.tmp"
+    grep -v "^### ${user} " "$HY2_TRIAL_DB" > "$tmp" 2>/dev/null || true
+    mv "$tmp" "$HY2_TRIAL_DB"
+    printf '### %s %s %s\n' "$user" "$epoch" "$pass" >> "$HY2_TRIAL_DB"
+}
+
+hy2_user_exists() {
+    local user="$1"
+    grep -qs "^### ${user} " "$HY2_DB" 2>/dev/null && return 0
+    grep -qs "^### ${user} " "$HY2_TRIAL_DB" 2>/dev/null && return 0
+    hy2_cfg has "$user" 2>/dev/null && return 0
+    return 1
+}
+
+hy2_restart() {
+    if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+        systemctl restart hysteria2 2>/dev/null \
+            || echo "Peringatan: systemctl restart hysteria2 gagal." >&2
+    else
+        echo "Peringatan: systemd tidak tersedia, lewati restart hysteria2." >&2
+    fi
+    return 0
+}
+
+hy2_link() {
+    local user="$1" pass="$2" domain="$3"
+    HY2_U="$user" HY2_P="$pass" HY2_D="$domain" python3 -c 'import os, urllib.parse; u = urllib.parse.quote(os.environ["HY2_U"], safe=""); p = urllib.parse.quote(os.environ["HY2_P"], safe=""); d = os.environ["HY2_D"]; print("hysteria2://%s:%s@%s:443?insecure=0&sni=%s#%s" % (u, p, d, d, u))'
+}
+
+# Parse durasi trial: <angka><m|h|d> -> menit. Kosong = 60 menit.
+# Cetak menit ke stdout; format salah / 0 -> return 1.
+parse_trial_duration() {
+    local s="$1" num unit
+    [ -z "$s" ] && { echo 60; return 0; }
+    if [[ "$s" =~ ^([0-9]+)([mhd])$ ]]; then
+        num=$((10#${BASH_REMATCH[1]}))
+        unit="${BASH_REMATCH[2]}"
+        [ "$num" -lt 1 ] && return 1
+        case "$unit" in
+            m) echo "$num" ;;
+            h) echo "$((num * 60))" ;;
+            d) echo "$((num * 1440))" ;;
+        esac
+        return 0
+    fi
+    return 1
+}
+
+# Label manusiawi untuk durasi (menit) — mis. 20 -> "20 menit".
+trial_label() {
+    local m="$1"
+    if [ "$m" -lt 60 ]; then
+        echo "$m menit"
+    elif [ $((m % 1440)) -eq 0 ]; then
+        echo "$((m / 1440)) hari"
+    elif [ $((m % 60)) -eq 0 ]; then
+        echo "$((m / 60)) jam"
+    else
+        echo "$m menit"
+    fi
+}
+
+clear
+rz_header "TRIAL HYSTERIA2"
+
+# --- Masa trial fleksibel: 20m / 1h / 1d (kosong = 60m) ---
+while true; do
+    read -r -p "Masa trial (contoh: 20m, 1h, 1d, default 60m): " dur_input
+    if trial_minutes="$(parse_trial_duration "$dur_input")"; then
+        break
+    fi
+    echo -e "${RED}Format salah. Pakai angka + m/h/d, contoh: 20m, 1h, 1d.${RESET}"
+done
+dur_label="$(trial_label "$trial_minutes")"
+
+# Nama unik trial-xxxxxx (6 karakter acak huruf kecil + angka).
+while true; do
+    user="$(rz_trial_name)"
+    if ! hy2_user_exists "$user"; then
+        break
+    fi
+done
+passwd="$(rz_random_pass)"
+
+now_epoch="$(date +%s)"
+exp_epoch="$((now_epoch + trial_minutes * 60))"
+exp_time="$(date -d "@$exp_epoch" '+%Y-%m-%d %H:%M:%S')"
+exp_date="$(date -d "@$exp_epoch" +%Y-%m-%d)"
+domain="$(rz_domain)"
+
+# --- Tambah user ke config Hysteria2 (gagal -> batal) ---
+if ! hy2_cfg add "$user" "$passwd"; then
+    echo -e "${RED}Gagal menambah akun trial ke config Hysteria2; akun tidak dibuat.${RESET}"
+    exit 1
+fi
+
+hy2_trial_add "$user" "$exp_epoch" "$passwd"
+hy2_db_add "$user" "$exp_date" "$passwd"
+hy2_restart
+
+clear
+rz_header "CEK AKUN HYSTERIA2 — $user"
+echo " Server          : $domain"
+echo " Port            : 443 (UDP)"
+echo " Username        : $user"
+echo " Password        : $passwd"
+echo " Expired         : $exp_time (TRIAL $dur_label)"
+echo " Config          : $(hy2_link "$user" "$passwd" "$domain")"
+rz_footer
+echo -e "${YELLOW}Akun trial akan dihapus otomatis oleh 'exp' setelah $dur_label.${RESET}"
+echo
+read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+echo

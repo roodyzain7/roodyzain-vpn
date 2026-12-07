@@ -1,0 +1,121 @@
+#!/bin/bash
+# ROODYZAIN — checkhysteria2: cek akun Hysteria2.
+# Menampilkan semua akun dari DB beserta tanggal expired, sisa hari,
+# dan password yang disamarkan sebagian. Juga menampilkan status
+# service hysteria2 dan apakah UDP 443 sedang listen.
+# Hanya membaca data — tidak mengubah apa pun.
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+RZ_HYSTERIA_CONFIG="${RZ_HYSTERIA_CONFIG:-/etc/hysteria2/config.yaml}"
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+HY2_DIR="$RZ_XRAY_DIR/hysteria2"
+HY2_DB="$HY2_DIR/.hysteria.db"
+HY2_TRIAL_DB="$HY2_DIR/.trial.db"
+HY2_CFG="$RZ_HYSTERIA_CONFIG"
+
+# hy2_db_get_exp <user> — cetak YYYY-MM-DD (trial: epoch -> tanggal).
+hy2_db_get_exp() {
+    local user="$1" exp
+    exp="$(awk -v u="$user" '$1 == "###" && $2 == u { print $3 }' "$HY2_DB" 2>/dev/null | head -n 1)"
+    if [ -n "$exp" ]; then echo "$exp"; return 0; fi
+    exp="$(awk -v u="$user" '$1 == "###" && $2 == u { print $3 }' "$HY2_TRIAL_DB" 2>/dev/null | head -n 1)"
+    if [ -n "$exp" ]; then date -d "@$exp" +%Y-%m-%d 2>/dev/null || echo "$exp"; return 0; fi
+    return 1
+}
+
+# hy2_db_get_pass <user> — cetak password dari DB utama atau trial.
+hy2_db_get_pass() {
+    local user="$1" pass
+    pass="$(awk -v u="$user" '$1 == "###" && $2 == u { print $4 }' "$HY2_DB" 2>/dev/null | head -n 1)"
+    if [ -z "$pass" ]; then
+        pass="$(awk -v u="$user" '$1 == "###" && $2 == u { print $4 }' "$HY2_TRIAL_DB" 2>/dev/null | head -n 1)"
+    fi
+    [ -n "$pass" ] && echo "$pass"
+}
+
+# Samarkan password: 4 karakter pertama + **** (cukup untuk admin
+# mengenali akunnya; password lengkap ada di DB / log-create).
+mask_pass() {
+    local p="$1"
+    if [ "${#p}" -gt 4 ]; then
+        printf '%s****' "${p:0:4}"
+    else
+        printf '****'
+    fi
+}
+
+clear
+rz_header "CEK AKUN HYSTERIA2"
+
+# --- Status service + port ---
+if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet hysteria2 2>/dev/null; then
+    svc="AKTIF"
+else
+    svc="TIDAK AKTIF"
+fi
+if command -v ss >/dev/null 2>&1 && ss -uln 2>/dev/null | grep -q ':443 '; then
+    udp="LISTEN"
+else
+    udp="TIDAK LISTEN / tidak bisa dicek"
+fi
+echo " Service hysteria2 : $svc"
+echo " UDP 443           : $udp"
+echo " Config            : $HY2_CFG"
+echo
+
+if [ ! -f "$HY2_DB" ] || [ "$(grep -c '^### ' "$HY2_DB" 2>/dev/null || echo 0)" -eq 0 ]; then
+    if [ ! -f "$HY2_TRIAL_DB" ] || [ "$(grep -c '^### ' "$HY2_TRIAL_DB" 2>/dev/null || echo 0)" -eq 0 ]; then
+        echo -e "${YELLOW}Belum ada akun Hysteria2 yang terdaftar.${RESET}"
+        read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+        echo
+        exit 0
+    fi
+fi
+
+now="$(date +%s)"
+printf '%-16s %-12s %-9s %-12s %s\n' "Username" "Expired" "Sisa" "Password" "Status"
+echo "--------------------------------------------------------------------------------"
+# Gabungkan DB utama + trial (unik, utama didahulukan).
+{
+    [ -f "$HY2_DB" ] && grep '^### ' "$HY2_DB"
+    [ -f "$HY2_TRIAL_DB" ] && grep '^### ' "$HY2_TRIAL_DB"
+} 2>/dev/null | awk '!seen[$2]++' | while IFS= read -r line; do
+    user="$(echo "$line" | awk '{print $2}')"
+    exp="$(echo "$line" | awk '{print $3}')"
+    pass="$(echo "$line" | awk '{print $4}')"
+    # Trial menyimpan epoch di kolom exp — ubah ke tanggal untuk hitung sisa.
+    if [[ "$exp" =~ ^[0-9]{10}$ ]]; then
+        exp="$(date -d "@$exp" +%Y-%m-%d 2>/dev/null || echo "$exp")"
+    fi
+    exp_ts="$(date -d "$exp" +%s 2>/dev/null || echo 0)"
+    days_left=$(( (exp_ts - now) / 86400 ))
+
+    if [ "$days_left" -lt 0 ]; then
+        status="${RED}EXPIRED${RESET}"
+    elif [ "$days_left" -le 3 ]; then
+        status="${YELLOW}SEGERA HABIS${RESET}"
+    else
+        status="AKTIF"
+    fi
+    printf '%-16s %-12s %-9s %-12s %b\n' "$user" "$exp" "$days_left hari" "$(mask_pass "$pass")" "$status"
+done
+
+echo "--------------------------------------------------------------------------------"
+rz_footer
+read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+echo

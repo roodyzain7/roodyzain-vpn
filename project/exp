@@ -54,11 +54,60 @@ fi
 EXP_LOG="${RZ_EXP_LOG:-/var/log/xray/exp.log}"
 SSH_DB="$RZ_XRAY_DIR/ssh/.ssh.db"
 TRIAL_DB="$RZ_XRAY_DIR/ssh/.trial.db"
+RZ_HYSTERIA_CONFIG="${RZ_HYSTERIA_CONFIG:-/etc/hysteria2/config.yaml}"
+HY2_CFG="$RZ_HYSTERIA_CONFIG"
+HY2_DB="$RZ_XRAY_DIR/hysteria2/.hysteria.db"
+HY2_TRIAL_DB="$RZ_XRAY_DIR/hysteria2/.trial.db"
 TODAY="$(date +%Y-%m-%d)"
 TODAY_TS="$(date -d "$TODAY" +%s)"
 NOW_TS="$(date +%s)"
 XRAY_REMOVED=0
+HY2_REMOVED=0
 TOTAL_REMOVED=0
+
+# --- Helper Hysteria2: hapus user dari auth.userpass di config.yaml ---
+# (via Python+PyYAML; bagian lain config — listen, tls, masquerade —
+# dipertahankan. Bila PyYAML tidak ada, gagal dan akun hanya dihapus
+# dari DB dengan catatan di log.)
+hy2_cfg_del() {
+    local user="$1"
+    HY2_CFG_PATH="$HY2_CFG" HY2_USER="$user" python3 - <<'PYEOF'
+import os, sys
+try:
+    import yaml
+except ImportError:
+    print("hy2_cfg_del: PyYAML tidak tersedia (python3-yaml).", file=sys.stderr)
+    sys.exit(2)
+cfg = os.environ["HY2_CFG_PATH"]
+user = os.environ["HY2_USER"]
+try:
+    with open(cfg) as f:
+        data = yaml.safe_load(f) or {}
+except FileNotFoundError:
+    print("hy2_cfg_del: config tidak ditemukan: %s" % cfg, file=sys.stderr)
+    sys.exit(1)
+up = (data.get("auth") or {}).get("userpass")
+if not isinstance(up, dict) or user not in up:
+    print("hy2_cfg_del: user '%s' tidak ada di config." % user, file=sys.stderr)
+    sys.exit(1)
+del up[user]
+with open(cfg, "w") as f:
+    yaml.safe_dump(data, f, sort_keys=False, default_flow_style=False,
+                   allow_unicode=True)
+PYEOF
+}
+
+# hy2_db_del <user> — hapus dari DB Hysteria2 utama DAN trial.
+hy2_db_del() {
+    local user="$1" db tmp
+    for db in "$HY2_DB" "$HY2_TRIAL_DB"; do
+        if [ -f "$db" ]; then
+            tmp="${db}.tmp"
+            grep -v "^### ${user} " "$db" > "$tmp" 2>/dev/null || true
+            mv "$tmp" "$db"
+        fi
+    done
+}
 
 mkdir -p "$(dirname "$EXP_LOG")"
 log() {
@@ -108,6 +157,49 @@ for proto in vmess vless trojan shadowsocks; do
     expire_xray_proto "$proto"
 done
 
+# --- Hysteria2: exp < hari ini -> hapus dari config + DB ---
+# Hysteria2 tidak menegakkan masa aktif sendiri, jadi `exp` yang
+# menghapusnya. User bawaan "hysteria" tidak disentuh di sini bila dia
+# tidak tercatat di DB (hanya user yang ada di DB yang diproses).
+if [ -f "$HY2_DB" ]; then
+    while IFS= read -r line; do
+        user="$(echo "$line" | awk '{print $2}')"
+        exp="$(echo "$line" | awk '{print $3}')"
+        [ -z "$user" ] || [ -z "$exp" ] && continue
+        exp_ts="$(date -d "$exp" +%s 2>/dev/null || echo 0)"
+        if [ "$exp_ts" -lt "$TODAY_TS" ]; then
+            if hy2_cfg_del "$user" 2>/dev/null; then
+                :
+            else
+                log "PERHATIAN: hysteria2/$user tidak terhapus dari config — hanya dihapus dari DB, bersihkan config manual."
+            fi
+            hy2_db_del "$user"
+            rm -f "$RZ_XRAY_DIR/log-createhysteria2-${user}.log"
+            log "EXPIRED hysteria2 user=$user exp=$exp"
+            HY2_REMOVED=1
+            TOTAL_REMOVED=$((TOTAL_REMOVED + 1))
+        fi
+    done < <(grep '^### ' "$HY2_DB")
+fi
+
+# --- Trial Hysteria2 (berdasarkan epoch, bukan tanggal) ---
+if [ -f "$HY2_TRIAL_DB" ]; then
+    while IFS= read -r line; do
+        user="$(echo "$line" | awk '{print $2}')"
+        epoch="$(echo "$line" | awk '{print $3}')"
+        [ -z "$user" ] || [ -z "$epoch" ] && continue
+        if [[ "$epoch" =~ ^[0-9]+$ ]] && [ "$epoch" -le "$NOW_TS" ]; then
+            hy2_cfg_del "$user" 2>/dev/null || true
+            sed -i "/^### $user /d" "$HY2_TRIAL_DB"
+            hy2_db_del "$user"
+            rm -f "$RZ_XRAY_DIR/log-createhysteria2-${user}.log"
+            log "EXPIRED trial hysteria2 user=$user epoch=$epoch"
+            HY2_REMOVED=1
+            TOTAL_REMOVED=$((TOTAL_REMOVED + 1))
+        fi
+    done < <(grep '^### ' "$HY2_TRIAL_DB")
+fi
+
 # --- SSH ---
 if [ -f "$SSH_DB" ]; then
     while IFS= read -r line; do
@@ -144,6 +236,10 @@ fi
 
 if [ "$XRAY_REMOVED" -eq 1 ]; then
     systemctl restart xray 2>/dev/null || log "PERHATIAN: gagal restart xray setelah penghapusan."
+fi
+
+if [ "$HY2_REMOVED" -eq 1 ]; then
+    systemctl restart hysteria2 2>/dev/null || log "PERHATIAN: gagal restart hysteria2 setelah penghapusan."
 fi
 
 log "SELESAI: $TOTAL_REMOVED akun expired dihapus."
