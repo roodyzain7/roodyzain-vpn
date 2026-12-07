@@ -420,11 +420,13 @@ _svc_state() {  # $1=nama service -> cetak ON/OFF
     if _svc_on "$1"; then echo "ON"; else echo "OFF"; fi
 }
 
-# UDPGW ON bila salah satu service badvpn-<port> aktif.
+# UDPGW ON bila salah satu port badvpn-udpgw benar-benar listen (TCP:
+# klien sambung via TCP, udpgw yang meneruskan trafik UDP-nya).
 _udpgw_on() {
     local p
     for p in 7100 7200 7300 7400 7500 7600; do
-        _svc_on "badvpn-$p" && return 0
+        _svc_on "badvpn-udpgw@$p" || continue
+        ss -tln 2>/dev/null | awk -v port=":$p" 'NR>1 && $4 ~ port"$" {f=1} END{exit !f}' && return 0
     done
     return 1
 }
