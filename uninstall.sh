@@ -8,10 +8,10 @@
 #   - /var/log/xray
 #   - sertifikat /etc/haproxy/roodyzain.{pem,crt,key}
 #   - cron /etc/cron.d/roodyzain
-#   - unit systemd ws.service (dan xray.service bila mengarah ke
+#   - unit systemd ws-stunnel.service (dan xray.service bila mengarah ke
 #     /etc/xray/config.json)
 #   - script project di /usr/bin (menu, addssh, dsb.)
-#   - /usr/bin/ws.py, config OpenVPN server + PKI-nya, aturan
+#   - /usr/bin/ws-stunnel (dan /usr/bin/ws.py lama), config OpenVPN server + PKI-nya, aturan
 #     iptables yang dibuat installer, sysctl 99-roodyzain.conf
 #
 # Yang SENGAJA TIDAK dihapus: paket sistem (haproxy, nginx, xray,
@@ -77,7 +77,7 @@ fi
 # --- Konfirmasi (kecuali --yes) ---
 if [ "${1:-}" != "--yes" ] && [ "${1:-}" != "-y" ]; then
     echo "Yang akan dihapus:"
-    echo "  - Service: xray, haproxy, nginx, dropbear, openvpn@server, ws"
+    echo "  - Service: xray, haproxy, nginx, dropbear, openvpn@server, ws-stunnel"
     echo "  - /etc/xray (config + database akun — TIDAK bisa dikembalikan)"
     echo "  - /var/log/xray, sertifikat ROODYZAIN, cron, script /usr/bin"
     echo ""
@@ -91,7 +91,7 @@ fi
 
 # --- 1. Hentikan + nonaktifkan service (SSH server TIDAK disentuh) ---
 info "Menghentikan service..."
-for svc in xray haproxy nginx dropbear openvpn@server ws limitip limitquota udp badvpn; do
+for svc in xray haproxy nginx dropbear openvpn@server ws-stunnel ws limitip limitquota udp badvpn; do
     systemctl stop "${svc}.service" 2>/dev/null || true
     systemctl disable "${svc}.service" 2>/dev/null || true
 done
@@ -114,10 +114,10 @@ fi
 # --- 3. Hapus file dan direktori buatan installer ---
 info "Menghapus file buatan installer..."
 
-# Unit systemd: ws.service selalu buatan installer; xray.service hanya
+# Unit systemd: ws-stunnel.service selalu buatan installer; xray.service hanya
 # dihapus bila unit itu mengarah ke /etc/xray/config.json (bukan unit
 # bawaan installer resmi Xray yang memakai /usr/local/etc/xray).
-rm -f /etc/systemd/system/ws.service
+rm -f /etc/systemd/system/ws-stunnel.service /etc/systemd/system/ws.service
 if [ -f /etc/systemd/system/xray.service ] \
     && grep -q '/etc/xray/config.json' /etc/systemd/system/xray.service 2>/dev/null; then
     rm -f /etc/systemd/system/xray.service
@@ -130,7 +130,7 @@ rm -rf /var/log/xray
 rm -f /etc/haproxy/roodyzain.pem /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key
 rm -f /etc/cron.d/roodyzain
 rm -f /etc/sysctl.d/99-roodyzain.conf
-rm -f /usr/bin/ws.py
+rm -f /usr/bin/ws-stunnel /usr/bin/ws.py
 rm -f /etc/openvpn/server/server.conf
 rm -rf /etc/openvpn/easy-rsa /etc/openvpn/ta.key
 rm -f /var/log/openvpn-ipp.txt /var/log/openvpn-status.log

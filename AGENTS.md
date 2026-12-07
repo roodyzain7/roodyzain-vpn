@@ -26,7 +26,7 @@ Aturan kerja repo ini. Baca sebelum mengedit.
 - Config Xray: SATU file `/etc/xray/config.json`, inbounds bertag
   (`vmess-ws`, `vless-ws`, `trojan-ws`, `ss-ws`, `*-grpc`, `vless-dnstt`),
   marker `// __RZ_CLIENTS__` di tiap array clients.
-- Port: Xray 10001–10008, nginx 1010/1013, ws.py 10015 (path `/rzssh`),
+- Port: Xray 10001–10008, nginx 1010/1013, ws-stunnel 10015 (path `/rzssh`),
   HAProxy 80/443/8080, DNSTT 53, SSH 22, Dropbear 109/143, OpenVPN 1194,
   BadVPN/UDP 7100–7300.
 - Variabel path di rzlib memakai `${VAR:-default}` supaya bisa di-override

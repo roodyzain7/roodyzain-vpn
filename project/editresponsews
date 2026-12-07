@@ -1,13 +1,14 @@
 #!/bin/bash
-# ROODYZAIN — editresponsews: edit header tambahan respons HTTP WebSocket.
-# ws.py ROODYZAIN mengirim respons 101 RFC 6455 yang benar — logika
-# handshake itu TIDAK diubah. Yang diatur di sini hanyalah SATU baris
-# header tambahan opsional, disimpan di /etc/xray/ws-extra-header
-# (format "Nama: Nilai", mis. "Server: ROODYZAIN"). Bila file ada dan
-# valid, ws.py menyisipkannya ke respons 101; bila tidak ada/rusak,
-# ws.py mengabaikannya dan tetap mengirim respons standar.
-# [1] Pasang/ubah header (validasi format, simpan, restart service ws).
-# [2] Hapus header (hapus file, restart service ws).
+# ROODYZAIN — editresponsews: edit respons HTTP 101 WebSocket (SSH-WS).
+# ws-stunnel ROODYZAIN mengirim respons dari file /etc/xray/ws-response
+# bila file itu ada dan valid; bila tidak ada/rusak, ws-stunnel memakai
+# respons bawaan (HTTP/1.1 101 + merek ROODYZAIN + Upgrade + Connection).
+# Isi file = respons 101 LENGKAP, baris per baris, mis.:
+#   HTTP/1.1 101 <b><font color=blue>ROODYZAIN</font></b>
+#   Upgrade: websocket
+#   Connection: Upgrade
+# [1] Pasang/ubah respons (validasi, simpan, restart service ws-stunnel).
+# [2] Hapus respons (hapus file, restart service ws-stunnel, kembali ke bawaan).
 # [0] Kembali.
 # Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
 
@@ -28,79 +29,87 @@ fi
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
 # Override env (untuk tes) atau lokasi baku di /etc/xray.
-WS_HEADER_FILE="${RZ_WS_EXTRA_HEADER:-$RZ_XRAY_DIR/ws-extra-header}"
-# Nama header yang tidak boleh dipakai (bagian dari respons standar ws.py).
-FORBIDDEN="upgrade connection sec-websocket-accept sec-websocket-key sec-websocket-version host content-length transfer-encoding"
+WS_RESPONSE_FILE="${RZ_WS_RESPONSE:-$RZ_XRAY_DIR/ws-response}"
 
-# Validasi satu baris "Nama: Nilai" — nama token HTTP, nilai ASCII
-# tercetak, tanpa CRLF, bukan header standar. Return 0 bila valid.
-valid_header() {
-    local line="$1" name value lname
-    # Satu baris, tanpa CR/LF.
-    case "$line" in
-        *$'\r'*|*$'\n'*) return 1 ;;
+# Validasi respons 101 lengkap (teks multi-baris, pemisah \n).
+# Syarat: tidak kosong, baris pertama "HTTP/1.1 101 ...", memuat header
+# "Upgrade:" dan "Connection:", semua karakter ASCII tercetak/tab/newline.
+# Return 0 bila valid.
+valid_response() {
+    local resp="$1" first
+    [ -n "$resp" ] || return 1
+    # Hanya ASCII tercetak (0x20-0x7E), tab, dan newline.
+    printf '%s' "$resp" | LC_ALL=C grep -q '[^ -~\t\n]' && return 1
+    first="$(printf '%s' "$resp" | head -n 1)"
+    case "$first" in
+        HTTP/1.1[[:space:]]101*) ;;
+        *) return 1 ;;
     esac
-    [[ "$line" =~ ^[A-Za-z0-9-]+:[[:space:]]*[!-~]+[[:space:]]*$ ]] || return 1
-    name="${line%%:*}"
-    value="${line#*:}"
-    value="$(printf '%s' "$value" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-    [ -n "$value" ] || return 1
-    # Nilai hanya ASCII tercetak (0x20-0x7E), tanpa karakter kontrol.
-    printf '%s' "$value" | LC_ALL=C grep -q '[^ -~]' && return 1
-    lname="$(printf '%s' "$name" | tr 'A-Z' 'a-z')"
-    case " $FORBIDDEN " in
-        *" $lname "*) return 1 ;;
-    esac
+    printf '%s' "$resp" | grep -qi '^Upgrade:' || return 1
+    printf '%s' "$resp" | grep -qi '^Connection:' || return 1
     return 0
 }
 
 restart_ws() {
     if command -v systemctl >/dev/null 2>&1 \
-        && systemctl is-active --quiet ws 2>/dev/null; then
-        if systemctl restart ws 2>/dev/null; then
-            echo -e "${GREEN}Service ws direstart.${RESET}"
+        && systemctl is-active --quiet ws-stunnel 2>/dev/null; then
+        if systemctl restart ws-stunnel 2>/dev/null; then
+            echo -e "${GREEN}Service ws-stunnel direstart.${RESET}"
         else
-            echo -e "${YELLOW}Peringatan: restart service ws gagal.${RESET}"
+            echo -e "${YELLOW}Peringatan: restart service ws-stunnel gagal.${RESET}"
         fi
     else
-        echo -e "${YELLOW}Service ws tidak aktif / systemctl tidak ada — restart dilewati (header dibaca saat ws start).${RESET}"
+        echo -e "${YELLOW}Service ws-stunnel tidak aktif / systemctl tidak ada — restart dilewati (respons dibaca saat ws-stunnel start).${RESET}"
     fi
 }
 
 show_current() {
-    echo "Header tambahan saat ini:"
+    echo "Respons 101 saat ini:"
     echo "----------------------------------------"
-    if [ -s "$WS_HEADER_FILE" ]; then
-        head -n 1 "$WS_HEADER_FILE"
+    if [ -s "$WS_RESPONSE_FILE" ]; then
+        head -n 10 "$WS_RESPONSE_FILE"
     else
-        echo "(tidak ada)"
+        echo "(tidak ada — memakai respons bawaan ROODYZAIN)"
     fi
     echo "----------------------------------------"
-    echo "Respons standar ws.py tetap: 101 Switching Protocols + Upgrade +"
-    echo "Connection + Sec-WebSocket-Accept (RFC 6455)."
+    echo "Respons bawaan ws-stunnel: 101 + ROODYZAIN + Upgrade + Connection."
 }
 
 do_set() {
-    read -r -p "Header tambahan (format \"Nama: Nilai\", mis. Server: ROODYZAIN): " line
-    if ! valid_header "$line"; then
-        echo -e "${RED}Format tidak valid. Harus \"Nama: Nilai\" — nama huruf/angka/strip, nilai ASCII tercetak, dan bukan header standar (Upgrade, Connection, Sec-WebSocket-Accept, Host, dsb.).${RESET}"
+    echo "Ketik respons 101 lengkap, baris per baris."
+    echo "Baris pertama harus: HTTP/1.1 101 ..."
+    echo "Wajib ada header Upgrade: dan Connection:."
+    echo "Akhiri dengan baris kosong (tekan Enter saja)."
+    echo
+    local lines=() line resp
+    while IFS= read -r line; do
+        [ -z "$line" ] && break
+        lines+=("$line")
+    done
+    if [ "${#lines[@]}" -eq 0 ]; then
+        echo -e "${RED}Tidak ada isi — dibatalkan.${RESET}"
         return 1
     fi
-    mkdir -p "$(dirname "$WS_HEADER_FILE")" 2>/dev/null
-    if ! printf '%s\n' "$line" > "$WS_HEADER_FILE" 2>/dev/null; then
-        echo -e "${RED}Gagal menyimpan ke $WS_HEADER_FILE.${RESET}"
+    resp="$(printf '%s\n' "${lines[@]}")"
+    if ! valid_response "$resp"; then
+        echo -e "${RED}Respons tidak valid. Baris pertama harus \"HTTP/1.1 101 ...\", wajib ada header \"Upgrade:\" dan \"Connection:\", dan semua karakter harus ASCII tercetak.${RESET}"
         return 1
     fi
-    echo -e "${GREEN}Header tambahan disimpan: $line${RESET}"
+    mkdir -p "$(dirname "$WS_RESPONSE_FILE")" 2>/dev/null
+    if ! printf '%s\n' "${lines[@]}" > "$WS_RESPONSE_FILE" 2>/dev/null; then
+        echo -e "${RED}Gagal menyimpan ke $WS_RESPONSE_FILE.${RESET}"
+        return 1
+    fi
+    echo -e "${GREEN}Respons 101 disimpan ke $WS_RESPONSE_FILE.${RESET}"
     restart_ws
 }
 
 do_clear() {
-    if [ -f "$WS_HEADER_FILE" ]; then
-        rm -f "$WS_HEADER_FILE" 2>/dev/null
-        echo -e "${GREEN}Header tambahan dihapus — ws.py kembali mengirim respons standar.${RESET}"
+    if [ -f "$WS_RESPONSE_FILE" ]; then
+        rm -f "$WS_RESPONSE_FILE" 2>/dev/null
+        echo -e "${GREEN}Respons 101 dihapus — ws-stunnel kembali memakai respons bawaan ROODYZAIN.${RESET}"
     else
-        echo "Tidak ada header tambahan untuk dihapus."
+        echo "Tidak ada respons 101 untuk dihapus."
     fi
     restart_ws
 }
@@ -110,8 +119,8 @@ while true; do
     rz_header "EDIT RESPON HTTP WS"
     show_current
     echo
-    echo "  [1] Pasang / ubah header tambahan"
-    echo "  [2] Hapus header tambahan"
+    echo "  [1] Pasang / ubah respons 101"
+    echo "  [2] Hapus respons 101 (kembali ke bawaan)"
     echo "  [0] Kembali"
     echo
     read -r -p "Pilih [1-2/0]: " pil

@@ -21,8 +21,8 @@ ARISCTUNNEL.
   path `/rzssh` → SSH-WS, Upgrade/path WS → Nginx, payload `SSH-2.0` →
   SSH mentah port 22
 - **Nginx** — frontend WS (1010) + gRPC (1013), ACME challenge (8080)
-- **SSH** — OpenSSH 22, Dropbear 109/143, SSH lewat WebSocket (ws.py, path
-  `/rzssh`)
+- **SSH** — OpenSSH 22, Dropbear 109/143, SSH lewat WebSocket (ws-stunnel,
+  path `/rzssh`)
 - **OpenVPN** — server TCP 1194 (PKI easy-rsa), klien terhubung langsung ke
   1194 (tidak lewat HAProxy)
 - **Hysteria2** — proxy QUIC (UDP 443), user awal `hysteria` (ganti
@@ -95,7 +95,7 @@ fodder/             config yang dipasang setup.sh
   Haproxy/haproxy.cfg
   nginx/nginx.conf, nginx/xray.conf
   xray/xray.json    template config gabungan (placeholder diganti setup.sh)
-  websocket/ws.py   proxy WebSocket -> SSH (Python stdlib)
+  websocket/ws-stunnel   SSH-WS (WibuTunnel, atas izin pemilik; PROXY v2 + catat IP klien)
   systemd/*.service ws, xray, badvpn-7100/7200/7300, udp-custom
   dropbear/dropbear, examples/banner, sysctl/bbr.conf,
   openvpn/server.conf
@@ -109,7 +109,7 @@ fodder/             config yang dipasang setup.sh
 | Xray WS | 10001 vmess, 10002 vless, 10003 trojan, 10004 ss |
 | Xray gRPC | 10005 vmess, 10006 vless, 10007 trojan, 10008 ss |
 | Nginx | 1010 (WS), 1013 (gRPC), 8080 (ACME) |
-| SSH-WS (ws.py) | 10015, path `/rzssh` |
+| SSH-WS (ws-stunnel) | 10015, path `/rzssh` |
 | DNSTT (SlowDNS) | 53 UDP |
 | SSH / Dropbear | 22 / 109, 143 |
 | OpenVPN | 1194 TCP |
@@ -129,7 +129,7 @@ fodder/             config yang dipasang setup.sh
 ## Catatan / keterbatasan
 
 - **Belum diuji live di VPS.** Yang sudah diverifikasi: `bash -n` semua
-  script, `py_compile` ws.py, validasi JSON config, uji fungsional
+  script, `py_compile` ws-stunnel, validasi JSON config, uji fungsional
   tambah/hapus client Xray di /tmp, dan smoke test `menu`. Uji instalasi
   nyata di VPS tes dulu sebelum dipakai di server produksi.
 - **BadVPN** tidak ada di repo Ubuntu 20.04/22.04 dan tidak ada rilis biner

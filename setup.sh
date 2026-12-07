@@ -91,7 +91,7 @@ FILE_WAJIB=(
     "fodder/nginx/nginx.conf"
     "fodder/nginx/xray.conf"
     "fodder/xray/xray.json"
-    "fodder/websocket/ws.py"
+    "fodder/websocket/ws-stunnel"
 )
 
 YANG_HILANG=()
@@ -350,20 +350,20 @@ if systemctl is-active --quiet systemd-resolved 2>/dev/null; then
 fi
 
 # ------------------------------------------------------------------
-# 9. Pasang config HAProxy, Nginx, dan ws.py (SSH lewat WebSocket)
+# 9. Pasang config HAProxy, Nginx, dan ws-stunnel (SSH lewat WebSocket)
 # ------------------------------------------------------------------
 judul "Menyiapkan config HAProxy, Nginx, dan SSH-WS"
 
 cp "${REPO_DIR}/fodder/Haproxy/haproxy.cfg" /etc/haproxy/haproxy.cfg
 cp "${REPO_DIR}/fodder/nginx/nginx.conf" /etc/nginx/nginx.conf
 cp "${REPO_DIR}/fodder/nginx/xray.conf" /etc/nginx/conf.d/xray.conf
-cp "${REPO_DIR}/fodder/websocket/ws.py" /usr/bin/ws.py
-chmod +x /usr/bin/ws.py
+cp "${REPO_DIR}/fodder/websocket/ws-stunnel" /usr/bin/ws-stunnel
+chmod +x /usr/bin/ws-stunnel
 
 # Hapus config bawaan nginx yang bentrok (default site) bila ada.
 rm -f /etc/nginx/sites-enabled/default
 
-ok "Config HAProxy, Nginx, dan ws.py terpasang."
+ok "Config HAProxy, Nginx, dan ws-stunnel terpasang."
 
 # ------------------------------------------------------------------
 # 10. Unit systemd: salin dari fodder/systemd, lengkapi bila kosong
@@ -378,26 +378,34 @@ if ls "${REPO_DIR}/fodder/systemd/"*.service >/dev/null 2>&1; then
     done
 fi
 
-# Bila fodder belum menyediakan unit ws, buat yang sederhana di sini.
-# ws.py tanpa argumen sudah mendengar di 127.0.0.1:10015 (path /rzssh
+# Bila fodder belum menyediakan unit ws-stunnel, buat yang sederhana di sini.
+# ws-stunnel tanpa argumen sudah mendengar di 127.0.0.1:10015 (path /rzssh
 # diatur HAProxy) — jadi unit ini cukup memanggilnya langsung.
-if [ ! -f /etc/systemd/system/ws.service ]; then
-    cat > /etc/systemd/system/ws.service <<'EOF'
+if [ ! -f /etc/systemd/system/ws-stunnel.service ]; then
+    cat > /etc/systemd/system/ws-stunnel.service <<'EOF'
 [Unit]
-Description=ROODYZAIN SSH WebSocket bridge (ws.py)
+Description=ROODYZAIN SSH WebSocket tunnel (ws-stunnel)
 After=network.target
 Wants=network.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 /usr/bin/ws.py
-Restart=on-failure
+ExecStart=/usr/bin/python3 /usr/bin/ws-stunnel
+Restart=always
 RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
 EOF
-    UNIT_DISALIN+=("ws.service")
+    UNIT_DISALIN+=("ws-stunnel.service")
+fi
+
+# Matikan service ws lama (ws.py) bila masih ada — hanya ws-stunnel yang
+# boleh jalan di port 10015 supaya tidak bentrok.
+if systemctl is-enabled ws.service >/dev/null 2>&1 || [ -f /etc/systemd/system/ws.service ]; then
+    systemctl stop ws.service >/dev/null 2>&1 || true
+    systemctl disable ws.service >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/ws.service
 fi
 
 # Bila fodder belum menyediakan unit xray, buat yang sederhana di sini.
@@ -732,7 +740,7 @@ LAYANAN=(
     "nginx.service"
     "dropbear.service"
     "ssh.service"
-    "ws.service"
+    "ws-stunnel.service"
 )
 if [ "${OPENVPN_SIAP:-false}" = true ]; then
     LAYANAN+=("openvpn-server@server.service")

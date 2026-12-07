@@ -1,0 +1,16 @@
+# ROODYZAIN - SSH WebSocket tunnel (HAProxy /rzssh -> 127.0.0.1:10015 -> Dropbear 109)
+# ws-stunnel (WibuTunnel, atas izin pemilik): handshake 101, PROXY v2,
+# pencatatan IP klien, buang HTTP junk sebelum banner SSH.
+[Unit]
+Description=ROODYZAIN SSH WebSocket tunnel (ws-stunnel)
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/python3 /usr/bin/ws-stunnel
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
