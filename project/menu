@@ -23,6 +23,8 @@ if ! type rz_header >/dev/null 2>&1; then
         esac
     }
     rz_domain() { [ -f /etc/xray/domain ] && head -n 1 /etc/xray/domain || hostname -f; }
+    rz_isp() { [ -s /etc/xray/isp ] && cat /etc/xray/isp || echo "-"; }
+    rz_city() { [ -s /etc/xray/city ] && cat /etc/xray/city || echo "-"; }
     rz_uuid() { cat /proc/sys/kernel/random/uuid; }
     rz_date_plus() { date -d "+${1:-30} days" +%Y-%m-%d; }
     rz_db_add() {
@@ -146,6 +148,8 @@ show_status() {
     _rz_box_mid
     _rz_box_kv "Domain" "$domain" "$WHITE"
     _rz_box_kv "IP" "$ip_addr" "$WHITE"
+    _rz_box_kv "ISP" "$(rz_isp 2>/dev/null || echo "-")" "$WHITE"
+    _rz_box_kv "Kota" "$(rz_city 2>/dev/null || echo "-")" "$WHITE"
     _rz_box_kv "Tanggal" "$(date '+%Y-%m-%d %H:%M %Z')" "$WHITE"
     _rz_box_div
     _rz_box_row "AKUN" "$GOLD"
