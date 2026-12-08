@@ -252,6 +252,30 @@ fi
 echo
 echo "Memperbaiki service yang OFF..."
 
+# UDPGW belum terpasang (binary/unit badvpn tidak ada): `fix` interaktif
+# memasang badvpn sekali di sini (via `udpgw install` — kompilasi
+# beberapa menit), supaya unit UDPGW ada lalu bisa dihidupkan loop di
+# bawah. Mode --auto (cron) TIDAK memasang apa pun: kompilasi
+# ber-menit-menit tidak boleh dipicu diam-diam dari cron; di mode itu
+# UDPGW yang belum terpasang tetap dilaporkan gagal + dinotifikasi.
+if [ "$AUTO_MODE" -eq 0 ]; then
+    UDPGW_MISSING=0
+    for svc in $OFF_LIST; do
+        case "$svc" in
+            badvpn-udpgw@*) _unit_exists "$svc" || UDPGW_MISSING=1 ;;
+        esac
+    done
+    if [ "$UDPGW_MISSING" -eq 1 ] && type udpgw >/dev/null 2>&1; then
+        echo "badvpn-udpgw belum terpasang — memasang via 'udpgw install' (kompilasi beberapa menit)..."
+        if udpgw install; then
+            echo -e "${GREEN}badvpn-udpgw terpasang.${RESET}"
+        else
+            echo -e "${RED}Install badvpn-udpgw GAGAL — lihat /var/log/roodyzain-udpgw-build.log.${RESET}"
+        fi
+        echo
+    fi
+fi
+
 for svc in $OFF_LIST; do
     # Unit belum terpasang (mis. udpgw belum di-install): restart pasti
     # gagal, jadi laporkan langsung tanpa mencoba restart.
