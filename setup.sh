@@ -353,7 +353,12 @@ if ! /usr/local/bin/xray run -test -config /etc/xray/config.json >/dev/null 2>&1
     # Bila gagal HANYA karena transport dnstt tidak dikenal (Xray resmi
     # tidak menyertakan DNSTT), lepas inbound vless-dnstt supaya instalasi
     # tetap jalan; SlowDNS butuh Xray build yang mendukung DNSTT.
-    if /usr/local/bin/xray run -test -config /etc/xray/config.json 2>&1 | grep -q "unknown transport protocol: dnstt"; then
+    # PERBAIKAN 9 Des 2026: jangan deteksi lewat pipeline `xray ... |
+    # grep` — setup.sh memakai `set -o pipefail`, jadi pipeline gagal
+    # karena xray-nya sendiri exit non-zero walau grep menemukan pola.
+    # Tangkap dulu output-nya ke variabel, baru grep.
+    XRAY_TEST_OUT="$(/usr/local/bin/xray run -test -config /etc/xray/config.json 2>&1 || true)"
+    if printf '%s\n' "$XRAY_TEST_OUT" | grep -q "unknown transport protocol: dnstt"; then
         echo "[PERINGATAN] Xray ini tidak mendukung DNSTT — inbound vless-dnstt dilepas, SlowDNS tidak aktif."
         python3 - <<'PYEOF'
 import json
@@ -362,7 +367,17 @@ src = open(path, encoding="utf-8").read()
 lines = [l for l in src.splitlines() if l.strip() and not l.strip().startswith("//")]
 cfg = json.loads("\n".join(lines))
 cfg["inbounds"] = [ib for ib in cfg.get("inbounds", []) if ib.get("tag") != "vless-dnstt"]
-open(path, "w", encoding="utf-8").write(json.dumps(cfg, indent=2) + "\n")
+out = json.dumps(cfg, indent=2)
+# Kembalikan marker // __RZ_CLIENTS__ di tiap array clients — dipakai
+# rzlib untuk menyisipkan akun baru. json.dumps tidak membawa komentar,
+# jadi tanpa ini pembuatan akun (addvless/dll.) akan gagal.
+out_lines = []
+for l in out.splitlines():
+    out_lines.append(l)
+    if l.strip() == '"clients": [':
+        indent = l[:len(l) - len(l.lstrip())]
+        out_lines.append(indent + '  // __RZ_CLIENTS__')
+open(path, "w", encoding="utf-8").write("\n".join(out_lines) + "\n")
 print("inbound vless-dnstt dilepas")
 PYEOF
         if ! /usr/local/bin/xray run -test -config /etc/xray/config.json >/dev/null 2>&1; then
