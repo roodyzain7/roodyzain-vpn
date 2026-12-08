@@ -1,0 +1,119 @@
+#!/bin/bash
+# ROODYZAIN — sshquota: status kuota & enforcement SSH (RINGAN).
+#
+# Alat ini HANYA menampilkan status — tidak menegakkan kuota otomatis,
+# tidak mencatat trafik, tidak jalan di cron, tidak menambah service.
+#
+# ALASAN (keputusan Saitama 9 Des 2026, VPS 1 CPU / 1 GB):
+# Menegakkan kuota GB byte-per-byte butuh pencatatan trafik per-user
+# (iptables owner-match / vnstat per-user / polling byte soket) — itu
+# TIDAK dipasang agar VPS tetap ringan. Karena itu angka "pemakaian
+# GB" TIDAK ADA di sini: kolom "Login" di bawah hanya menghitung
+# JUMLAH LOGIN dari /var/log/auth.log (bukan byte, bukan GB) dan
+# TIDAK BOLEH dibaca sebagai pemakaian kuota. Kuota di .quota.db
+# ("<user> <GB>", 0/absen = Unlimited) adalah batas tercatat yang
+# ditampilkan di checkssh dan di sini; bila admin menilai akun sudah
+# melewati kuota, kunci manual lewat `lockssh`.
+#
+# Yang DITEGAKKAN OTOMATIS adalah batas sesi bersamaan (Limit IP di
+# /etc/xray/limitipssh.db) oleh `autokill` tiap 5 menit — itu hanya
+# menghitung sesi yang sudah ada lalu kill yang berlebih, tanpa
+# pencatatan trafik. Status cron autokill ditampilkan di bawah.
+#
+# Pakai: sshquota / sshquota status   (tampilkan tabel status)
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+    _rz_ssh_db() { printf '%s/ssh/.ssh.db' "$RZ_XRAY_DIR"; }
+    rz_users() { local f; f="$(_rz_ssh_db)"; [ -f "$f" ] && awk '/^### / {print $2}' "$f" | awk '!seen[$0]++'; }
+    rz_ssh_limit_ip() { local v; v="$(awk -v u="$1" '$1 == u {print $2; exit}' "$RZ_XRAY_DIR/limitipssh.db" 2>/dev/null)"; [ -n "$v" ] && echo "$v" || echo 0; }
+    rz_ssh_quota_gb() { local v; v="$(awk -v u="$1" '$1 == u {print $2; exit}' "$RZ_XRAY_DIR/ssh/.quota.db" 2>/dev/null)"; [ -n "$v" ] && echo "$v" || echo 0; }
+    rz_ssh_is_locked() { grep -qs "^$1$" "$RZ_XRAY_DIR/ssh/.lock.db" 2>/dev/null; }
+    rz_ssh_session_count() {
+        [ "$1" = "root" ] && { echo 0; return; }
+        ps -u "$1" -o comm= 2>/dev/null | grep -c '^sshd$' || true
+    }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+SSH_DB="$RZ_XRAY_DIR/ssh/.ssh.db"
+CRON_FILE="/etc/cron.d/roodyzain"
+
+# Jumlah login tercatat di auth.log (sshd + dropbear). BUKAN byte.
+login_count() {
+    local user="$1" log n1 n2
+    log="/var/log/auth.log"
+    [ -f "$log" ] || { echo 0; return; }
+    n1="$(grep -c "sshd.*Accepted password for $user from" "$log" 2>/dev/null || true)"
+    n2="$(grep -c "dropbear.*Password auth succeeded for '$user' from" "$log" 2>/dev/null || true)"
+    echo $((n1 + n2))
+}
+
+show_status() {
+    [ -t 1 ] && [ -n "${TERM:-}" ] && clear
+    rz_header "STATUS KUOTA & ENFORCEMENT — SSH"
+    echo "Kuota GB TIDAK ditegakkan byte-per-byte (tanpa pencatatan"
+    echo "trafik, demi VPS tetap ringan). Kolom Login = jumlah login,"
+    echo "BUKAN pemakaian GB. Yang ditegakkan otomatis: batas sesi"
+    echo "(Limit IP) oleh autokill tiap 5 menit."
+    echo
+    if [ -f "$CRON_FILE" ] && grep -qs '^[^#]*autokill' "$CRON_FILE"; then
+        echo -e "Enforcement sesi (autokill): ${GREEN}AKTIF${RESET} (cron tiap 5 menit)"
+    else
+        echo -e "Enforcement sesi (autokill): ${RED}NONAKTIF${RESET} (jalankan: autokill on)"
+    fi
+    echo
+    if [ ! -f "$SSH_DB" ] || [ "$(grep -c '^### ' "$SSH_DB" 2>/dev/null || true)" -eq 0 ]; then
+        echo -e "${YELLOW}Belum ada akun SSH yang terdaftar.${RESET}"
+        rz_footer
+        return 0
+    fi
+    # Hangatkan cache rzlib sekali (ss + auth.log) bila tersedia.
+    type _rz_ss_estab >/dev/null 2>&1 && _rz_ss_estab >/dev/null
+    type _rz_dropbear_map_txt >/dev/null 2>&1 && _rz_dropbear_map_txt >/dev/null
+    printf '%-16s %-9s %-9s %-6s %-7s %s\n' "Username" "LimitIP" "Kuota" "Sesi" "Login" "Status"
+    echo "----------------------------------------------------------------------"
+    local total_online=0
+    while IFS= read -r user; do
+        [ -z "$user" ] && continue
+        local limit_ip quota sessions logins status
+        limit_ip="$(rz_ssh_limit_ip "$user")"
+        [ -z "$limit_ip" ] || [ "$limit_ip" = "0" ] && limit_ip="Bebas" || limit_ip="$limit_ip IP"
+        quota="$(rz_ssh_quota_gb "$user")"
+        [ -z "$quota" ] || [ "$quota" = "0" ] && quota="Unlimited" || quota="$quota GB"
+        sessions="$(rz_ssh_session_count "$user")"
+        logins="$(login_count "$user")"
+        if rz_ssh_is_locked "$user"; then
+            status="${RED}TERKUNCI${RESET}"
+        elif [ "$sessions" -gt 0 ]; then
+            status="${GREEN}ONLINE${RESET}"
+            total_online=$((total_online + 1))
+        else
+            status="AKTIF"
+        fi
+        printf '%-16s %-9s %-9s %-6s %-7s %b\n' "$user" "$limit_ip" "$quota" "$sessions" "$logins" "$status"
+    done < <(rz_users ssh)
+    echo "----------------------------------------------------------------------"
+    echo "Total akun online: $total_online"
+    rz_footer
+}
+
+case "$1" in
+    ""|status) show_status; exit 0 ;;
+    *)
+        echo "Pakai: sshquota [status]"
+        exit 1
+        ;;
+esac

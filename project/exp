@@ -226,6 +226,7 @@ if [ -f "$SSH_DB" ]; then
         if [ "$exp_ts" -lt "$TODAY_TS" ]; then
             userdel -f "$user" 2>/dev/null
             rz_db_del ssh "$user"
+            if type rz_ssh_cleanup_user >/dev/null 2>&1; then rz_ssh_cleanup_user "$user"; fi
             rm -f "$RZ_XRAY_DIR/log-createssh-${user}.log"
             log "EXPIRED ssh user=$user exp=$exp"
             TOTAL_REMOVED=$((TOTAL_REMOVED + 1))
@@ -243,6 +244,7 @@ if [ -f "$TRIAL_DB" ]; then
             userdel -f "$user" 2>/dev/null
             sed -i "/^### $user /d" "$TRIAL_DB"
             rz_db_del ssh "$user"
+            if type rz_ssh_cleanup_user >/dev/null 2>&1; then rz_ssh_cleanup_user "$user"; fi
             rm -f "$RZ_XRAY_DIR/log-createssh-${user}.log"
             log "EXPIRED trial user=$user epoch=$epoch"
             TOTAL_REMOVED=$((TOTAL_REMOVED + 1))

@@ -4,8 +4,12 @@
 # "Accepted password for <user> from <IP>" (sshd) dan
 # "Password auth succeeded for '<user>' from <IP>" (dropbear).
 # Batas disimpan di /etc/xray/limitipssh.db, format "<user> <batas>".
-# Bila user melebihi batas, HANYA tulis peringatan ke
-# /var/log/xray/limitipssh.log — akun TIDAK dihapus otomatis.
+# File DB yang SAMA dipakai `autokill` sebagai batas SESI BERSAMAAN
+# (yang ditegakkan otomatis tiap 5 menit). Alat ini berbeda: ia
+# menghitung IP UNIK yang PERNAH login (riwayat, bukan sesi aktif),
+# jadi angkanya tidak sama dengan jumlah sesi. Bila user melebihi
+# batas, HANYA tulis peringatan ke /var/log/xray/limitipssh.log —
+# akun TIDAK dihapus/dikunci otomatis.
 # `limitipssh scan` = sekali pindai (untuk cron); tanpa argumen = menu.
 # Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
 

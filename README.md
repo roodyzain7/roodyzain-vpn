@@ -6,9 +6,11 @@ sc-vpn (instal sekali, kelola lewat perintah `menu`), tapi seluruh kode di
 repo ini adalah tulisan original — bukan salinan sc-vpn, DeemXray, atau
 ARISCTUNNEL.
 
-> **Tidak ada** bot Telegram, phone-home, cek lisensi/izin, atau kredensial
-> hardcode di repo ini. Satu-satunya unduhan dari internet saat instalasi
-> adalah: Xray core (script resmi XTLS), acme.sh, udp-custom (biner
+> **Tidak ada** phone-home, cek lisensi/izin, atau kredensial hardcode
+> di repo ini. Notifikasi Telegram bersifat opsional: hasil pembuatan
+> akun bisa dikirim ke bot Telegram MILIK pemilik (dikonfigurasi pemilik
+> sendiri lewat `settelegram`, bisa dimatikan, token tidak pernah ditulis
+> ke repo). Satu-satunya unduhan dari internet saat instalasi adalah: Xray core (script resmi XTLS), acme.sh, udp-custom (biner
 > resmi proyek http-custom, diverifikasi SHA-256), dan hysteria
 > (biner resmi Hysteria2 v2.14.0, diverifikasi ukuran + SHA-256).
 > BadVPN dibangun dari source bila diminta (lihat bawah).
@@ -32,8 +34,8 @@ ARISCTUNNEL.
 - **SlowDNS** — inbound Xray VLESS+DNSTT di UDP 53 (domain `slow.<domain>`,
   buat record NS ke VPS ini)
 - **Manajemen akun** — buat/perpanjang/hapus/cek akun per protokol, akun
-  trial 60 menit, hapus expired otomatis (cron tiap 5 menit), limit IP,
-  kuota, autokill multi-login, backup/restore
+  trial 60 menit, hapus expired otomatis (cron tiap 5 menit), limit IP
+  (batas sesi SSH, ditegakkan autokill), kuota tercatat, backup/restore
 - **Hasil akun format CEK AKUN** — Remarks, Domain, ISP/City, Expired,
   link TLS (443), non-TLS (80), dan gRPC
 
@@ -89,7 +91,7 @@ project/            script akun + menu (dipasang ke /usr/bin)
   rzlib             pustaka bersama (DB, edit config Xray, pembuat link)
   menu, menussh, menuvmess, menuvless, menutrojan, menushadowsocks
   addssh, addvmess, addvless, addtrojan, addss (+ trial/dell/renew/check)
-  features, limitip, limitipssh, quota, autokill, exp, exp-warning,
+  features, limitip, limitipssh, quota, autokill, sshquota, exp, exp-warning,
   logclear, backup, manage-hostnames
 fodder/             config yang dipasang setup.sh
   Haproxy/haproxy.cfg
@@ -123,8 +125,23 @@ fodder/             config yang dipasang setup.sh
   (baris `### <user> <YYYY-MM-DD> <id>`)
 - Trial: `/etc/xray/<proto>/.trial.db` (`### <trial-xxxxxx> <epoch> <id>`)
 - Config: `/etc/xray/config.json` — sertifikat: `/etc/haproxy/roodyzain.pem`
-- Cron: `/etc/cron.d/roodyzain` (exp + autokill tiap 5 menit, logclear
-  harian, backup mingguan, renew acme.sh jam 01:00)
+- Limit IP SSH: `/etc/xray/limitipssh.db` (`<user> <batas>`; 0/absen =
+  bebas) = batas SESI BERSAMAAN, ditegakkan `autokill` tiap 5 menit
+  (hitung sesi aktif lalu putuskan yang berlebih; sesi dihitung dari
+  `ps` untuk OpenSSH dan auth.log + `ss` untuk Dropbear — `who` tidak
+  dipakai karena sesi VPN tidak tercatat di utmp). Trial SSH dibatasi
+  1 sesi. Kuota SSH (`/etc/xray/ssh/.quota.db`, `<user> <GB>`) hanya
+  tercatat sebagai batas dan ditampilkan (`checkssh`, `sshquota
+  status`); TIDAK ditegakkan byte-per-byte — itu butuh pencatatan
+  trafik per-user dan sengaja tidak dipasang agar VPS 1 CPU / 1 GB
+  tetap ringan (keputusan 9 Des 2026). Kunci akun karena kuota
+  dilakukan manual lewat `lockssh`.
+- Cron: `/etc/cron.d/roodyzain` (exp + autokill + `fix --auto` tiap 5 menit,
+  logclear harian, backup mingguan, renew acme.sh jam 01:00).
+  `fix --auto` memeriksa service, me-restart yang OFF, dan mengirim SATU
+  notifikasi Telegram ke pemilik bila ada perubahan (service baru OFF atau
+  ada yang berhasil diperbaiki); daftar gagal yang sudah dinotifikasi
+  disimpan di `/etc/xray/autofix-state` supaya tidak spam.
 
 ## Catatan / keterbatasan
 

@@ -3,9 +3,13 @@
 # Batas disimpan di /etc/xray/ssh/.quota.db, format "<user> <GB>".
 # 0 = Unlimited. Baris lama diganti bila sudah ada.
 #
-# CATATAN: file ini HANYA menyimpan batas kuota. Penegakan kuota otomatis
-# (pemutusan sesi saat kuota habis) BELUM ada — jangan anggap kuota sudah
-# ditegakkan hanya karena batas tersimpan di sini.
+# CATATAN: file ini HANYA menyimpan batas kuota. Kuota GB TIDAK
+# ditegakkan otomatis byte-per-byte — itu butuh pencatatan trafik
+# per-user, dan Saitama memilih VPS 1 CPU/1 GB tetap ringan (9 Des
+# 2026). Yang ditegakkan otomatis: batas sesi bersamaan (Limit IP)
+# oleh `autokill`. Bila akun dinilai melewati kuota, kunci manual
+# lewat `lockssh`. Jangan anggap kuota sudah ditegakkan hanya karena
+# batas tersimpan di sini.
 #
 # Pakai: limitquotassh            (menu interaktif)
 #        limitquotassh <user> <GB> (langsung set, tanpa menu)
@@ -52,7 +56,7 @@ set_quota() {
     else
         echo -e "${GREEN}Limit kuota '$user' diset ke $gb GB.${RESET}"
     fi
-    echo -e "${YELLOW}Catatan: ini baru menyimpan batasnya; penegakan kuota otomatis belum ada.${RESET}"
+    echo -e "${YELLOW}Catatan: ini baru menyimpan batasnya; kuota tidak ditegakkan byte-per-byte (tanpa pencatatan trafik, demi VPS ringan).${RESET}"
 }
 
 # --- Mode langsung: limitquotassh <user> <GB> ---

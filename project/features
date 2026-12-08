@@ -61,6 +61,12 @@ running_service() {
     clear
     rz_run fix --check
     echo
+    if grep -qs "fix --auto" /etc/cron.d/roodyzain 2>/dev/null; then
+        echo -e "  Auto-fix: ${GREEN}AKTIF${RESET} (cek tiap 5 menit, notifikasi Telegram bila ada yang OFF)"
+    else
+        echo -e "  Auto-fix: ${YELLOW}tidak aktif${RESET} (cron fix --auto belum terpasang)"
+    fi
+    echo
     read -n 1 -s -r -p "Tekan [F] untuk memperbaiki yang OFF, tombol lain untuk kembali... " key
     echo
     case "$key" in

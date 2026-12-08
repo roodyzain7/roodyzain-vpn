@@ -1,14 +1,31 @@
 #!/bin/bash
-# ROODYZAIN — autokill: matikan sesi SSH ganda.
-# Aturan: satu user boleh punya 1 sesi aktif. Bila `who` menunjukkan
-# user yang sama login lebih dari 1 kali, sesi kelebihan dimatikan
-# (PID dari `who -u`, sesi pertama dipertahankan), dan setiap tindakan
-# dicatat ke /var/log/xray/autokill.log.
-# Tanpa argumen: jalankan sekali lalu tawarkan jadwal cron 5 menitan.
-# Argumen: on  = aktifkan cron tiap 5 menit; off = matikan cron;
-# status = tampilkan status cron.
+# ROODYZAIN — autokill: tegakkan batas sesi SSH bersamaan per user.
+#
+# Batas dibaca dari /etc/xray/limitipssh.db, format "<user> <batas>"
+# (ditulis `addssh` / `limitipssh`; 0 atau tanpa baris = bebas, tidak
+# ditegakkan). Bila sesi aktif user melebihi batas, sesi TERLAMA
+# dipertahankan dan sesi berlebih diputus (TERM, lalu KILL). Akun yang
+# terkunci (.lock.db) dianggap berbatas 0: semua sesinya diputus.
+#
+# CARA MENGHITUNG SESI (diverifikasi live 9 Des 2026):
+# - `who` TIDAK dipakai: sesi VPN (forwarding-only, shell nologin)
+#   tidak tercatat di utmp, jadi `who` selalu kosong walau ada sesi.
+# - OpenSSH: proses sesi jalan sebagai user, comm "sshd" — dihitung
+#   dari `ps -u <user>`.
+# - Dropbear: proses sesi tetap jalan sebagai root, jadi dipetakan
+#   lewat /var/log/auth.log ("Password auth succeeded", pid sesi)
+#   lalu dicek silang dengan `ss` (pid hidup + soket ESTAB di port
+#   Dropbear + peer cocok). Logika ini ada di rzlib; script ini hanya
+#   memanggil rz_ssh_session_pids / rz_ssh_kill_sessions.
+#
+# Tanpa argumen: jalankan sekali (aman untuk cron tiap 5 menit, tanpa
+# prompt). Argumen: on = pastikan cron 5 menitan aktif di
+# /etc/cron.d/roodyzain; off = nonaktifkan baris cron-nya; status =
+# tampilkan status cron. Semua tindakan dicatat ke
+# /var/log/xray/autokill.log. Root tidak pernah disentuh.
 # Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
 
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
 RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
     # shellcheck disable=SC1091
@@ -18,6 +35,29 @@ elif [ -f /usr/bin/rzlib ]; then
     . /usr/bin/rzlib
 fi
 
+if ! type rz_ssh_session_pids >/dev/null 2>&1; then
+    # Fallback darurat bila rzlib tidak ada: hanya sesi OpenSSH yang
+    # bisa dihitung (Dropbear butuh rzlib). Enforcement tetap jalan
+    # untuk sshd; Dropbear dilewati dengan peringatan.
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+    _rz_ssh_db() { printf '%s/ssh/.ssh.db' "$RZ_XRAY_DIR"; }
+    rz_users() { local f; f="$(_rz_ssh_db)"; [ -f "$f" ] && awk '/^### / {print $2}' "$f" | awk '!seen[$0]++'; }
+    rz_ssh_limit_ip() { local v; v="$(awk -v u="$1" '$1 == u {print $2; exit}' "$RZ_XRAY_DIR/limitipssh.db" 2>/dev/null)"; [ -n "$v" ] && echo "$v" || echo 0; }
+    rz_ssh_is_locked() { grep -qs "^$1$" "$RZ_XRAY_DIR/ssh/.lock.db" 2>/dev/null; }
+    rz_ssh_session_pids() {
+        [ "$1" = "root" ] && return 0
+        ps -u "$1" -o etimes=,pid=,comm= 2>/dev/null | awk '$3 == "sshd" {print $1, $2}' | sort -rn | awk '{print $2}'
+    }
+    rz_ssh_kill_sessions() {
+        local p
+        for p in $(rz_ssh_session_pids "$1"); do kill "$p" 2>/dev/null || true; done
+        sleep 2
+        for p in $(rz_ssh_session_pids "$1"); do kill -9 "$p" 2>/dev/null || true; done
+    }
+    echo "PERINGATAN: rzlib tidak ditemukan — sesi Dropbear tidak dihitung." >&2
+fi
+
 if ! type rz_header >/dev/null 2>&1; then
     rz_header() { printf '\n===== %s =====\n\n' "$1"; }
     rz_footer() { printf '\n----------------------------------------\n'; }
@@ -25,58 +65,93 @@ fi
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
 KILL_LOG="/var/log/xray/autokill.log"
-CRON_FILE="/etc/cron.d/rz-autokill"
-MAX_SESSIONS=1
+CRON_FILE="/etc/cron.d/roodyzain"
+LEGACY_CRON="/etc/cron.d/rz-autokill"
+SSH_DB="$RZ_XRAY_DIR/ssh/.ssh.db"
 
 log_kill() {
     mkdir -p "$(dirname "$KILL_LOG")"
     printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$KILL_LOG"
 }
 
+# Jalankan sekali: tegakkan batas semua user di DB.
 run_once() {
-    local killed=0
-    # `who -u`: kolom 1=user, kolom 6=PID sesi (bila tersedia).
+    local killed=0 checked=0
+    if [ ! -f "$SSH_DB" ]; then
+        echo "Belum ada akun SSH."
+        return 0
+    fi
+    # Hangatkan cache rzlib SEKALI di shell utama (ss + auth.log),
+    # supaya tiap user tidak memindai ulang (rz_ssh_session_pids jalan
+    # di subshell dan mewarisi cache ini). Ringan: 1x ss + 1x grep.
+    type _rz_ss_estab >/dev/null 2>&1 && _rz_ss_estab >/dev/null
+    type _rz_dropbear_map_txt >/dev/null 2>&1 && _rz_dropbear_map_txt >/dev/null
     while IFS= read -r user; do
         [ -z "$user" ] && continue
-        # PID semua sesi user ini, urut; sesi pertama dipertahankan.
-        mapfile -t pids < <(who -u 2>/dev/null | awk -v u="$user" '$1 == u && $6 ~ /^[0-9]+$/ {print $6}')
-        local count="${#pids[@]}"
-        if [ "$count" -gt "$MAX_SESSIONS" ]; then
+        [ "$user" = "root" ] && continue
+        local limit count
+        if rz_ssh_is_locked "$user"; then
+            limit=0
+        else
+            limit="$(rz_ssh_limit_ip "$user")"
+            [ -z "$limit" ] && limit=0
+        fi
+        [ "$limit" -eq 0 ] && continue
+        checked=$((checked + 1))
+        mapfile -t pids < <(rz_ssh_session_pids "$user")
+        count="${#pids[@]}"
+        if [ "$count" -gt "$limit" ]; then
             local i
-            for ((i = MAX_SESSIONS; i < count; i++)); do
+            for ((i = limit; i < count; i++)); do
                 if kill "${pids[$i]}" 2>/dev/null; then
-                    echo -e "${YELLOW}Sesi ganda dimatikan: user=$user pid=${pids[$i]}${RESET}"
-                    log_kill "KILL user=$user pid=${pids[$i]} (sesi $((i + 1)) dari $count)"
+                    sleep 1
+                    kill -0 "${pids[$i]}" 2>/dev/null && kill -9 "${pids[$i]}" 2>/dev/null || true
+                    echo -e "${YELLOW}Sesi berlebih diputus: user=$user pid=${pids[$i]} (sesi $((i + 1)) dari $count, batas $limit)${RESET}"
+                    log_kill "KILL user=$user pid=${pids[$i]} sesi $((i + 1)) dari $count (batas $limit)"
                     killed=$((killed + 1))
                 else
-                    echo -e "${RED}Gagal mematikan pid ${pids[$i]} (user $user).${RESET}"
+                    echo -e "${RED}Gagal memutus pid ${pids[$i]} (user $user).${RESET}"
                 fi
             done
         fi
-    done < <(who 2>/dev/null | awk '{print $1}' | sort | uniq -c | awk '$1 > 1 {print $2}')
+    done < <(rz_users ssh)
     if [ "$killed" -eq 0 ]; then
-        echo -e "${GREEN}Tidak ada sesi SSH ganda.${RESET}"
+        echo -e "${GREEN}Tidak ada sesi SSH yang melebihi batas (dicek $checked user berbatas).${RESET}"
     else
-        echo "Total sesi dimatikan: $killed (log: $KILL_LOG)"
+        echo "Total sesi diputus: $killed (log: $KILL_LOG)"
     fi
 }
 
 cron_on() {
-    local self
-    self="$(command -v autokill 2>/dev/null || echo /usr/bin/autokill)"
-    printf 'SHELL=/bin/sh\nPATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin\n*/5 * * * * root %s\n' "$self" > "$CRON_FILE"
+    rm -f "$LEGACY_CRON"
+    if [ -f "$CRON_FILE" ]; then
+        if grep -qs '^[^#]*autokill' "$CRON_FILE"; then
+            : # Baris aktif sudah ada — tidak duplikasi.
+        elif grep -qs '^#.*autokill' "$CRON_FILE"; then
+            # Baris ada tapi dikomentari (off) — aktifkan lagi.
+            sed -i 's|^#\s*\(\*/5 \* \* \* \* root /usr/bin/autokill.*\)|\1|' "$CRON_FILE"
+        else
+            printf '%s\n' '*/5 * * * * root /usr/bin/autokill >/dev/null 2>&1' >> "$CRON_FILE"
+        fi
+    else
+        printf 'SHELL=/bin/bash\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n*/5 * * * * root /usr/bin/autokill >/dev/null 2>&1\n' > "$CRON_FILE"
+        chmod 644 "$CRON_FILE"
+    fi
     systemctl restart cron 2>/dev/null || service cron restart 2>/dev/null || true
-    echo -e "${GREEN}Autokill dijadwalkan tiap 5 menit.${RESET}"
+    echo -e "${GREEN}Autokill dijadwalkan tiap 5 menit (di $CRON_FILE).${RESET}"
 }
 
 cron_off() {
-    rm -f "$CRON_FILE"
+    rm -f "$LEGACY_CRON"
+    if [ -f "$CRON_FILE" ]; then
+        sed -i 's|^\s*\(\*/5 \* \* \* \* root /usr/bin/autokill.*\)|#\1|' "$CRON_FILE"
+    fi
     systemctl restart cron 2>/dev/null || service cron restart 2>/dev/null || true
-    echo -e "${YELLOW}Autokill terjadwal dimatikan.${RESET}"
+    echo -e "${YELLOW}Autokill terjadwal dimatikan (baris cron dikomentari).${RESET}"
 }
 
 cron_status() {
-    if [ -f "$CRON_FILE" ] && grep -q autokill "$CRON_FILE"; then
+    if [ -f "$CRON_FILE" ] && grep -qs '^[^#]*autokill' "$CRON_FILE"; then
         echo -e "Status autokill terjadwal: ${GREEN}AKTIF${RESET} (tiap 5 menit)"
     else
         echo -e "Status autokill terjadwal: ${RED}NONAKTIF${RESET}"
@@ -87,17 +162,9 @@ case "$1" in
     on) cron_on; exit 0 ;;
     off) cron_off; exit 0 ;;
     status) cron_status; exit 0 ;;
+    run|"") run_once; exit 0 ;;
+    *)
+        echo "Pakai: autokill [run|on|off|status]"
+        exit 1
+        ;;
 esac
-
-clear
-rz_header "AUTOKILL — SESI SSH GANDA"
-cron_status
-echo
-run_once
-echo
-read -r -p "Aktifkan autokill terjadwal tiap 5 menit? [y/N]: " ans
-if [[ "$ans" =~ ^[yY]$ ]]; then
-    cron_on
-fi
-read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
-echo

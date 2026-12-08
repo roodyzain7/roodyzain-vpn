@@ -98,6 +98,8 @@ fi
 userdel -f "$user" 2>/dev/null
 rz_db_del ssh "$user"
 [ -f "$TRIAL_DB" ] && sed -i "/^### $user /d" "$TRIAL_DB"
+# Bersihkan juga baris limit IP / kuota / kunci milik user ini.
+if type rz_ssh_cleanup_user >/dev/null 2>&1; then rz_ssh_cleanup_user "$user"; fi
 rm -f "/etc/xray/log-createssh-${user}.log"
 
 echo

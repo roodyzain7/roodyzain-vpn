@@ -1,8 +1,8 @@
 #!/bin/bash
-# ROODYZAIN — submenu Kelola SSH (14 item).
+# ROODYZAIN — submenu Kelola SSH (15 item).
 # Pilihan: buat, trial, hapus, cek, perpanjang, detail, limit IP, limit
 # kuota, cek online, lock/unlock, recovery, edit banner, edit respon WS,
-# UDP gateway. Kembali ke `menu`.
+# UDP gateway, status kuota & enforcement. Kembali ke `menu`.
 # Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
 
 RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
@@ -95,11 +95,12 @@ while true; do
     _menu_item "12" "Edit Banner SSH"
     _menu_item "13" "Edit Respon HTTP WS"
     _menu_item "14" "UDP Gateway"
+    _menu_item "15" "Status Kuota & Enforcement"
     _menu_item "0" "Kembali ke Menu Utama"
     echo
     printf '%bROODYZAIN  •  t.me/Uudhh_bot%b\n' "$DIM" "$RESET"
     echo
-    printf '%bPilih menu [1-14/0/x]: %b' "$CYAN" "$RESET"
+    printf '%bPilih menu [1-15/0/x]: %b' "$CYAN" "$RESET"
     read -r pil
     case "$pil" in
         1) rz_run addssh ;;
@@ -116,6 +117,19 @@ while true; do
         12) rz_run editbannerssh ;;
         13) rz_run editresponsews ;;
         14) rz_run udpgw ;;
+        15)
+            if command -v sshquota >/dev/null 2>&1; then
+                sshquota status
+            elif [ -x "$RZ_SCRIPT_DIR/sshquota" ]; then
+                "$RZ_SCRIPT_DIR/sshquota" status
+            elif [ -x "/usr/bin/sshquota" ]; then
+                "/usr/bin/sshquota" status
+            else
+                echo -e "${YELLOW}Perintah 'sshquota' belum terpasang di server ini.${RESET}"
+            fi
+            read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+            echo
+            ;;
         0|x|X) back_to_main ;;
         *)
             echo -e "${RED}Pilihan tidak valid.${RESET}"

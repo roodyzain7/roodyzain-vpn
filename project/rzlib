@@ -20,6 +20,15 @@
 #                 isi per baris: "### <user> <YYYY-MM-DD> <id>"
 #   DB trial    : /etc/xray/<proto>/.trial.db
 #                 isi per baris: "### <trial-xxxxxx> <epoch> <id>"
+#   Limit IP SSH: /etc/xray/limitipssh.db, "<user> <batas>" (0/absen = bebas).
+#                 Batas ini = sesi SSH bersamaan, ditegakkan `autokill`.
+#   Kuota SSH   : /etc/xray/ssh/.quota.db, "<user> <GB>" (0/absen = unlimited).
+#                 Kuota HANYA tercatat sebagai batas (ditampilkan
+#                 checkssh/sshquota). TIDAK ditegakkan byte-per-byte:
+#                 itu butuh pencatatan trafik per-user dan Saitama
+#                 memilih VPS 1 CPU/1 GB tetap ringan (9 Des 2026).
+#                 Yang ditegakkan otomatis: batas sesi (autokill).
+#   Kunci SSH   : /etc/xray/ssh/.lock.db (satu user per baris).
 
 RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
 RZ_XRAY_CONFIG="${RZ_XRAY_CONFIG:-/etc/xray/config.json}"
@@ -889,4 +898,225 @@ rz_show_account_tg() {
     [ -n "$block" ] && printf '%s\n' "$block"
     msg="$(rz_tg_format_xray "$@")"
     [ -n "$msg" ] && rz_tg_send "$msg" 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------------------
+# Enforcement Limit IP & Kuota SSH (dipakai autokill, sshquota, lockssh,
+# checkssh, limitquotassh, dellssh, exp)
+#
+# FAKTA YANG MENDASARI (diverifikasi live 9 Des 2026):
+# - `who` TIDAK melihat sesi VPN: user SSH memakai shell nologin dan
+#   koneksi forwarding-only (-N) tidak tercatat di utmp. Jangan pakai
+#   `who` untuk menghitung sesi.
+# - OpenSSH: tiap sesi jalan sebagai user itu sendiri, comm "sshd"
+#   (contoh: "sshd: <user>"). `ps -u <user>` + comm sshd = sesi OpenSSH.
+# - Dropbear: proses sesi TETAP jalan sebagai root (Uid 0, comm
+#   "dropbear", PPID = listener), jadi `ps -u` tidak bisa melihatnya.
+#   Satu-satunya pengait sesi->user adalah /var/log/auth.log:
+#   "dropbear[<pid>]: Password auth succeeded for '<user>' from
+#   <IP>:<port>" (+ "Exit (<user>) from <IP:port>" saat putus).
+#   Karena itu pemetaan Dropbear selalu dicek silang dengan `ss`
+#   (pid masih hidup + soket ESTAB di port Dropbear + peer cocok).
+# - RINGAN (keputusan Saitama 9 Des 2026): enforcement HANYA menghitung
+#   sesi lalu kill yang berlebih, via cron 5 menitan. TIDAK ada daemon,
+#   TIDAK ada pencatatan trafik per-user (iptables owner-match, vnstat
+#   per-user, atau polling byte soket) — karena itu kuota GB TIDAK
+#   ditegakkan byte-per-byte; kuota hanya tercatat sebagai batas dan
+#   ditampilkan, penguncian karena kuota dilakukan manual (lockssh).
+#   Satu jalan cron: 1x `ss` + 1x pindai auth.log (di-cache per proses)
+#   + `ps` per user berbatas — terukur ringan di VPS 1 CPU / 1 GB.
+# ---------------------------------------------------------------------------
+
+RZ_SSH_DROPBEAR_PORTS="${RZ_SSH_DROPBEAR_PORTS:-109 143 222 444 2082 2086 2095 8443}"
+
+rz_ssh_limit_ip_db() { printf '%s/limitipssh.db' "$RZ_XRAY_DIR"; }
+rz_ssh_quota_db() { printf '%s/ssh/.quota.db' "$RZ_XRAY_DIR"; }
+rz_ssh_lock_db() { printf '%s/ssh/.lock.db' "$RZ_XRAY_DIR"; }
+
+# rz_ssh_limit_ip <user> — batas sesi bersamaan (0 = bebas / belum diset).
+rz_ssh_limit_ip() {
+    local v
+    v="$(awk -v u="$1" '$1 == u { print $2; exit }' "$(rz_ssh_limit_ip_db)" 2>/dev/null)"
+    [ -n "$v" ] && echo "$v" || echo 0
+}
+
+# rz_ssh_quota_gb <user> — batas kuota GB (0 = unlimited / belum diset).
+rz_ssh_quota_gb() {
+    local v
+    v="$(awk -v u="$1" '$1 == u { print $2; exit }' "$(rz_ssh_quota_db)" 2>/dev/null)"
+    [ -n "$v" ] && echo "$v" || echo 0
+}
+
+
+
+# rz_ssh_is_locked <user> — return 0 bila user ada di .lock.db.
+rz_ssh_is_locked() {
+    grep -qs "^$1$" "$(rz_ssh_lock_db)" 2>/dev/null
+}
+
+
+
+# _rz_dropbear_map_txt — cache per proses: baris "<pid> <user> <peer>"
+# dari baris auth Dropbear di auth.log (+ rotasi .1 / .1.gz bila ada).
+# Override log (untuk tes): RZ_AUTH_LOG.
+_rz_dropbear_map_txt() {
+    if [ -z "${_RZ_DROPBEAR_MAP_TXT:-}" ]; then
+        local f
+        _RZ_DROPBEAR_MAP_TXT="$(
+            for f in ${RZ_AUTH_LOG:-/var/log/auth.log /var/log/auth.log.1 /var/log/auth.log.1.gz /var/log/secure /var/log/secure.1 /var/log/secure.1.gz}; do
+                [ -f "$f" ] || continue
+                case "$f" in
+                    *.gz) zcat "$f" 2>/dev/null ;;
+                    *) cat "$f" 2>/dev/null ;;
+                esac
+            done | grep -a "dropbear.*Password auth succeeded for" 2>/dev/null \
+                | sed -E "s/.*dropbear\[([0-9]+)\]: Password auth succeeded for '([^']+)' from ([0-9.]+:[0-9]+).*/\1 \2 \3/" \
+                | sort -u
+        )"
+    fi
+    printf '%s\n' "$_RZ_DROPBEAR_MAP_TXT"
+}
+
+# _rz_ss_estab — cache per proses: output `ss -tnp state established`.
+_rz_ss_estab() {
+    if [ -z "${_RZ_SS_ESTAB:-}" ]; then
+        _RZ_SS_ESTAB="$(ss -tnp state established 2>/dev/null || true)"
+    fi
+    printf '%s\n' "$_RZ_SS_ESTAB"
+}
+
+# _rz_is_dropbear_port <port> — return 0 bila port ada di daftar Dropbear.
+_rz_is_dropbear_port() {
+    local p="$1" x
+    for x in $RZ_SSH_DROPBEAR_PORTS; do [ "$p" = "$x" ] && return 0; done
+    return 1
+}
+
+# rz_ssh_dropbear_pids <user> — PID sesi Dropbear aktif milik user,
+# terurut dari yang terlama (berdasarkan etimes). Root tidak pernah
+# punya sesi Dropbear; listener (PPID 1) tidak pernah masuk daftar.
+rz_ssh_dropbear_pids() {
+    local user="$1"
+    [ "$user" = "root" ] && return 0
+    [ -z "$user" ] && return 0
+    command -v ss >/dev/null 2>&1 || return 0
+    local ssout map pid peer line lport
+    ssout="$(_rz_ss_estab)"
+    map="$(_rz_dropbear_map_txt)"
+    [ -z "$map" ] && return 0
+    while read -r pid _u peer; do
+        [ -z "$pid" ] && continue
+        [ "$_u" = "$user" ] || continue
+        # PID harus masih hidup, comm dropbear, bukan listener.
+        [ "$(ps -o comm= -p "$pid" 2>/dev/null)" = "dropbear" ] || continue
+        [ "$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')" = "1" ] && continue
+        # Soket ESTAB milik pid ini, port lokal = port Dropbear, peer cocok.
+        # CATATAN: `ss ... state established` menghilangkan kolom State,
+        # jadi posisi kolom bergeser — ambil alamat dari token
+        # addr:port pertama (lokal) dan kedua (peer), jangan dari $4.
+        line="$(printf '%s\n' "$ssout" | grep -a "pid=$pid[,)]" | head -n 1)"
+        [ -z "$line" ] && continue
+        lport="$(printf '%s' "$line" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+' | head -n 1 | sed 's/.*://')"
+        _rz_is_dropbear_port "$lport" || continue
+        case "$line" in *"$peer"*) ;; *) continue ;; esac
+        printf '%s %s\n' "$(ps -o etimes= -p "$pid" 2>/dev/null | tr -d ' ')" "$pid"
+    done <<EOF
+$map
+EOF
+}
+
+# rz_ssh_sshd_pids <user> — "etimes pid" sesi OpenSSH milik user,
+# terurut dari yang terlama. Root tidak pernah dihitung.
+rz_ssh_sshd_pids() {
+    local user="$1"
+    [ "$user" = "root" ] && return 0
+    [ -z "$user" ] && return 0
+    ps -u "$user" -o etimes=,pid=,comm= 2>/dev/null \
+        | awk '$3 == "sshd" { print $1, $2 }'
+}
+
+# rz_ssh_session_pids <user> — semua PID sesi SSH aktif (Dropbear +
+# OpenSSH), satu per baris, terlama dulu. Root -> kosong.
+rz_ssh_session_pids() {
+    local user="$1"
+    [ "$user" = "root" ] && return 0
+    [ -z "$user" ] && return 0
+    {
+        rz_ssh_sshd_pids "$user"
+        rz_ssh_dropbear_pids "$user"
+    } | sort -rn | awk '{ print $2 }'
+}
+
+# rz_ssh_session_count <user> — jumlah sesi SSH aktif.
+rz_ssh_session_count() {
+    rz_ssh_session_pids "$1" | grep -c .
+}
+
+# rz_ssh_kill_sessions <user> — putuskan SEMUA sesi SSH user (TERM,
+# lalu KILL bila masih hidup setelah 2 detik). Cetak PID yang dimatikan.
+# Root tidak pernah disentuh.
+rz_ssh_kill_sessions() {
+    local user="$1" pid
+    [ "$user" = "root" ] && return 0
+    [ -z "$user" ] && return 0
+    local pids
+    pids="$(rz_ssh_session_pids "$user")"
+    [ -z "$pids" ] && return 0
+    for pid in $pids; do kill "$pid" 2>/dev/null || true; done
+    sleep 2
+    for pid in $pids; do
+        if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid" 2>/dev/null || true; fi
+        printf '%s\n' "$pid"
+    done
+}
+
+# rz_ssh_lock_account <user> — passwd -l + catat di .lock.db + putuskan
+# semua sesi. Return 1 bila user root / passwd gagal.
+rz_ssh_lock_account() {
+    local user="$1" db tmp
+    [ "$user" = "root" ] && return 1
+    [ -z "$user" ] && return 1
+    passwd -l "$user" >/dev/null 2>&1 || return 1
+    db="$(rz_ssh_lock_db)"
+    mkdir -p "$(dirname "$db")"; touch "$db"
+    tmp="${db}.tmp"
+    grep -v "^${user}$" "$db" > "$tmp" 2>/dev/null || true
+    mv "$tmp" "$db"
+    printf '%s\n' "$user" >> "$db"
+    rz_ssh_kill_sessions "$user" >/dev/null 2>&1 || true
+    return 0
+}
+
+# rz_ssh_unlock_account <user> — passwd -u + hapus dari .lock.db.
+# TIDAK menghapus catatan kunci-kuota (.quota-locked.db): itu urusan
+# `sshquota reset` / naik kuota di `limitquotassh`.
+rz_ssh_unlock_account() {
+    local user="$1" db tmp
+    [ "$user" = "root" ] && return 1
+    [ -z "$user" ] && return 1
+    passwd -u "$user" >/dev/null 2>&1 || return 1
+    db="$(rz_ssh_lock_db)"
+    if [ -f "$db" ]; then
+        tmp="${db}.tmp"
+        grep -v "^${user}$" "$db" > "$tmp" 2>/dev/null || true
+        mv "$tmp" "$db"
+    fi
+    return 0
+}
+
+# rz_ssh_cleanup_user <user> — hapus semua baris limit/kuota/kunci
+# milik user (dipakai dellssh & exp saat akun dihapus).
+# TIDAK menghapus user sistem dan TIDAK menyentuh DB akun (.ssh.db).
+rz_ssh_cleanup_user() {
+    local user="$1" f tmp
+    [ -z "$user" ] && return 0
+    for f in "$(rz_ssh_limit_ip_db)" "$(rz_ssh_quota_db)" "$(rz_ssh_lock_db)"; do
+        if [ -f "$f" ]; then
+            tmp="${f}.tmp"
+            grep -v "^${user}[[:space:]]" "$f" > "$tmp" 2>/dev/null || true
+            grep -v "^${user}$" "$tmp" > "${tmp}.2" 2>/dev/null || true
+            mv "${tmp}.2" "$f"
+            rm -f "$tmp"
+        fi
+    done
 }

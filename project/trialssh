@@ -6,6 +6,8 @@
 # "### <trial-xxxxxx> <epoch> <password>" agar `exp` bisa menghapusnya.
 # Akun juga dicatat di DB SSH (exp = tanggal kedaluwarsa) supaya tampil
 # di daftar akun. Limit kuota trial = 1 GB (disimpan di .quota.db).
+# Limit IP trial = 1 sesi (disimpan di limitipssh.db, ditegakkan
+# `autokill` — trial hanya boleh 1 sesi bersamaan).
 # Notifikasi Telegram opsional (ke bot milik pemilik, bisa dimatikan).
 # Tidak ada phone-home, tidak ada cek lisensi.
 
@@ -52,6 +54,7 @@ fi
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
 TRIAL_DB="$RZ_XRAY_DIR/ssh/.trial.db"
 QUOTA_DB="$RZ_XRAY_DIR/ssh/.quota.db"
+LIMIT_IP_DB="$RZ_XRAY_DIR/limitipssh.db"
 
 rand_str() { tr -dc "$1" </dev/urandom | head -c "$2"; echo; }
 
@@ -114,9 +117,19 @@ now_epoch="$(date +%s)"
 exp_epoch="$((now_epoch + trial_minutes * 60))"
 exp_time="$(date -d "@$exp_epoch" '+%Y-%m-%d %H:%M:%S')"
 exp_date="$(date -d "@$exp_epoch" +%Y-%m-%d)"
+# BUG trialssh (ditemukan 9 Des 2026): sshd menolak login bila tanggal
+# expiry akun == hari ini, sedangkan `useradd -e` / `chage -E` memakai
+# exp_date trial (mis. trial 20m dibuat hari ini -> expired hari ini),
+# sehingga trial tidak bisa login via OpenSSH di hari pembuatan
+# (Dropbear mengabaikan expiry, jadi trial hanya jalan via Dropbear).
+# Perbaikan: expiry shadow diset ke exp_date + 1 hari sebagai pengaman
+# saja. Penghapusan utama tetap oleh cron `exp` tiap 5 menit (epoch di
+# .trial.db); bila `exp` gagal, akun tetap terkunci keesokan harinya.
+# Akun reguler (addssh) TIDAK diubah.
+shadow_exp_date="$(date -d "$exp_date + 1 day" +%Y-%m-%d)"
 domain="$(rz_domain)"
 
-if ! useradd -M -s /usr/sbin/nologin -e "$exp_date" "$user" 2>/dev/null; then
+if ! useradd -M -s /usr/sbin/nologin -e "$shadow_exp_date" "$user" 2>/dev/null; then
     echo -e "${RED}Gagal membuat user trial '$user'.${RESET}"
     exit 1
 fi
@@ -125,7 +138,7 @@ if ! printf '%s:%s\n' "$user" "$passwd" | chpasswd 2>/dev/null; then
     userdel -f "$user" 2>/dev/null
     exit 1
 fi
-chage -E "$exp_date" "$user" 2>/dev/null
+chage -E "$shadow_exp_date" "$user" 2>/dev/null
 
 mkdir -p "$(dirname "$TRIAL_DB")"
 printf '### %s %s %s\n' "$user" "$exp_epoch" "$passwd" >> "$TRIAL_DB"
@@ -138,6 +151,13 @@ grep -v "^${user} " "$QUOTA_DB" > "$QUOTA_DB.tmp" 2>/dev/null || true
 mv "$QUOTA_DB.tmp" "$QUOTA_DB"
 printf '%s %s\n' "$user" "1" >> "$QUOTA_DB"
 
+# --- Limit IP trial = 1 sesi (ditegakkan autokill) ---
+mkdir -p "$(dirname "$LIMIT_IP_DB")"
+touch "$LIMIT_IP_DB"
+grep -v "^${user} " "$LIMIT_IP_DB" > "$LIMIT_IP_DB.tmp" 2>/dev/null || true
+mv "$LIMIT_IP_DB.tmp" "$LIMIT_IP_DB"
+printf '%s %s\n' "$user" "1" >> "$LIMIT_IP_DB"
+
 clear
 ssh_block="$(rz_header "CEK AKUN SSH — $user"
 echo " Host            : $domain"
@@ -149,12 +169,12 @@ echo " None TLS        : 80"
 echo " OpenSSH         : 22"
 echo " Dropbear        : 109, 143, 222, 444, 2082, 2086, 2095, 8443"
 echo " WebSocket       : 80, 443 (path /rzssh)"
-echo " Limit IP        : Bebas"
+echo " Limit IP        : 1 IP"
 echo " Limit Kuota     : 1 GB"
 echo " UDPGW           : 7100-7600 (cek status via menu UDP Gateway)"
 rz_footer)"
 printf '%s\n' "$ssh_block"
-rz_tg_send "$(rz_tg_format_ssh "$user" "$passwd" "$exp_time (TRIAL $dur_label)" "$domain" "Bebas" "1 GB")" 2>/dev/null || true
+rz_tg_send "$(rz_tg_format_ssh "$user" "$passwd" "$exp_time (TRIAL $dur_label)" "$domain" "1 IP" "1 GB")" 2>/dev/null || true
 echo -e "${YELLOW}Akun trial akan dihapus otomatis oleh 'exp' setelah $dur_label.${RESET}"
 echo
 read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."

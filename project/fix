@@ -12,6 +12,14 @@
 #        fix --check     (cek saja: tampilkan status + ringkasan
 #                         ON/OFF, tanpa restart; dipakai menu
 #                         FEATURES "Running Service")
+#        fix --auto      (mode cron tiap 5 menit: periksa, perbaiki
+#                         yang OFF, lalu kirim SATU notifikasi Telegram
+#                         ke pemilik bila ada perubahan — service baru
+#                         OFF, atau ada yang berhasil diperbaiki. Bila
+#                         semua ON: diam, tanpa notifikasi. Daftar
+#                         gagal yang sudah dinotifikasi disimpan di
+#                         /etc/xray/autofix-state supaya kejadian yang
+#                         sama tidak dinotifikasi berulang-ulang.)
 #
 # Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
 
@@ -37,10 +45,18 @@ CYAN='\033[1;36m'
 RESET='\033[0m'
 
 # Mode cek-saja: hanya tampilkan status, jangan restart apa pun.
+# Mode auto (cron): perbaiki yang OFF + notifikasi Telegram anti-spam.
 CHECK_ONLY=0
+AUTO_MODE=0
 case "${1:-}" in
     --check|check|status) CHECK_ONLY=1 ;;
+    --auto|auto) AUTO_MODE=1 ;;
 esac
+
+# State anti-spam mode --auto: daftar service yang masih gagal pada
+# notifikasi terakhir (satu nama per baris, terurut). Di /etc/xray
+# supaya tidak ikut ter-truncate logclear (/var/log/xray/*.log).
+AUTOFIX_STATE="${RZ_XRAY_DIR}/autofix-state"
 
 # Service inti yang diperiksa (urutan tampil di laporan).
 SERVICES="xray haproxy nginx ssh dropbear ws-stunnel hysteria2 openvpn-server@server badvpn-udpgw@7100 badvpn-udpgw@7200 badvpn-udpgw@7300 badvpn-udpgw@7400 badvpn-udpgw@7500 badvpn-udpgw@7600"
@@ -90,6 +106,72 @@ _report_line() {  # $1=nama, $2=status-teks, $3=warna
     printf '  %-24s : %b%s%b\n' "$1" "$3" "$2" "$RESET"
 }
 
+# --- Mode --auto: notifikasi Telegram anti-spam ---
+# Kirim SATU notifikasi bila ada perubahan dibanding kejadian terakhir
+# yang sudah dinotifikasi (disimpan di $AUTOFIX_STATE: daftar service
+# yang masih gagal, satu nama per baris, terurut). Diam (tanpa notif)
+# bila tidak ada yang berhasil diperbaiki DAN daftar gagalnya sama
+# persis dengan yang sudah dinotifikasi. State hanya diperbarui bila
+# pengiriman berhasil (rz_tg_send return 0 — termasuk saat notifikasi
+# memang dimatikan/belum dikonfigurasi, yang memang tidak perlu
+# dikirim ulang); bila pengiriman gagal, run berikutnya mencoba lagi.
+# Tidak pernah menggagalkan fix: selalu return 0.
+_autofix_notify() {
+    local cur prev msg B off_line s
+    type rz_tg_send >/dev/null 2>&1 || return 0
+    # Daftar gagal saat ini, terurut (satu nama per baris).
+    cur="$(printf '%s\n' $FAILED_LIST | LC_ALL=C sort | grep -v '^$' || true)"
+    prev=""
+    [ -f "$AUTOFIX_STATE" ] \
+        && prev="$(LC_ALL=C sort "$AUTOFIX_STATE" 2>/dev/null | grep -v '^$' || true)"
+    # Tidak ada yang diperbaiki DAN daftar gagal tidak berubah -> diam.
+    if [ -z "$FIXED_LIST" ] && [ "$cur" = "$prev" ]; then
+        return 0
+    fi
+    B="${RZ_TG_BORDER:-◇━━━━━━━━━━━━━━━━━◇}"
+    # Daftar yang sempat OFF sebelum perbaikan (untuk konteks pesan).
+    off_line=""
+    for s in $OFF_LIST; do off_line="${off_line:+$off_line, }$s"; done
+    [ "$SLOWDNS_BAD" -eq 1 ] && off_line="${off_line:+$off_line, }SLOWDNS (UDP 53)"
+    msg="$(printf '%s\n      AUTO-FIX\n%s' "$B" "$B")"
+    msg="${msg}
+Waktu   : $(rz_tg_id_date "$(date '+%Y-%m-%d')" 2>/dev/null || date '+%Y-%m-%d'), $(date '+%H:%M') WIB
+"
+    msg="${msg}Domain  : $(rz_tg_html_escape "$(rz_domain)" 2>/dev/null || rz_domain)
+"
+    msg="${msg}Service OFF : $off_line
+"
+    msg="${msg}Berhasil diperbaiki :
+"
+    if [ -n "$FIXED_LIST" ]; then
+        for s in $FIXED_LIST; do msg="${msg}• $s
+"; done
+    else
+        msg="${msg}• -
+"
+    fi
+    msg="${msg}Masih gagal :
+"
+    if [ -n "$cur" ]; then
+        while IFS= read -r s; do msg="${msg}• $s
+"; done <<EOF
+$cur
+EOF
+    else
+        msg="${msg}• -
+"
+    fi
+    msg="${msg}$B"
+    if rz_tg_send "$msg" 2>/dev/null; then
+        if [ -n "$cur" ]; then
+            printf '%s\n' "$cur" > "$AUTOFIX_STATE" 2>/dev/null || true
+        else
+            rm -f "$AUTOFIX_STATE" 2>/dev/null || true
+        fi
+    fi
+    return 0
+}
+
 if [ "$CHECK_ONLY" -eq 1 ]; then
     rz_header "ROODYZAIN — Running Service"
 else
@@ -98,6 +180,7 @@ fi
 
 FIXED=0
 FAILED=0
+FIXED_LIST=""
 FAILED_LIST=""
 
 # --- Tahap 1: periksa semua service, kumpulkan yang OFF ---
@@ -155,6 +238,12 @@ fi
 if [ -z "$OFF_LIST" ] && [ "$SLOWDNS_BAD" -eq 0 ]; then
     echo
     echo -e "${GREEN}Semua service ON — tidak ada yang perlu diperbaiki.${RESET}"
+    # Mode --auto: semua sudah ON (pulih sendiri / diperbaiki manual) —
+    # hapus jejak gagal lama supaya OFF berikutnya dinotifikasi lagi
+    # sebagai kejadian baru. Tetap tanpa notifikasi.
+    if [ "$AUTO_MODE" -eq 1 ]; then
+        rm -f "$AUTOFIX_STATE" 2>/dev/null || true
+    fi
     rz_footer
     exit 0
 fi
@@ -180,6 +269,7 @@ for svc in $OFF_LIST; do
     if systemctl restart "$svc" 2>/dev/null && _wait_on "$svc"; then
         echo -e "${GREEN}FIXED (ON)${RESET}"
         FIXED=$((FIXED + 1))
+        FIXED_LIST="$FIXED_LIST $svc"
     else
         echo -e "${RED}MASIH GAGAL${RESET}"
         echo "    Cek: $(_diag_cmd "$svc")"
@@ -195,12 +285,14 @@ if [ "$SLOWDNS_BAD" -eq 1 ]; then
     if _slowdns_on; then
         _report_line "SLOWDNS (UDP 53)" "FIXED (ON)" "$GREEN"
         FIXED=$((FIXED + 1))
+        FIXED_LIST="$FIXED_LIST SLOWDNS"
     else
         if _svc_on xray; then
             printf '  %-24s : restart xray... ' "SLOWDNS (UDP 53)"
             if systemctl restart xray 2>/dev/null && _wait_on xray && _slowdns_on; then
                 echo -e "${GREEN}FIXED (ON)${RESET}"
                 FIXED=$((FIXED + 1))
+                FIXED_LIST="$FIXED_LIST SLOWDNS"
             else
                 echo -e "${RED}MASIH GAGAL${RESET}"
                 echo "    Cek: $(_diag_cmd xray)"
@@ -234,4 +326,9 @@ else
     done
 fi
 rz_footer
+# Mode --auto: kirim SATU notifikasi Telegram bila ada perubahan
+# (fungsi ini diam bila tidak ada yang berubah — anti-spam).
+if [ "$AUTO_MODE" -eq 1 ]; then
+    _autofix_notify
+fi
 [ "$FAILED" -eq 0 ]
