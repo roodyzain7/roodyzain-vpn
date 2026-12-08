@@ -31,6 +31,25 @@ if ! rz_xray_add "trojan-grpc" "$(rz_client_json "$PROTO" "$user" "$id")"; then
     rz_xray_del "trojan-ws" "$id" >/dev/null 2>&1 || true
     exit 1
 fi
+# HTTPUpgrade: daftarkan password yang sama ke inbound trojan-httpupgrade.
+if rz_xray_has_tag "trojan-httpupgrade"; then
+    if ! rz_xray_add "trojan-httpupgrade" "$(rz_client_json "$PROTO" "$user" "$id")"; then
+        echo "Gagal menambah akun ke inbound trojan-httpupgrade."
+        rz_xray_del "trojan-ws" "$id" >/dev/null 2>&1 || true
+        rz_xray_del "trojan-grpc" "$id" >/dev/null 2>&1 || true
+        exit 1
+    fi
+fi
+# XHTTP: daftarkan password yang sama ke inbound trojan-xhttp.
+if rz_xray_has_tag "trojan-xhttp"; then
+    if ! rz_xray_add "trojan-xhttp" "$(rz_client_json "$PROTO" "$user" "$id")"; then
+        echo "Gagal menambah akun ke inbound trojan-xhttp."
+        rz_xray_del "trojan-ws" "$id" >/dev/null 2>&1 || true
+        rz_xray_del "trojan-grpc" "$id" >/dev/null 2>&1 || true
+        rz_xray_del "trojan-httpupgrade" "$id" >/dev/null 2>&1 || true
+        exit 1
+    fi
+fi
 
 rz_trial_add "$PROTO" "$user" "$exp_epoch" "$id"
 rz_xray_restart

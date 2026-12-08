@@ -30,6 +30,25 @@ if ! rz_xray_add "vmess-grpc" "$(rz_client_json "$PROTO" "$user" "$id")"; then
     rz_xray_del "vmess-ws" "$id" >/dev/null 2>&1 || true
     exit 1
 fi
+# HTTPUpgrade: daftarkan UUID yang sama ke inbound vmess-httpupgrade.
+if rz_xray_has_tag "vmess-httpupgrade"; then
+    if ! rz_xray_add "vmess-httpupgrade" "$(rz_client_json "$PROTO" "$user" "$id")"; then
+        echo "Gagal menambah akun ke inbound vmess-httpupgrade."
+        rz_xray_del "vmess-ws" "$id" >/dev/null 2>&1 || true
+        rz_xray_del "vmess-grpc" "$id" >/dev/null 2>&1 || true
+        exit 1
+    fi
+fi
+# XHTTP: daftarkan UUID yang sama ke inbound vmess-xhttp.
+if rz_xray_has_tag "vmess-xhttp"; then
+    if ! rz_xray_add "vmess-xhttp" "$(rz_client_json "$PROTO" "$user" "$id")"; then
+        echo "Gagal menambah akun ke inbound vmess-xhttp."
+        rz_xray_del "vmess-ws" "$id" >/dev/null 2>&1 || true
+        rz_xray_del "vmess-grpc" "$id" >/dev/null 2>&1 || true
+        rz_xray_del "vmess-httpupgrade" "$id" >/dev/null 2>&1 || true
+        exit 1
+    fi
+fi
 
 rz_db_add "$PROTO" "$user" "$exp" "$id"
 rz_xray_restart

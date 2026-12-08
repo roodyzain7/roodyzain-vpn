@@ -26,6 +26,12 @@ esac
 if [ -n "$id" ]; then
     rz_xray_del "trojan-ws" "$id" || echo "Peringatan: akun tidak ditemukan di trojan-ws."
     rz_xray_del "trojan-grpc" "$id" || echo "Peringatan: akun tidak ditemukan di trojan-grpc."
+    if rz_xray_has_tag "trojan-httpupgrade"; then
+        rz_xray_del "trojan-httpupgrade" "$id" || echo "Peringatan: akun tidak ditemukan di trojan-httpupgrade."
+    fi
+    if rz_xray_has_tag "trojan-xhttp"; then
+        rz_xray_del "trojan-xhttp" "$id" || echo "Peringatan: akun tidak ditemukan di trojan-xhttp."
+    fi
 fi
 rz_db_del "$PROTO" "$user"
 rz_xray_restart
