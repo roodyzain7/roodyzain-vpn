@@ -6,8 +6,13 @@ Aturan kerja repo ini. Baca sebelum mengedit.
 
 - Kode original dari nol. JANGAN salin kode sc-vpn / DeemXray / ARISCTUNNEL
   verbatim. Boleh meniru alur, nama menu, dan struktur direktori.
-- TIDAK ADA bot Telegram, phone-home, cek lisensi/izin, atau kredensial
-  hardcode — di repo maupun di script hasil instalasi.
+- TIDAK ADA bot Telegram, phone-home, atau kredensial hardcode — di repo
+  maupun di script hasil instalasi.
+- Pengecualian (keputusan pemilik, 8 Des 2026): installer `setup.sh`
+  diproteksi password instalasi. Yang disimpan hanya HASH SHA-256
+  password (bukan password-nya); password asli hanya diketahui pemilik.
+  Dicek di awal instalasi, 3x salah -> berhenti. Lupa password =
+  buat password + hash baru, ganti `RZ_INSTALL_PASS_HASH` di setup.sh.
 - Repo hanya berisi Bash + file config teks. Biner helper (Xray core,
   udp-custom) diunduh dari proyek upstream-nya saat instalasi, dengan
   checksum bila tersedia. Jangan bundel biner hasil compile di repo.

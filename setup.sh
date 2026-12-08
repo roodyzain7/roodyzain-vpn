@@ -11,8 +11,9 @@
 #     (github.com/XTLS/Xray-install)
 #   - acme.sh, lewat installer resminya (get.acme.sh)
 #   - paket-paket sistem lewat apt (repo Ubuntu)
-# Tidak ada bot Telegram, tidak ada phone-home, tidak ada cek
-# lisensi, dan tidak ada kredensial/token yang di-hardcode.
+# Tidak ada bot Telegram dan tidak ada phone-home. Instalasi diproteksi
+# password (hanya HASH SHA-256 password yang disimpan di setup.sh,
+# bukan password-nya) — password asli hanya diketahui pemilik.
 #
 # Cara pakai:
 #   bash setup.sh            (sebagai root, di dalam folder repo)
@@ -45,6 +46,34 @@ judul() {
     echo -e "${BIRU}══════════════════════════════════════════════════════════════${RESET}"
     echo -e "${HIJAU}  $*${RESET}"
     echo -e "${BIRU}══════════════════════════════════════════════════════════════${RESET}"
+}
+
+# ------------------------------------------------------------------
+# Password instalasi (izin pemilik)
+# ------------------------------------------------------------------
+# Installer hanya jalan bila password instalasi benar. Yang disimpan
+# di bawah adalah HASH SHA-256 password (bukan password-nya) — password
+# asli hanya diketahui pemilik. 3x salah -> instalasi berhenti.
+RZ_INSTALL_PASS_HASH="b9ed102c0c123f8115d90e7c8a531c87f6164f048335b4ac28a09e6c19f647fb"
+
+cek_password_install() {
+    local percobaan=0
+    local masukan=""
+    local hash_masukan=""
+    while [ "$percobaan" -lt 3 ]; do
+        percobaan=$((percobaan + 1))
+        printf "Password instalasi: "
+        IFS= read -rs masukan || true
+        echo ""
+        hash_masukan="$(printf '%s' "$masukan" | sha256sum | cut -d' ' -f1)"
+        masukan=""
+        if [ "$hash_masukan" = "$RZ_INSTALL_PASS_HASH" ]; then
+            ok "Password benar."
+            return 0
+        fi
+        peringatan "Password salah ($percobaan/3)."
+    done
+    gagal "Password instalasi salah 3x. Hubungi pemilik script untuk izin instalasi."
 }
 
 # Direktori repo = direktori tempat setup.sh ini berada.
@@ -82,6 +111,9 @@ case "${VERSION_ID:-}" in
         gagal "Ubuntu ${VERSION_ID:-?} belum didukung. Pakai Ubuntu 20.04 atau 22.04."
         ;;
 esac
+
+# Password instalasi dicek di awal, sebelum ada yang diubah di sistem.
+cek_password_install
 
 # ------------------------------------------------------------------
 # 2. Pastikan file repo yang dibutuhkan ada (sebelum mengubah apa pun)
