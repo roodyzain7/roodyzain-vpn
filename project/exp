@@ -3,7 +3,8 @@
 # - Xray (vmess/vless/trojan/shadowsocks): exp < hari ini -> hapus dari
 #   config via rz_xray_del bila fungsi itu tersedia di rzlib; bila tidak
 #   tersedia, hapus dari DB saja dan catat di log bahwa config masih
-#   perlu dibersihkan manual.
+#   perlu dibersihkan manual. VLESS juga dibersihkan dari vless-dnstt,
+#   vless-httpupgrade dan vless-xhttp bila inbound itu ada.
 # - SSH: exp < hari ini -> userdel + hapus dari DB.
 # - Trial SSH: epoch di /etc/xray/ssh/.trial.db sudah lewat -> userdel
 #   + hapus dari .trial.db dan DB SSH.
@@ -137,6 +138,15 @@ expire_xray_proto() {
                 if [ -n "$cid" ]; then
                     rz_xray_del "${tag_base}-ws" "$cid" 2>/dev/null || true
                     rz_xray_del "${tag_base}-grpc" "$cid" 2>/dev/null || true
+                    # VLESS punya inbound tambahan; hapus dari semuanya
+                    # bila tag-nya ada (pola sama seperti dellvless).
+                    if [ "$proto" = "vless" ]; then
+                        for _tag in vless-dnstt vless-httpupgrade vless-xhttp; do
+                            if type rz_xray_has_tag >/dev/null 2>&1 && rz_xray_has_tag "$_tag"; then
+                                rz_xray_del "$_tag" "$cid" 2>/dev/null || true
+                            fi
+                        done
+                    fi
                 else
                     log "PERHATIAN: $proto/$user tidak punya id di DB — config tidak dibersihkan."
                 fi

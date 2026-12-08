@@ -41,6 +41,27 @@ if rz_xray_has_tag "vless-dnstt"; then
         exit 1
     fi
 fi
+# HTTPUpgrade: daftarkan UUID yang sama ke inbound vless-httpupgrade.
+if rz_xray_has_tag "vless-httpupgrade"; then
+    if ! rz_xray_add "vless-httpupgrade" "$(rz_client_json "$PROTO" "$user" "$id")"; then
+        echo "Gagal menambah akun ke inbound vless-httpupgrade."
+        rz_xray_del "vless-ws" "$id" >/dev/null 2>&1 || true
+        rz_xray_del "vless-grpc" "$id" >/dev/null 2>&1 || true
+        rz_xray_del "vless-dnstt" "$id" >/dev/null 2>&1 || true
+        exit 1
+    fi
+fi
+# XHTTP: daftarkan UUID yang sama ke inbound vless-xhttp.
+if rz_xray_has_tag "vless-xhttp"; then
+    if ! rz_xray_add "vless-xhttp" "$(rz_client_json "$PROTO" "$user" "$id")"; then
+        echo "Gagal menambah akun ke inbound vless-xhttp."
+        rz_xray_del "vless-ws" "$id" >/dev/null 2>&1 || true
+        rz_xray_del "vless-grpc" "$id" >/dev/null 2>&1 || true
+        rz_xray_del "vless-dnstt" "$id" >/dev/null 2>&1 || true
+        rz_xray_del "vless-httpupgrade" "$id" >/dev/null 2>&1 || true
+        exit 1
+    fi
+fi
 
 rz_db_add "$PROTO" "$user" "$exp" "$id"
 rz_xray_restart

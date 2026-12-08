@@ -454,11 +454,17 @@ rz_link_vmess() {
 }
 
 # rz_link_vless <user> <uuid> <domain>
+# Mencetak 7 baris: WS TLS, WS non-TLS, gRPC, HTTPUpgrade TLS,
+# HTTPUpgrade non-TLS, XHTTP TLS, XHTTP non-TLS.
 rz_link_vless() {
     local user="$1" uuid="$2" domain="$3"
     printf 'vless://%s@%s:443?encryption=none&security=tls&sni=%s&type=ws&host=%s&path=/vless#%s\n' "$uuid" "$domain" "$domain" "$domain" "$user"
     printf 'vless://%s@%s:80?encryption=none&security=none&type=ws&host=%s&path=/vless#%s\n' "$uuid" "$domain" "$domain" "$user"
     printf 'vless://%s@%s:443?encryption=none&security=tls&sni=%s&type=grpc&serviceName=vless-grpc&mode=gun#%s\n' "$uuid" "$domain" "$domain" "$user"
+    printf 'vless://%s@%s:443?encryption=none&security=tls&sni=%s&type=httpupgrade&path=%%2Fvless-httpupgrade#VLESS-HTTPUpgrade-%s\n' "$uuid" "$domain" "$domain" "$user"
+    printf 'vless://%s@%s:80?encryption=none&security=none&type=httpupgrade&path=%%2Fvless-httpupgrade#VLESS-HTTPUpgrade-%s\n' "$uuid" "$domain" "$user"
+    printf 'vless://%s@%s:443?encryption=none&security=tls&sni=%s&type=xhttp&mode=auto&path=%%2Fvless-xhttp#VLESS-XHTTP-%s\n' "$uuid" "$domain" "$domain" "$user"
+    printf 'vless://%s@%s:80?encryption=none&security=none&type=xhttp&mode=auto&path=%%2Fvless-xhttp#VLESS-XHTTP-%s\n' "$uuid" "$domain" "$user"
 }
 
 # rz_link_vless_dnstt <user> <uuid> <domain> <dnstt-domain>
@@ -559,6 +565,13 @@ rz_show_account() {
     echo "  Link TLS    : ${_rz_links[0]}"
     echo "  Link non-TLS: ${_rz_links[1]}"
     echo "  Link gRPC   : ${_rz_links[2]}"
+    # HTTPUpgrade & XHTTP khusus VLESS (baris 4-7 dari rz_link_vless).
+    if [ "$proto" = "vless" ] && [ "${#_rz_links[@]}" -gt 3 ]; then
+        echo "  Link HTTPUpgrade TLS    : ${_rz_links[3]}"
+        echo "  Link HTTPUpgrade non-TLS: ${_rz_links[4]}"
+        echo "  Link XHTTP TLS          : ${_rz_links[5]}"
+        echo "  Link XHTTP non-TLS      : ${_rz_links[6]}"
+    fi
     # SlowDNS / DNSTT khusus VLESS — hanya bila akun ini memang terdaftar
     # di inbound vless-dnstt (akun lama sebelum fitur ini tidak ditampilkan).
     if [ "$proto" = "vless" ]; then
