@@ -22,6 +22,16 @@ Aturan kerja repo ini. Baca sebelum mengedit.
 - Repo hanya berisi Bash + file config teks. Biner helper (Xray core,
   udp-custom) diunduh dari proyek upstream-nya saat instalasi, dengan
   checksum bila tersedia. Jangan bundel biner hasil compile di repo.
+- Pengecualian (keputusan pemilik, 9 Des 2026): binary Xray 26.11.9
+  custom yang mendukung DNSTT (SlowDNS) dibundel di repo sebagai base64
+  dipecah 5 bagian (`fodder/xray/xray-dnstt.b64.part00`–`part04`,
+  SHA-256 dicatat di setup.sh) — supaya instalasi mandiri tanpa
+  bergantung ke VPS lain / ke Muse. Xray resmi TIDAK mendukung DNSTT.
+  setup.sh merangkai bagian-bagian itu, memverifikasi checksum sebelum
+  memakai binary ini; bila gagal, instalasi lanjut pakai Xray resmi
+  (SlowDNS tidak aktif). Binary resmi disimpan sebagai xray.official.
+  (Satu file base64 utuh 12,9 MB terlalu besar untuk push-files —
+  batas request — makanya dipecah.)
 
 ## Struktur & konvensi
 

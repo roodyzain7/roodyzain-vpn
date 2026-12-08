@@ -274,8 +274,12 @@ ok "Direktori state dan database siap."
 # ------------------------------------------------------------------
 judul "Menginstal Xray core"
 
-# Xray core TIDAK dibundel di repo — diambil dari rilis resmi XTLS
-# lewat script instal resminya.
+# Xray core resmi diambil dari rilis resmi XTLS lewat script instal
+# resminya. Setelah itu, binary Xray 26.11.9 custom (mendukung DNSTT
+# untuk SlowDNS) yang dibundel di repo sebagai base64
+# (fodder/xray/xray-dnstt.b64) dipasang menggantikannya — keputusan
+# pemilik 9 Des 2026 supaya instalasi mandiri (tidak bergantung ke
+# VPS lain / ke Muse). Binary resmi disimpan sebagai xray.official.
 # Bila binary sudah ada (instalasi sebelumnya), lewati unduhan —
 # unduh ulang rawan gagal bila jaringan ke GitHub sedang tidak stabil.
 if [ -x /usr/local/bin/xray ]; then
@@ -286,6 +290,23 @@ fi
 
 if [ ! -x /usr/local/bin/xray ]; then
     gagal "Binary Xray tidak ditemukan setelah instalasi (/usr/local/bin/xray)."
+fi
+
+# Pasang Xray DNSTT dari repo (base64 dipecah 5 bagian + checksum
+# SHA-256). Bila gagal, instalasi tetap lanjut pakai Xray resmi
+# (SlowDNS tidak aktif; inbound vless-dnstt dilepas di langkah 8).
+if ls "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* >/dev/null 2>&1; then
+    if cat "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* | base64 -d > /tmp/xray-dnstt 2>/dev/null \
+        && [ "$(sha256sum /tmp/xray-dnstt 2>/dev/null | awk '{print $1}')" = "35f737aef60ffab2fff4a5bf7f2d2bf0e3a185c225f0c471ac9df49fed198055" ] \
+        && cp /usr/local/bin/xray /usr/local/bin/xray.official \
+        && install -m 755 /tmp/xray-dnstt /usr/local/bin/xray; then
+        ok "Xray DNSTT terpasang (custom 26.11.9, SlowDNS aktif)."
+    else
+        peringatan "Xray DNSTT gagal dipasang — lanjut pakai Xray resmi, SlowDNS tidak aktif."
+    fi
+    rm -f /tmp/xray-dnstt
+else
+    peringatan "File xray-dnstt.b64.part* tidak ada di repo — lanjut pakai Xray resmi, SlowDNS tidak aktif."
 fi
 ok "Xray terinstal: $(/usr/local/bin/xray version 2>/dev/null | head -n 1)"
 
