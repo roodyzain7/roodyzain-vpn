@@ -729,19 +729,6 @@ for berkas in "${REPO_DIR}"/project/*; do
 done
 ok "${JUMLAH} script project terpasang di /usr/bin."
 
-# Auto-menu: langsung ke menu saat login SSH interaktif (tidak untuk
-# perintah non-interaktif seperti scp atau otomasi).
-if ! grep -q "ROODYZAIN auto-menu" /root/.bashrc 2>/dev/null; then
-    cat >> /root/.bashrc << 'EOF'
-
-# ROODYZAIN auto-menu: langsung ke menu saat login SSH interaktif
-if [[ $- == *i* ]] && [ -n "$SSH_TTY" ] && command -v menu >/dev/null 2>&1; then
-  menu
-fi
-EOF
-    ok "Auto-menu terpasang di /root/.bashrc (menu terbuka otomatis saat login SSH)."
-fi
-
 # ------------------------------------------------------------------
 # 15. Nyalakan semua service — gagal di satu service = instalasi gagal
 # ------------------------------------------------------------------
@@ -820,7 +807,7 @@ echo ""
 echo -e "  Sertifikat    : /etc/haproxy/roodyzain.pem (auto-renew via cron jam 01:00)"
 echo -e "  Database akun : /etc/xray/{vmess,vless,trojan,shadowsocks,ssh}/"
 echo ""
-echo -e "  Buka menu admin dengan perintah:  ${HIJAU}menu${RESET}  (otomatis terbuka saat login SSH)"
+echo -e "  Buka menu admin dengan perintah:  ${HIJAU}menu${RESET}"
 echo ""
 echo -e "  Kontak: ${UNGU}t.me/Uudhh_bot${RESET}"
 echo -e "${HIJAU}══════════════════════════════════════════════════════════════${RESET}"
