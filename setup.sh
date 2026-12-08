@@ -861,7 +861,15 @@ for svc in "${LAYANAN[@]}"; do
     fi
 done
 
-# fail2ban: best-effort, bukan penentu sukses instalasi.
+# fail2ban: pasang aturan ROODYZAIN (sshd + dropbear) bila ada di repo,
+# lalu nyalakan. Best-effort, bukan penentu sukses instalasi.
+# Tanpa jail.local ini, fail2ban hanya melindungi sshd (bawaan Ubuntu)
+# dan Dropbear (port 109, 143, 222, 444, 2082, 2086, 2095, 8443)
+# tidak diblokir saat brute-force password.
+if [ -f "${REPO_DIR}/fodder/fail2ban/jail.local" ]; then
+    cp "${REPO_DIR}/fodder/fail2ban/jail.local" /etc/fail2ban/jail.local
+    ok "Aturan fail2ban (sshd + dropbear) terpasang."
+fi
 systemctl enable fail2ban >/dev/null 2>&1 || true
 systemctl restart fail2ban >/dev/null 2>&1 || true
 

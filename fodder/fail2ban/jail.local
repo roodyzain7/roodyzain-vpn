@@ -1,0 +1,23 @@
+# ROODYZAIN - fail2ban: lindungi SSH (OpenSSH) dan Dropbear.
+# Dipasang ke /etc/fail2ban/jail.local lalu fail2ban di-restart.
+# 5x salah password dalam 10 menit -> blokir IP selama 1 jam.
+# Catatan: ban Dropbear tidak memblokir OpenSSH port 22, begitu pula
+# sebaliknya — tiap jail memblokir port-nya sendiri.
+
+[sshd]
+enabled = true
+port = 22
+filter = sshd
+logpath = /var/log/auth.log
+maxretry = 5
+findtime = 600
+bantime = 3600
+
+[dropbear]
+enabled = true
+port = 109,143,222,444,2082,2086,2095,8443
+filter = dropbear
+logpath = /var/log/auth.log
+maxretry = 5
+findtime = 600
+bantime = 3600
