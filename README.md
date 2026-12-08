@@ -41,11 +41,10 @@ ARISCTUNNEL.
 
 ## Instalasi
 
+Satu perintah (tempel sekali, lalu jawab pertanyaan instalasi):
+
 ```bash
-apt update && apt install -y git
-git clone https://github.com/roodyzain7/roodyzain-vpn.git
-cd roodyzain-vpn
-bash setup.sh
+apt update && apt install -y git && git clone https://github.com/roodyzain7/roodyzain-vpn.git && cd roodyzain-vpn && bash setup.sh
 ```
 
 Masukkan domain saat diminta (DNS domain harus sudah mengarah ke IP VPS).
