@@ -811,6 +811,30 @@ done
 ok "${JUMLAH} script project terpasang di /usr/bin."
 
 # ------------------------------------------------------------------
+# 14b. Menu otomatis saat login SSH (auto-menu)
+# ------------------------------------------------------------------
+judul "Mengaktifkan menu otomatis saat login SSH"
+
+# Buka `menu` otomatis setiap login SSH interaktif, supaya tidak perlu
+# ketik `menu` manual. Hanya untuk shell interaktif via SSH ($SSH_TTY)
+# dan bila perintah `menu` tersedia — scp, SSH non-interaktif, dan
+# cron tidak terpengaruh. Idempotent: tidak ditulis dua kali.
+HOOK_BASHRC="$HOME/.bashrc"
+HOOK_MARKER="ROODYZAIN auto-menu"
+if ! grep -q "$HOOK_MARKER" "$HOOK_BASHRC" 2>/dev/null; then
+    cat >> "$HOOK_BASHRC" <<'BASHEOF'
+
+# ROODYZAIN auto-menu
+if [[ $- == *i* ]] && [ -n "$SSH_TTY" ] && command -v menu >/dev/null 2>&1; then
+    menu
+fi
+BASHEOF
+    ok "Menu otomatis saat login SSH aktif ($HOOK_BASHRC)."
+else
+    ok "Menu otomatis saat login SSH sudah aktif."
+fi
+
+# ------------------------------------------------------------------
 # 15. Nyalakan semua service — gagal di satu service = instalasi gagal
 # ------------------------------------------------------------------
 judul "Menyalakan service"
