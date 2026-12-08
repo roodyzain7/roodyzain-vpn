@@ -2,7 +2,10 @@
 # ROODYZAIN — features: submenu fitur/operasi.
 # 1 Limit IP (Xray)  2 Limit IP SSH  3 Kuota  4 Autokill  5 Cek Expired
 # 6 Backup/Restore  7 Ganti Domain  8 Bersihkan Log  9 Restart Semua Service
-# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+# 10 Running Service (status semua service + jalan pintas fix)
+# 11 Notifikasi Telegram (kirim hasil akun ke bot milik pemilik)
+# Notifikasi Telegram opsional (rz_tg_send): hanya ke bot milik pemilik,
+# dikonfigurasi pemilik lewat `settelegram`, bisa dimatikan.
 
 RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
@@ -50,6 +53,25 @@ restart_all() {
     echo
 }
 
+# Daftar status semua service inti (logika cek yang SAMA dengan
+# perintah `fix` — di sini dipakai mode cek-saja `fix --check`, jadi
+# tidak ada duplikasi logika). Setelah daftar tampil, tawarkan jalan
+# pintas ke `fix` untuk memperbaiki yang OFF.
+running_service() {
+    clear
+    rz_run fix --check
+    echo
+    read -n 1 -s -r -p "Tekan [F] untuk memperbaiki yang OFF, tombol lain untuk kembali... " key
+    echo
+    case "$key" in
+        f|F)
+            rz_run fix
+            read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+            echo
+            ;;
+    esac
+}
+
 while true; do
     clear
     rz_header "FEATURES — FITUR & OPERASI"
@@ -62,9 +84,11 @@ while true; do
     echo "  [7] Ganti Domain"
     echo "  [8] Bersihkan Log"
     echo "  [9] Restart Semua Service"
+    echo "  [10] Running Service"
+    echo "  [11] Notifikasi Telegram"
     echo "  [0/x] Kembali ke Menu Utama"
     echo
-    read -r -p "Pilih menu [1-9/0/x]: " pil
+    read -r -p "Pilih menu [1-11/0/x]: " pil
     case "$pil" in
         1) rz_run limitip ;;
         2) rz_run limitipssh ;;
@@ -75,6 +99,8 @@ while true; do
         7) rz_run manage-hostnames ;;
         8) rz_run logclear ;;
         9) restart_all ;;
+        10) running_service ;;
+        11) rz_run settelegram ;;
         0|x|X)
             if command -v menu >/dev/null 2>&1; then menu;
             elif [ -x "$RZ_SCRIPT_DIR/menu" ]; then "$RZ_SCRIPT_DIR/menu"; fi

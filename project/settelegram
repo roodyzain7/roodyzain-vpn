@@ -1,0 +1,182 @@
+#!/bin/bash
+# ROODYZAIN — settelegram: atur notifikasi Telegram (kirim hasil akun).
+# Config: /etc/xray/telegram.conf (mode 600).
+#   TG_BOT_TOKEN=""   TG_CHAT_ID=""   TG_ENABLED=0
+# Token didapat dari @BotFather, chat ID dari Telegram pemilik. Token
+# TIDAK PERNAH ditampilkan lengkap — hanya 4 karakter terakhir.
+# Notifikasi hanya ke bot milik pemilik dan bisa dimatikan. Tidak ada
+# data yang dikirim ke pihak lain selain api.telegram.org.
+# Token TIDAK PERNAH ditulis ke repo — hanya di config VPS (mode 600).
+
+TG_CONF="${RZ_TG_CONF:-/etc/xray/telegram.conf}"
+
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+fi
+
+# Fallback bila rzlib lama/belum ada (pakai nilai TG_* di memori).
+# Kirim dengan parse_mode HTML, sama seperti rzlib.
+if ! type rz_tg_send >/dev/null 2>&1; then
+    rz_tg_send() {
+        local text="$1"
+        [ -n "$text" ] || return 0
+        [ "$TG_ENABLED" = "1" ] || return 0
+        [ -n "$TG_BOT_TOKEN" ] || return 0
+        [ -n "$TG_CHAT_ID" ] || return 0
+        command -v curl >/dev/null 2>&1 || return 1
+        curl --silent --fail --max-time 15 \
+            --data-urlencode "chat_id=$TG_CHAT_ID" \
+            --data-urlencode "parse_mode=HTML" \
+            --data-urlencode "text=$text" \
+            "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
+            >/dev/null 2>&1 || return 1
+        return 0
+    }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+
+TG_BOT_TOKEN=""
+TG_CHAT_ID=""
+TG_ENABLED="0"
+
+tg_load() {
+    if [ -f "$TG_CONF" ]; then
+        # shellcheck disable=SC1090
+        . "$TG_CONF" 2>/dev/null || true
+    fi
+    TG_BOT_TOKEN="${TG_BOT_TOKEN:-}"
+    TG_CHAT_ID="${TG_CHAT_ID:-}"
+    TG_ENABLED="${TG_ENABLED:-0}"
+}
+
+# Simpan config (mode 600). Nilai sudah divalidasi formatnya sebelum
+# disimpan, jadi aman ditulis dalam tanda kutip.
+tg_save() {
+    mkdir -p "$(dirname "$TG_CONF")"
+    {
+        printf 'TG_BOT_TOKEN="%s"\n' "$TG_BOT_TOKEN"
+        printf 'TG_CHAT_ID="%s"\n' "$TG_CHAT_ID"
+        printf 'TG_ENABLED="%s"\n' "$TG_ENABLED"
+    } > "$TG_CONF.tmp" && mv "$TG_CONF.tmp" "$TG_CONF"
+    chmod 600 "$TG_CONF"
+}
+
+tg_status_text() {
+    local token_txt chat_txt enabled_txt
+    if [ -z "$TG_BOT_TOKEN" ]; then
+        token_txt="belum diatur"
+    else
+        token_txt="****...${TG_BOT_TOKEN: -4}"
+    fi
+    if [ -z "$TG_CHAT_ID" ]; then
+        chat_txt="belum diatur"
+    else
+        chat_txt="$TG_CHAT_ID"
+    fi
+    if [ "$TG_ENABLED" = "1" ]; then
+        enabled_txt="${GREEN}AKTIF${RESET}"
+    else
+        enabled_txt="${RED}MATI${RESET}"
+    fi
+    echo -e "  Status      : $enabled_txt"
+    echo "  Token Bot   : $token_txt"
+    echo "  Chat ID     : $chat_txt"
+}
+
+tg_test() {
+    if [ "$TG_ENABLED" != "1" ]; then
+        echo -e "${YELLOW}Notifikasi masih MATI. Hidupkan dulu (pilihan 3).${RESET}"
+        return
+    fi
+    if [ -z "$TG_BOT_TOKEN" ] || [ -z "$TG_CHAT_ID" ]; then
+        echo -e "${YELLOW}Token bot / chat ID belum diatur.${RESET}"
+        return
+    fi
+    if rz_tg_send "ROODYZAIN Telegram OK — notifikasi akun aktif." 2>/dev/null; then
+        echo -e "${GREEN}Berhasil terkirim ke Telegram.${RESET}"
+    else
+        echo -e "${RED}Gagal terkirim. Periksa token/chat ID dan koneksi VPS.${RESET}"
+    fi
+}
+
+tg_load
+
+while true; do
+    clear
+    rz_header "NOTIFIKASI TELEGRAM"
+    tg_status_text
+    echo
+    echo "  [1] Atur Token Bot"
+    echo "  [2] Atur Chat ID"
+    echo "  [3] Hidupkan/Matikan Notifikasi"
+    echo "  [4] Tes Kirim Pesan"
+    echo "  [0/x] Kembali"
+    echo
+    read -r -p "Pilih [1-4/0/x]: " pil
+    case "$pil" in
+        1)
+            printf "  Token bot (input tersembunyi): "
+            IFS= read -rs new_token
+            echo
+            if [ -z "$new_token" ]; then
+                echo -e "${RED}Token tidak boleh kosong.${RESET}"
+            elif [[ ! "$new_token" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]; then
+                echo -e "${RED}Format token tidak valid (harus angka:huruf, contoh 123456:ABC...).${RESET}"
+            else
+                TG_BOT_TOKEN="$new_token"
+                tg_save
+                echo -e "${GREEN}Token bot disimpan.${RESET}"
+            fi
+            new_token=""
+            sleep 1
+            ;;
+        2)
+            printf "  Chat ID Telegram: "
+            read -r new_chat
+            if [ -z "$new_chat" ]; then
+                echo -e "${RED}Chat ID tidak boleh kosong.${RESET}"
+            elif [[ ! "$new_chat" =~ ^-?[0-9]+$ ]] && [[ ! "$new_chat" =~ ^@[A-Za-z0-9_]{5,}$ ]]; then
+                echo -e "${RED}Format chat ID tidak valid (angka, atau @username).${RESET}"
+            else
+                TG_CHAT_ID="$new_chat"
+                tg_save
+                echo -e "${GREEN}Chat ID disimpan.${RESET}"
+            fi
+            sleep 1
+            ;;
+        3)
+            if [ "$TG_ENABLED" = "1" ]; then
+                TG_ENABLED="0"
+                echo -e "${YELLOW}Notifikasi DIMATIKAN.${RESET}"
+            else
+                TG_ENABLED="1"
+                echo -e "${GREEN}Notifikasi DIHIDUPKAN.${RESET}"
+            fi
+            tg_save
+            sleep 1
+            ;;
+        4)
+            tg_test
+            read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+            echo
+            ;;
+        0|x|X)
+            exit 0
+            ;;
+        *)
+            echo -e "${RED}Pilihan tidak valid.${RESET}"
+            sleep 1
+            ;;
+    esac
+done

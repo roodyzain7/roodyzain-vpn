@@ -4,8 +4,10 @@
 # Dipakai dengan cara di-source dari script lain:
 #   . "$(dirname "$0")/rzlib"   (fallback: /usr/bin/rzlib)
 #
-# Bukan untuk dijalankan langsung. Tidak ada Telegram, phone-home,
-# cek lisensi, atau kredensial hardcode di file ini.
+# Bukan untuk dijalankan langsung. Tidak ada phone-home, cek lisensi,
+# atau kredensial hardcode di file ini. Notifikasi Telegram (rz_tg_send)
+# opsional: hanya ke bot milik pemilik, dikonfigurasi pemilik lewat
+# `settelegram`, bisa dimatikan (TG_ENABLED=0).
 #
 # Konvensi state (dipakai semua script ROODYZAIN):
 #   domain      : /etc/xray/domain
@@ -615,4 +617,276 @@ rz_ip_count() {
     else
         echo "-"
     fi
+}
+
+# ---------------------------------------------------------------------------
+# Notifikasi Telegram (opsional, milik pemilik)
+# ---------------------------------------------------------------------------
+# Config: /etc/xray/telegram.conf (mode 600)
+#   TG_BOT_TOKEN=""   TG_CHAT_ID=""   TG_ENABLED=0
+# Notifikasi hanya ke bot Telegram MILIK pemilik, dikonfigurasi pemilik
+# sendiri lewat perintah `settelegram`, dan bisa dimatikan (TG_ENABLED=0).
+# Tidak ada data yang dikirim ke pihak lain selain api.telegram.org.
+# Token TIDAK PERNAH ditulis ke repo — hanya di config VPS (mode 600).
+# rz_tg_send gagal diam-diam (return 1, tanpa output) bila tidak
+# dikonfigurasi, jaringan/API bermasalah, atau teks kosong — pembuatan
+# akun TIDAK PERNAH digagalkan oleh notifikasi ini.
+
+RZ_TG_CONF="${RZ_TG_CONF:-/etc/xray/telegram.conf}"
+
+# Pembatas pesan Telegram (gaya referensi pemilik).
+RZ_TG_BORDER='◇━━━━━━━━━━━━━━━━━◇'
+
+# rz_tg_id_date <tanggal> — format "YYYY-MM-DD[ HH:MM]" jadi "DD Mon, YYYY"
+# (bulan Indonesia singkat). Contoh: 2026-12-09 -> "09 Des, 2026".
+rz_tg_id_date() {
+    local d="$1" y m dd mon
+    d="${d%% *}"
+    y="${d%%-*}"; m="${d#*-}"; m="${m%%-*}"; dd="${d##*-}"
+    m="${m#0}"; dd="${dd#0}"
+    case "$m" in
+        1) mon="Jan" ;; 2) mon="Feb" ;; 3) mon="Mar" ;; 4) mon="Apr" ;;
+        5) mon="Mei" ;; 6) mon="Jun" ;; 7) mon="Jul" ;; 8) mon="Agu" ;;
+        9) mon="Sep" ;; 10) mon="Okt" ;; 11) mon="Nov" ;; 12) mon="Des" ;;
+        *) mon="$m" ;;
+    esac
+    printf '%02d %s, %s' "$dd" "$mon" "$y"
+}
+
+# rz_tg_durasi <exp> [catatan] — hitung "Aktif Selama".
+# Trial: ambil dari catatan ("TRIAL 60 MENIT" -> "60 Menit").
+# Biasa: hitung hari dari hari ini ke tanggal expired ("30 Hari").
+rz_tg_durasi() {
+    local exp="$1" note="${2:-}" d n u u_low days exp_s now_s
+    case "$note" in
+        *TRIAL*)
+            d="${note#*TRIAL }"
+            n="${d%% *}"; u="${d#* }"
+            u_low="$(printf '%s' "$u" | tr '[:upper:]' '[:lower:]')"
+            printf '%s %s' "$n" "${u_low^}"
+            return 0 ;;
+    esac
+    exp_s="$(date -d "${exp%% *}" +%s 2>/dev/null || echo 0)"
+    now_s="$(date +%s)"
+    if [ "$exp_s" -gt 0 ] && [ "$now_s" -gt 0 ]; then
+        days=$(( (exp_s - now_s) / 86400 ))
+        [ "$days" -lt 0 ] && days=0
+        printf '%s Hari' "$days"
+    else
+        printf '%s' "$exp"
+    fi
+}
+
+# rz_tg_html_escape <teks> — escape &, <, > untuk parse_mode HTML
+# Telegram. Urutan penting: & dulu, supaya &amp; tidak ikut ter-escape.
+rz_tg_html_escape() {
+    local s="$1"
+    s="${s//&/&amp;}"
+    s="${s//</&lt;}"
+    s="${s//>/&gt;}"
+    printf '%s' "$s"
+}
+
+# rz_tg_code <teks> — bungkus teks dalam <code>...</code> setelah
+# di-escape, supaya di Telegram bisa diketuk untuk menyalin.
+rz_tg_code() {
+    printf '<code>%s</code>' "$(rz_tg_html_escape "$1")"
+}
+
+# _rz_tg_send_one <teks> <token> <chat> — kirim satu pesan (internal).
+# parse_mode HTML: link dibungkus <code> supaya bisa diketuk untuk copy.
+_rz_tg_send_one() {
+    local text="$1" token="$2" chat="$3"
+    curl --silent --fail --max-time 15 \
+        --data-urlencode "chat_id=$chat" \
+        --data-urlencode "parse_mode=HTML" \
+        --data-urlencode "text=$text" \
+        "https://api.telegram.org/bot${token}/sendMessage" \
+        >/dev/null 2>&1
+}
+
+# rz_tg_send <teks> — kirim pesan Telegram (parse_mode HTML, tanpa
+# <pre>). Bila pesan lebih dari 4000 karakter, dipecah
+# pada baris kosong dan dikirim berurutan.
+# Return 0 bila terkirim, atau bila notifikasi tidak aktif / belum
+# dikonfigurasi (diam-diam, tanpa output). Return 1 (diam-diam, tanpa
+# output) bila pengiriman gagal.
+rz_tg_send() {
+    local text="$1" token chat enabled len head rest
+    [ -n "$text" ] || return 0
+    [ -f "$RZ_TG_CONF" ] || return 0
+    # shellcheck disable=SC1090
+    . "$RZ_TG_CONF" 2>/dev/null || return 0
+    enabled="${TG_ENABLED:-0}"
+    token="${TG_BOT_TOKEN:-}"
+    chat="${TG_CHAT_ID:-}"
+    [ "$enabled" = "1" ] || return 0
+    [ -n "$token" ] || return 0
+    [ -n "$chat" ] || return 0
+    command -v curl >/dev/null 2>&1 || return 1
+    len="${#text}"
+    if [ "$len" -le 4000 ]; then
+        _rz_tg_send_one "$text" "$token" "$chat" || return 1
+        return 0
+    fi
+    # Pesan terlalu panjang: pecah pada baris kosong terakhir sebelum
+    # karakter ke-3800, kirim bagian pertama lalu sisanya.
+    head="${text:0:3800}"
+    head="${head%$'\n\n'*}"
+    [ -n "$head" ] || head="${text:0:3800}"
+    rest="${text:${#head}}"
+    rest="${rest#$'\n\n'}"
+    rest="${rest#$'\n'}"
+    _rz_tg_send_one "$head" "$token" "$chat" || return 1
+    [ -z "$rest" ] && return 0
+    rz_tg_send "$rest" || return 1
+    return 0
+}
+
+# rz_tg_format_xray <proto> <user> <id> <exp> [catatan]
+# Bangun pesan Telegram (teks biasa, gaya ◇ bordered referensi pemilik)
+# untuk akun Xray: judul protokol, detail, tiap link di seksi sendiri,
+# footer Aktif/Dibuat/Berakhir. Output terminal TIDAK diubah; fungsi ini
+# hanya untuk Telegram. Tanpa bug host, tanpa OpenClash.
+rz_tg_format_xray() {
+    local proto="$1" user="$2" id="$3" exp="$4" note="${5:-}"
+    local domain dnstt title pname svc
+    local B="$RZ_TG_BORDER"
+    domain="$(rz_domain)"
+    case "$proto" in
+        vmess) title="XRAY/VMESS"; pname="VMESS"; svc="vmess-grpc"
+            mapfile -t _rz_links < <(rz_link_vmess "$user" "$id" "$domain") ;;
+        vless) title="XRAY/VLESS"; pname="VLESS"; svc="vless-grpc"
+            mapfile -t _rz_links < <(rz_link_vless "$user" "$id" "$domain") ;;
+        trojan) title="XRAY/TROJAN"; pname="TROJAN"; svc="trojan-grpc"
+            mapfile -t _rz_links < <(rz_link_trojan "$user" "$id" "$domain") ;;
+        shadowsocks) title="XRAY/SHADOWSOCKS"; pname="SHADOWSOCKS"; svc="ss-grpc"
+            mapfile -t _rz_links < <(rz_link_ss "$user" "$id" "$domain") ;;
+        *) return 1 ;;
+    esac
+    printf '%s\n      %s\n%s\n' "$B" "$title" "$B"
+    printf 'Remarks   : %s\n' "$user"
+    printf 'Domain    : %s\n' "$domain"
+    printf 'Limit Quota : Unlimited\n'
+    printf 'Port TLS  : 443\n'
+    printf 'Port NTLS : 80, 8080\n'
+    case "$proto" in
+        vmess)
+            printf 'id        : %s\n' "$(rz_tg_code "$id")"
+            printf 'alterId   : 0\n'
+            printf 'Security  : auto\n'
+            printf 'network   : ws\n'
+            printf 'Path      : /vmess\n'
+            printf 'Name      : %s\n' "$svc" ;;
+        vless)
+            printf 'id        : %s\n' "$(rz_tg_code "$id")"
+            printf 'Security  : none\n'
+            printf 'network   : ws\n'
+            printf 'Path      : /vless\n'
+            printf 'Name      : %s\n' "$svc" ;;
+        trojan)
+            printf 'Password  : %s\n' "$(rz_tg_code "$id")"
+            printf 'Security  : tls\n'
+            printf 'network   : ws\n'
+            printf 'Path      : /trojan\n'
+            printf 'Name      : %s\n' "$svc" ;;
+        shadowsocks)
+            printf 'Password  : %s\n' "$(rz_tg_code "$id")"
+            printf 'Method    : %s\n' "$RZ_SS_METHOD"
+            printf 'network   : ws\n'
+            printf 'Path      : /ss-ws\n'
+            printf 'Name      : %s\n' "$svc" ;;
+    esac
+    printf '%s\n %s WS TLS\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "${_rz_links[0]}")"
+    printf '%s\n%s WS NO TLS\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "${_rz_links[1]}")"
+    printf '%s\n %s gRPC\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "${_rz_links[2]}")"
+    if [ "${#_rz_links[@]}" -gt 3 ]; then
+        printf '%s\n %s HTTPUpgrade TLS\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "${_rz_links[3]}")"
+        printf '%s\n %s HTTPUpgrade NO TLS\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "${_rz_links[4]}")"
+        printf '%s\n %s XHTTP TLS\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "${_rz_links[5]}")"
+        printf '%s\n %s XHTTP NO TLS\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "${_rz_links[6]}")"
+    fi
+    if [ "$proto" = "vless" ]; then
+        dnstt="$(rz_dnstt_domain)"
+        if [ -n "$dnstt" ] && rz_xray_has_client "vless-dnstt" "$id"; then
+            printf '%s\n SLOWDNS / DNSTT\n%s\n' "$B" "$B"
+            printf 'Nameserver : %s\n' "$dnstt"
+            printf 'Port       : 53 (UDP)\n'
+            printf '%s\n %s DNSTT\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "$(rz_link_vless_dnstt "$user" "$id" "$domain" "$dnstt")")"
+        fi
+    fi
+    printf '%s\n' "$B"
+    printf 'Aktif Selama   : %s\n' "$(rz_tg_durasi "$exp" "$note")"
+    printf 'Dibuat Pada    : %s\n' "$(rz_tg_id_date "$(date '+%Y-%m-%d')")"
+    printf 'Berakhir Pada  : %s\n' "$(rz_tg_id_date "$exp")"
+    printf '%s\n' "$B"
+}
+
+# rz_tg_format_ssh <user> <passwd> <exp_display> <domain> <limit_ip> <limit_quota>
+# Bangun pesan Telegram (teks biasa, gaya ◇ bordered) untuk akun SSH.
+# <exp_display> sudah berupa "YYYY-MM-DD (30 hari)" atau
+# "YYYY-MM-DD HH:MM (TRIAL 60 menit)" — tanggal berakhir diambil darinya.
+rz_tg_format_ssh() {
+    local user="$1" passwd="$2" expd="$3" domain="$4" lip="$5" lq="$6"
+    local B="$RZ_TG_BORDER" exp_date dur note
+    exp_date="${expd%% *}"
+    case "$expd" in
+        *TRIAL*) note="${expd##*TRIAL }"; note="${note%%)*}"; dur="$(rz_tg_durasi "$exp_date" "TRIAL $note")" ;;
+        *) dur="$(rz_tg_durasi "$exp_date" "")" ;;
+    esac
+    printf '%s\n      SSH\n%s\n' "$B" "$B"
+    printf 'Username  : %s\n' "$user"
+    printf 'Password  : %s\n' "$(rz_tg_code "$passwd")"
+    printf 'Expired   : %s\n' "$expd"
+    printf 'Host      : %s\n' "$domain"
+    printf 'TLS       : 443\n'
+    printf 'None TLS  : 80\n'
+    printf 'OpenSSH   : 22\n'
+    printf 'Dropbear  : 109, 143, 222, 444, 2082, 2086, 2095, 8443\n'
+    printf 'WebSocket : 80, 443 (path /rzssh)\n'
+    printf 'Limit IP  : %s\n' "$lip"
+    printf 'Limit Kuota : %s\n' "$lq"
+    printf 'UDPGW     : 7100-7600\n'
+    printf '%s\n' "$B"
+    printf 'Aktif Selama   : %s\n' "$dur"
+    printf 'Dibuat Pada    : %s\n' "$(rz_tg_id_date "$(date '+%Y-%m-%d')")"
+    printf 'Berakhir Pada  : %s\n' "$(rz_tg_id_date "$exp_date")"
+    printf '%s\n' "$B"
+}
+
+# rz_tg_format_hy2 <user> <pass> <exp> <quota> <domain> <ip> <link>
+# Bangun pesan Telegram (teks biasa, gaya ◇ bordered) untuk Hysteria2.
+# <quota> kosong = Unlimited; <link> = URI dari hy2_link.
+rz_tg_format_hy2() {
+    local user="$1" pass="$2" exp="$3" quota="$4" domain="$5" ip="$6" link="$7"
+    local sub limit B="$RZ_TG_BORDER"
+    if [ -n "$quota" ]; then sub="Quota"; limit="$quota GB"; else sub="Unlimited"; limit="Unlimited"; fi
+    printf '%s\n      HYSTERIA2\n%s\n' "$B" "$B"
+    printf 'Username      : %s\n' "$user"
+    printf 'Password      : %s\n' "$(rz_tg_code "$pass")"
+    printf 'Subscription  : %s\n' "$sub"
+    printf 'Traffic Limit : %s\n' "$limit"
+    printf 'Server        : ROODYZAIN-ID\n'
+    printf 'Domain        : %s\n' "$domain"
+    printf 'IP Address    : %s\n' "$ip"
+    printf 'Transport     : UDP (Hysteria2)\n'
+    printf 'Port          : 443\n'
+    printf 'SNI           : %s\n' "$domain"
+    printf '%s\n HYSTERIA2 URI\n%s\n%s\n' "$B" "$B" "$(rz_tg_code "$link")"
+    printf '%s\n' "$B"
+    printf 'Aktif Selama   : %s\n' "$(rz_tg_durasi "$exp" "")"
+    printf 'Dibuat Pada    : %s\n' "$(rz_tg_id_date "$(date '+%Y-%m-%d')")"
+    printf 'Berakhir Pada  : %s\n' "$(rz_tg_id_date "$exp")"
+    printf '%s\n' "$B"
+}
+
+# rz_show_account_tg — seperti rz_show_account, tapi pesan Telegram memakai
+# format ◇ bordered (rz_tg_format_xray), bukan blok terminal. Cetak blok
+# terminal ke stdout seperti biasa, supaya pipe ke tee tetap jalan.
+rz_show_account_tg() {
+    local block msg
+    block="$(rz_show_account "$@")"
+    [ -n "$block" ] && printf '%s\n' "$block"
+    msg="$(rz_tg_format_xray "$@")"
+    [ -n "$msg" ] && rz_tg_send "$msg" 2>/dev/null || true
 }

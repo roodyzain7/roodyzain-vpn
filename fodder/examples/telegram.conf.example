@@ -1,0 +1,7 @@
+# Contoh config notifikasi Telegram ROODYZAIN.
+# Salin ke /etc/xray/telegram.conf (mode 600) lalu isi lewat `settelegram`.
+# Token didapat dari @BotFather, chat ID dari Telegram pemilik.
+# JANGAN isi token asli di file ini dan JANGAN push token ke GitHub.
+TG_BOT_TOKEN=""
+TG_CHAT_ID=""
+TG_ENABLED=0

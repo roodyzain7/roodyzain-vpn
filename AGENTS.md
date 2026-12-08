@@ -13,6 +13,12 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   password (bukan password-nya); password asli hanya diketahui pemilik.
   Dicek di awal instalasi, 3x salah -> berhenti. Lupa password =
   buat password + hash baru, ganti `RZ_INSTALL_PASS_HASH` di setup.sh.
+- Pengecualian (keputusan pemilik, 8 Des 2026): notifikasi Telegram
+  opsional — hasil pembuatan akun dikirim ke bot Telegram MILIK pemilik
+  (rz_tg_send di rzlib, config /etc/xray/telegram.conf mode 600).
+  Token & chat ID dikonfigurasi pemilik sendiri lewat `settelegram`,
+  bisa dimatikan (TG_ENABLED=0). Tidak ada data yang dikirim ke pihak
+  lain selain api.telegram.org. Token TIDAK PERNAH ditulis ke repo.
 - Repo hanya berisi Bash + file config teks. Biner helper (Xray core,
   udp-custom) diunduh dari proyek upstream-nya saat instalasi, dengan
   checksum bila tersedia. Jangan bundel biner hasil compile di repo.

@@ -6,7 +6,8 @@
 # "### <trial-xxxxxx> <epoch> <password>" agar `exp` bisa menghapusnya.
 # Akun juga dicatat di DB SSH (exp = tanggal kedaluwarsa) supaya tampil
 # di daftar akun. Limit kuota trial = 1 GB (disimpan di .quota.db).
-# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+# Notifikasi Telegram opsional (ke bot milik pemilik, bisa dimatikan).
+# Tidak ada phone-home, tidak ada cek lisensi.
 
 RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
 RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
@@ -138,7 +139,7 @@ mv "$QUOTA_DB.tmp" "$QUOTA_DB"
 printf '%s %s\n' "$user" "1" >> "$QUOTA_DB"
 
 clear
-rz_header "CEK AKUN SSH — $user"
+ssh_block="$(rz_header "CEK AKUN SSH — $user"
 echo " Host            : $domain"
 echo " Username        : $user"
 echo " Password        : $passwd"
@@ -151,7 +152,9 @@ echo " WebSocket       : 80, 443 (path /rzssh)"
 echo " Limit IP        : Bebas"
 echo " Limit Kuota     : 1 GB"
 echo " UDPGW           : 7100-7600 (cek status via menu UDP Gateway)"
-rz_footer
+rz_footer)"
+printf '%s\n' "$ssh_block"
+rz_tg_send "$(rz_tg_format_ssh "$user" "$passwd" "$exp_time (TRIAL $dur_label)" "$domain" "Bebas" "1 GB")" 2>/dev/null || true
 echo -e "${YELLOW}Akun trial akan dihapus otomatis oleh 'exp' setelah $dur_label.${RESET}"
 echo
 read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."

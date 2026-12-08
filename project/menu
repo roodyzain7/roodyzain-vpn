@@ -570,9 +570,10 @@ service_menu() {
         _menu_item "4" "Restart ssh"
         _menu_item "5" "Restart dropbear"
         _menu_item "6" "Restart semua service di atas"
+        _menu_item "7" "Fix service yang OFF (otomatis)"
         _menu_item "0" "Kembali"
         echo
-        printf '%bPilih [0-6/x]: %b' "$CYAN" "$RESET"
+        printf '%bPilih [0-7/x]: %b' "$CYAN" "$RESET"
         read -r pil
         case "$pil" in
             1) systemctl restart xray 2>/dev/null && echo "xray direstart." || echo "Gagal restart xray." ;;
@@ -585,6 +586,7 @@ service_menu() {
                     systemctl restart "$svc" 2>/dev/null && echo "$svc: OK" || echo "$svc: GAGAL"
                 done
                 ;;
+            7) rz_run fix ;;
             0|x|X) return ;;
             *) echo -e "${RED}Pilihan tidak valid.${RESET}" ;;
         esac

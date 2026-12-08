@@ -7,7 +7,8 @@
 # Akun juga dicatat di DB Hysteria2 (exp = tanggal kedaluwarsa) supaya
 # tampil di daftar akun. User juga ditambahkan ke config Hysteria2
 # (auth.userpass) dan dihapus lagi oleh `exp` saat trial berakhir.
-# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+# Notifikasi Telegram opsional (ke bot milik pemilik, bisa dimatikan).
+# Tidak ada phone-home, tidak ada cek lisensi.
 
 RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
 RZ_HYSTERIA_CONFIG="${RZ_HYSTERIA_CONFIG:-/etc/hysteria2/config.yaml}"
@@ -256,7 +257,10 @@ hy2_restart
 
 ip="$(hy2_ip)"
 clear
-hy2_show_account "$user" "$passwd" "$exp_date" "1" "$domain" "$ip"
+block="$(hy2_show_account "$user" "$passwd" "$exp_date" "1" "$domain" "$ip")"
+printf '%s\n' "$block"
+_rz_hy2link="$(hy2_link "$user" "$passwd" "$domain")"
+rz_tg_send "$(rz_tg_format_hy2 "$user" "$passwd" "$exp_date" "1" "$domain" "$ip" "$_rz_hy2link")" 2>/dev/null || true
 echo -e "${YELLOW}Akun trial akan dihapus otomatis oleh 'exp' setelah $dur_label.${RESET}"
 echo
 read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."

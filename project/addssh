@@ -3,7 +3,8 @@
 # Alur: prompt nama + password + masa aktif -> validasi -> useradd +
 # chpasswd + chage -> simpan DB via rzlib -> cetak blok CEK AKUN SSH.
 # DB SSH: /etc/xray/ssh/.ssh.db, format "### <user> <YYYY-MM-DD> <password>".
-# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+# Notifikasi Telegram opsional (ke bot milik pemilik, bisa dimatikan).
+# Tidak ada phone-home, tidak ada cek lisensi.
 
 RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
 RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
@@ -157,7 +158,7 @@ mkdir -p "$RZ_XRAY_DIR"
 } > "$RZ_XRAY_DIR/log-createssh-${user}.log"
 
 clear
-rz_header "CEK AKUN SSH — $user"
+ssh_block="$(rz_header "CEK AKUN SSH — $user"
 echo " Host            : $domain"
 echo " Username        : $user"
 echo " Password        : $passwd"
@@ -170,7 +171,9 @@ echo " WebSocket       : 80, 443 (path /rzssh)"
 echo " Limit IP        : $limit_ip_txt"
 echo " Limit Kuota     : $limit_quota_txt"
 echo " UDPGW           : 7100-7600 (cek status via menu UDP Gateway)"
-rz_footer
+rz_footer)"
+printf '%s\n' "$ssh_block"
+rz_tg_send "$(rz_tg_format_ssh "$user" "$passwd" "$exp ($days hari)" "$domain" "$limit_ip_txt" "$limit_quota_txt")" 2>/dev/null || true
 echo -e "${GREEN}Akun SSH '$user' berhasil dibuat.${RESET}"
 echo
 read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."

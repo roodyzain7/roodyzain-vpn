@@ -7,7 +7,8 @@
 # "### <user> <YYYY-MM-DD> <password>".
 # Config Hysteria2 TIDAK menyimpan expiry — expiry hanya di DB dan
 # ditegakkan oleh `exp` (hapus dari config + DB saat kedaluwarsa).
-# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+# Notifikasi Telegram opsional (ke bot milik pemilik, bisa dimatikan).
+# Tidak ada phone-home, tidak ada cek lisensi.
 
 RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
 RZ_HYSTERIA_CONFIG="${RZ_HYSTERIA_CONFIG:-/etc/hysteria2/config.yaml}"
@@ -248,6 +249,8 @@ block="$(hy2_show_account "$user" "$passwd" "$exp" "" "$domain" "$ip")"
 mkdir -p "$RZ_XRAY_DIR"
 printf '%s\n' "$block" > "$RZ_XRAY_DIR/log-createhysteria2-${user}.log"
 printf '%s\n' "$block"
+_rz_hy2link="$(hy2_link "$user" "$passwd" "$domain")"
+rz_tg_send "$(rz_tg_format_hy2 "$user" "$passwd" "$exp" "" "$domain" "$ip" "$_rz_hy2link")" 2>/dev/null || true
 echo -e "${GREEN}Akun Hysteria2 '$user' berhasil dibuat.${RESET}"
 echo
 read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."

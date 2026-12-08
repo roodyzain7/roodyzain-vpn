@@ -38,6 +38,6 @@ rz_trial_add "$PROTO" "$user" "$exp_epoch" "$id"
 rz_xray_restart
 
 clear
-rz_show_account "$PROTO" "$user" "$id" "$exp" "TRIAL 60 MENIT"
+rz_show_account_tg "$PROTO" "$user" "$id" "$exp" "TRIAL 60 MENIT"
 rz_footer
 echo "Akun trial $LABEL '$user' aktif 60 menit (sampai $exp)."

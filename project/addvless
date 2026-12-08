@@ -68,7 +68,7 @@ rz_xray_restart
 
 clear
 mkdir -p "/etc/xray/$PROTO"
-rz_show_account "$PROTO" "$user" "$id" "$exp" \
+rz_show_account_tg "$PROTO" "$user" "$id" "$exp" \
     | tee "/etc/xray/$PROTO/log-create-$user.log"
 rz_footer
 echo "Akun $LABEL '$user' berhasil dibuat (berlaku sampai $exp)."

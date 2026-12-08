@@ -11,9 +11,12 @@
 #     (github.com/XTLS/Xray-install)
 #   - acme.sh, lewat installer resminya (get.acme.sh)
 #   - paket-paket sistem lewat apt (repo Ubuntu)
-# Tidak ada bot Telegram dan tidak ada phone-home. Instalasi diproteksi
-# password (hanya HASH SHA-256 password yang disimpan di setup.sh,
-# bukan password-nya) — password asli hanya diketahui pemilik.
+# Tidak ada phone-home. Notifikasi Telegram bersifat opsional (nonaktif
+# sampai pemilik mengisinya via `settelegram`) — token hanya tersimpan
+# di /etc/xray/telegram.conf (mode 600) di VPS pemilik, bukan di repo.
+# Instalasi diproteksi password (hanya HASH SHA-256 password yang
+# disimpan di setup.sh, bukan password-nya) — password asli hanya
+# diketahui pemilik.
 #
 # Cara pakai:
 #   bash setup.sh            (sebagai root, di dalam folder repo)
@@ -250,6 +253,13 @@ ISP="$(curl -fsS --max-time 10 https://ipinfo.io/org 2>/dev/null || true)"
 printf '%s\n' "${KOTA:-Tidak diketahui}" > /etc/xray/city
 printf '%s\n' "${ISP:-Tidak diketahui}" > /etc/xray/isp
 printf '%s\n' "$ROODYZAIN_VERSI" > /etc/xray/version
+
+# Config notifikasi Telegram (opsional, nonaktif sampai diisi via settelegram).
+# Dibuat hanya bila belum ada, supaya install ulang tidak menghapus token.
+if [ ! -f /etc/xray/telegram.conf ]; then
+    printf '%s\n' 'TG_BOT_TOKEN=""' 'TG_CHAT_ID=""' 'TG_ENABLED=0' > /etc/xray/telegram.conf
+    chmod 600 /etc/xray/telegram.conf
+fi
 
 touch /var/log/xray/access.log /var/log/xray/error.log
 # Log ditulis xray yang jalan sebagai root.
