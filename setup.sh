@@ -2,7 +2,9 @@
 #
 # ROODYZAIN v1.0.0 — Installer panel VPN (Xray / SSH / OpenVPN)
 # ==============================================================
-# Installer asli, ditulis dari nol untuk Ubuntu 20.04 / 22.04.
+# Installer asli, ditulis dari nol untuk Ubuntu 20.04 / 22.04
+# (Debian 12 didukung eksperimental sejak 10 Des 2026 — hanya gate OS
+# yang dibuka, paket-paketnya sama dan tersedia di repo Debian).
 # Semua file konfigurasi disalin dari folder repo lokal tempat
 # setup.sh ini berada (fodder/ dan project/) — TIDAK ada unduhan
 # script dari GitHub. Yang diunduh dari internet saat instalasi
@@ -102,16 +104,19 @@ else
     gagal "Tidak bisa membaca /etc/os-release — OS tidak dikenali."
 fi
 
-if [ "${ID:-}" != "ubuntu" ]; then
-    gagal "Installer ini hanya untuk Ubuntu (terdeteksi: ${ID:-?} ${VERSION_ID:-?})."
+if [ "${ID:-}" != "ubuntu" ] && [ "${ID:-}" != "debian" ]; then
+    gagal "Installer ini hanya untuk Ubuntu/Debian (terdeteksi: ${ID:-?} ${VERSION_ID:-?})."
 fi
 
-case "${VERSION_ID:-}" in
-    20.04|22.04)
+case "${ID:-}-${VERSION_ID:-}" in
+    ubuntu-20.04|ubuntu-22.04)
         ok "Ubuntu ${VERSION_ID} terdeteksi."
         ;;
+    debian-12)
+        ok "Debian ${VERSION_ID} terdeteksi (dukungan eksperimental — dites di VPS 126)."
+        ;;
     *)
-        gagal "Ubuntu ${VERSION_ID:-?} belum didukung. Pakai Ubuntu 20.04 atau 22.04."
+        gagal "OS ${ID:-?} ${VERSION_ID:-?} belum didukung. Pakai Ubuntu 20.04/22.04 atau Debian 12."
         ;;
 esac
 
