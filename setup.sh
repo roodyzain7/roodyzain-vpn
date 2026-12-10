@@ -566,6 +566,13 @@ if [ -f /etc/ssh/sshd_config ]; then
     if ! grep -qE '^[[:space:]]*Port[[:space:]]+22([[:space:]]|$)' /etc/ssh/sshd_config; then
         echo "Port 22" >> /etc/ssh/sshd_config
     fi
+    # Banner yang sama untuk OpenSSH — SSH lewat SlowDNS (ke port 22)
+    # ikut tampilkan banner ROODYZAIN. Jangan timpa banner custom
+    # bila sudah diset.
+    if ! grep -q '^Banner ' /etc/ssh/sshd_config 2>/dev/null; then
+        echo "Banner /etc/dropbear/banner" >> /etc/ssh/sshd_config
+        sshd -t 2>/dev/null && { systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true; }
+    fi
 fi
 
 # --- OpenVPN ---
