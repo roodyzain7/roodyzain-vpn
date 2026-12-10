@@ -230,6 +230,17 @@ apt install -y \
 
 ok "Paket sistem terinstal."
 
+# Debian 12 minimal tidak memasang rsyslog bawaan (Ubuntu iya) — tanpa ini
+# /var/log/auth.log tidak ada dan fail2ban jail sshd gagal start.
+# Ditemukan saat install pertama di VPS 126, 10 Des 2026.
+if [ "${ID:-}" = "debian" ]; then
+    info "Debian terdeteksi — memasang rsyslog untuk fail2ban..."
+    apt install -y rsyslog
+    systemctl enable --now rsyslog >/dev/null 2>&1 || true
+    systemctl restart ssh >/dev/null 2>&1 || true
+    ok "rsyslog terpasang (fail2ban sshd bisa log ke /var/log/auth.log)."
+fi
+
 # ------------------------------------------------------------------
 # 5. Direktori state, file domain/city/isp, database kosong, log
 # ------------------------------------------------------------------
