@@ -30,12 +30,12 @@ if ! rz_xray_add "vless-grpc" "$(rz_client_json "$PROTO" "$user" "$id")"; then
     rz_xray_del "vless-ws" "$id" >/dev/null 2>&1 || true
     exit 1
 fi
-# SlowDNS/DNSTT: daftarkan UUID yang sama ke inbound vless-dnstt supaya
+# SlowDNS: daftarkan UUID yang sama ke inbound vless-slowdns supaya
 # akun ini langsung bisa dipakai via SlowDNS. Dilewati bila server ini
-# tidak punya inbound DNSTT (mis. Xray tidak mendukung DNSTT).
-if rz_xray_has_tag "vless-dnstt"; then
-    if ! rz_xray_add "vless-dnstt" "$(rz_client_json "$PROTO" "$user" "$id")"; then
-        echo "Gagal menambah akun ke inbound vless-dnstt."
+# tidak punya inbound SlowDNS.
+if rz_xray_has_tag "vless-slowdns"; then
+    if ! rz_xray_add "vless-slowdns" "$(rz_client_json "$PROTO" "$user" "$id")"; then
+        echo "Gagal menambah akun ke inbound vless-slowdns."
         rz_xray_del "vless-ws" "$id" >/dev/null 2>&1 || true
         rz_xray_del "vless-grpc" "$id" >/dev/null 2>&1 || true
         exit 1
@@ -47,7 +47,7 @@ if rz_xray_has_tag "vless-httpupgrade"; then
         echo "Gagal menambah akun ke inbound vless-httpupgrade."
         rz_xray_del "vless-ws" "$id" >/dev/null 2>&1 || true
         rz_xray_del "vless-grpc" "$id" >/dev/null 2>&1 || true
-        rz_xray_del "vless-dnstt" "$id" >/dev/null 2>&1 || true
+        rz_xray_del "vless-slowdns" "$id" >/dev/null 2>&1 || true
         exit 1
     fi
 fi
@@ -57,7 +57,7 @@ if rz_xray_has_tag "vless-xhttp"; then
         echo "Gagal menambah akun ke inbound vless-xhttp."
         rz_xray_del "vless-ws" "$id" >/dev/null 2>&1 || true
         rz_xray_del "vless-grpc" "$id" >/dev/null 2>&1 || true
-        rz_xray_del "vless-dnstt" "$id" >/dev/null 2>&1 || true
+        rz_xray_del "vless-slowdns" "$id" >/dev/null 2>&1 || true
         rz_xray_del "vless-httpupgrade" "$id" >/dev/null 2>&1 || true
         exit 1
     fi

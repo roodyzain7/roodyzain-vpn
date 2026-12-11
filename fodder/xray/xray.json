@@ -253,28 +253,6 @@
       }
     },
     {
-      "tag": "vless-dnstt",
-      "listen": "0.0.0.0",
-      "port": 53,
-      "protocol": "vless",
-      "settings": {
-        "decryption": "none",
-        "clients": [
-          {
-            "id": "00000000-0000-0000-0000-000000000000"
-          }
-          // __RZ_CLIENTS__
-        ]
-      },
-      "streamSettings": {
-        "network": "dnstt",
-        "dnsttSettings": {
-          "domain": "__RZ_DNSTT_DOMAIN__",
-          "transport": "udp"
-        }
-      }
-    },
-    {
       "tag": "vless-httpupgrade",
       "listen": "127.0.0.1",
       "port": 10009,
@@ -453,6 +431,92 @@
       "settings": {
         "address": "127.0.0.1"
       }
+    },
+    {
+      "tag": "vless-slowdns",
+      "listen": "127.0.0.1",
+      "port": 10086,
+      "protocol": "vless",
+      "settings": {
+        "decryption": "none",
+        "clients": [
+          {
+            "id": "00000000-0000-0000-0000-000000000000"
+          }
+          // __RZ_CLIENTS__
+        ]
+      },
+      "streamSettings": {
+        "network": "tcp"
+      }
+    },
+    {
+      "tag": "vmess-slowdns",
+      "listen": "127.0.0.1",
+      "port": 10087,
+      "protocol": "vmess",
+      "settings": {
+        "clients": [
+          {
+            "id": "00000000-0000-0000-0000-000000000000",
+            "alterId": 0
+          }
+          // __RZ_CLIENTS__
+        ]
+      },
+      "streamSettings": {
+        "network": "tcp"
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ]
+      }
+    },
+    {
+      "tag": "trojan-slowdns",
+      "listen": "127.0.0.1",
+      "port": 10088,
+      "protocol": "trojan",
+      "settings": {
+        "clients": [
+          {
+            "password": "00000000-0000-0000-0000-000000000000"
+          }
+          // __RZ_CLIENTS__
+        ]
+      },
+      "streamSettings": {
+        "network": "tcp"
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ]
+      }
+    },
+    {
+      "tag": "slowdns-mux",
+      "listen": "127.0.0.1",
+      "port": 10089,
+      "protocol": "dokodemo-door",
+      "settings": {
+        "address": "127.0.0.1",
+        "port": 10086,
+        "network": "tcp"
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ],
+        "routeOnly": true
+      }
     }
   ],
   "outbounds": [
@@ -464,10 +528,68 @@
       "tag": "block",
       "protocol": "blackhole",
       "settings": {}
+    },
+    {
+      "protocol": "freedom",
+      "tag": "slowdns-vless",
+      "settings": {
+        "redirect": "127.0.0.1:10086"
+      }
+    },
+    {
+      "protocol": "freedom",
+      "tag": "slowdns-vmess",
+      "settings": {
+        "redirect": "127.0.0.1:10087"
+      }
+    },
+    {
+      "protocol": "freedom",
+      "tag": "slowdns-trojan",
+      "settings": {
+        "redirect": "127.0.0.1:10088"
+      }
     }
   ],
   "routing": {
     "rules": [
+      {
+        "type": "field",
+        "inboundTag": [
+          "slowdns-mux"
+        ],
+        "protocol": [
+          "vless"
+        ],
+        "outboundTag": "slowdns-vless"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "slowdns-mux"
+        ],
+        "protocol": [
+          "vmess"
+        ],
+        "outboundTag": "slowdns-vmess"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "slowdns-mux"
+        ],
+        "protocol": [
+          "trojan"
+        ],
+        "outboundTag": "slowdns-trojan"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "slowdns-mux"
+        ],
+        "outboundTag": "slowdns-vless"
+      },
       {
         "type": "field",
         "ip": [

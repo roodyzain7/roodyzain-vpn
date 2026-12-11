@@ -4,9 +4,9 @@
 #   config via rz_xray_del bila fungsi itu tersedia di rzlib; bila tidak
 #   tersedia, hapus dari DB saja dan catat di log bahwa config masih
 #   perlu dibersihkan manual. Inbound tambahan ikut dibersihkan bila
-#   ada: VLESS dari vless-dnstt/vless-httpupgrade/vless-xhttp, VMess
-#   dari vmess-httpupgrade/vmess-xhttp, Trojan dari
-#   trojan-httpupgrade/trojan-xhttp.
+#   ada: VLESS dari vless-slowdns/vless-httpupgrade/vless-xhttp, VMess
+#   dari vmess-slowdns/vmess-httpupgrade/vmess-xhttp, Trojan dari
+#   trojan-slowdns/trojan-httpupgrade/trojan-xhttp.
 # - SSH: exp < hari ini -> userdel + hapus dari DB.
 # - Trial SSH: epoch di /etc/xray/ssh/.trial.db sudah lewat -> userdel
 #   + hapus dari .trial.db dan DB SSH.
@@ -144,9 +144,9 @@ expire_xray_proto() {
                     # bila tag-nya ada (pola sama seperti dell<proto>).
                     _extra_tags=""
                     case "$proto" in
-                        vless) _extra_tags="vless-dnstt vless-httpupgrade vless-xhttp" ;;
-                        vmess) _extra_tags="vmess-httpupgrade vmess-xhttp" ;;
-                        trojan) _extra_tags="trojan-httpupgrade trojan-xhttp" ;;
+                        vless) _extra_tags="vless-slowdns vless-httpupgrade vless-xhttp" ;;
+                        vmess) _extra_tags="vmess-slowdns vmess-httpupgrade vmess-xhttp" ;;
+                        trojan) _extra_tags="trojan-slowdns trojan-httpupgrade trojan-xhttp" ;;
                     esac
                     for _tag in $_extra_tags; do
                         if type rz_xray_has_tag >/dev/null 2>&1 && rz_xray_has_tag "$_tag"; then

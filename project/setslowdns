@@ -1,15 +1,27 @@
 #!/bin/bash
-# ROODYZAIN — setslowdns: atur / ganti domain SlowDNS (DNSTT) setelah instalasi.
+# ROODYZAIN — setslowdns: atur / ganti domain SlowDNS (HC) setelah instalasi.
 # Dipakai bila saat install domain SlowDNS dilewati (default slow.<domain>)
-# atau ingin diganti tanpa instal ulang. Mengubah dnsttSettings.domain di
-# inbound vless-dnstt pada /etc/xray/config.json, lalu restart Xray.
-# Bila inbound vless-dnstt tidak ada (mis. instalasi lama pakai Xray resmi),
-# inbound ditambahkan kembali dari template bawaan script ini.
+# atau ingin diganti tanpa instal ulang.
+#
+# Desain baru (cara sg1, 11 Des 2026): SlowDNS TIDAK lagi di dalam config
+# Xray (inbound vless-dnstt sudah dihapus — 3 inbound DNSTT tidak bisa
+# berbagi UDP 53). Domain HC tinggal di DUA service systemd:
+#   - slowdns-1ftunnel.service : flag -hc-domain <domain>
+#   - slowdns-hc-loopback.service : argumen domain di akhir ExecStart
+# Script ini mengganti domain di kedua service, lalu restart keduanya.
+# Domain 1FTunnel (x1ft.<domain> / ns1ft.<domain>) diturunkan dari domain
+# UTAMA dan TIDAK ikut diganti di sini.
+#
+# Bila service SlowDNS belum terpasang (instalasi lama / 1FTunnel belum
+# di-install), script berhenti dengan pesan jelas — config Xray TIDAK
+# disentuh.
+#
 # Setelah ganti domain, pastikan record NS domain baru sudah menunjuk ke
 # VPS ini (NS <domain> -> ns1.<domain-utama>), kalau tidak SlowDNS tidak jalan.
 
-XRAY_CONF="${RZ_XRAY_CONFIG:-/etc/xray/config.json}"
-XRAY_BIN="${RZ_XRAY_BIN:-/usr/local/bin/xray}"
+SLOWDNS_1FT_SERVICE="${RZ_SLOWDNS_1FT_SERVICE:-/etc/systemd/system/slowdns-1ftunnel.service}"
+SLOWDNS_HC_SERVICE="${RZ_SLOWDNS_HC_SERVICE:-/etc/systemd/system/slowdns-hc-loopback.service}"
+SLOWDNS_DOMAIN_FILE="${RZ_SLOWDNS_DOMAIN_FILE:-/etc/xray/slowdns-domain}"
 
 RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
@@ -35,14 +47,12 @@ valid_domain() {
         && [[ "$d" =~ \.[a-z]{2,}$ ]]
 }
 
-# Ambil domain SlowDNS saat ini (kosong bila inbound tidak ada).
+# Ambil domain SlowDNS HC saat ini, langsung dari service dnstt-server
+# (sumber kebenaran — JANGAN pakai fallback hardcode di rzlib bila service
+# tidak ada, karena itu bisa menampilkan domain yang bukan domain live).
 cur_domain=""
-if type rz_dnstt_domain >/dev/null 2>&1; then
-    cur_domain="$(rz_dnstt_domain)"
-fi
-has_inbound=0
-if type rz_xray_has_tag >/dev/null 2>&1 && rz_xray_has_tag vless-dnstt; then
-    has_inbound=1
+if [ -f "$SLOWDNS_1FT_SERVICE" ]; then
+    cur_domain="$(sed -nE 's/.*-hc-domain[[:space:]]+([^[:space:]]+).*/\1/p' "$SLOWDNS_1FT_SERVICE" 2>/dev/null | head -1)"
 fi
 
 # Domain bisa diisi lewat argumen: setslowdns slow-id.roodyzain.web.id
@@ -50,13 +60,18 @@ new_domain="${1:-}"
 new_domain="$(echo "$new_domain" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
 
 clear
-rz_header "DOMAIN SLOWDNS (DNSTT)"
-if [ "$has_inbound" = "1" ]; then
+rz_header "DOMAIN SLOWDNS (HC)"
+if [ -f "$SLOWDNS_1FT_SERVICE" ] && [ -f "$SLOWDNS_HC_SERVICE" ]; then
     echo "  Domain saat ini : ${cur_domain:-"(belum diatur)"}"
+    echo "  Service 1FTunnel: $SLOWDNS_1FT_SERVICE"
+    echo "  Service HC      : $SLOWDNS_HC_SERVICE"
 else
-    echo -e "  Domain saat ini : ${YELLOW}inbound vless-dnstt tidak ada (SlowDNS tidak aktif)${RESET}"
+    echo -e "  ${YELLOW}SlowDNS 1FTunnel belum terpasang di VPS ini.${RESET}"
+    echo "  Service slowdns-1ftunnel / slowdns-hc-loopback tidak ditemukan."
+    echo "  Pasang dulu SlowDNS cara sg1 (dnstt-server + loopback HC),"
+    echo "  baru setslowdns bisa mengganti domain."
+    exit 1
 fi
-echo "  Config          : $XRAY_CONF"
 echo
 
 if [ -z "$new_domain" ]; then
@@ -75,120 +90,63 @@ if ! valid_domain "$new_domain"; then
     exit 1
 fi
 
-if [ "$new_domain" = "$cur_domain" ] && [ "$has_inbound" = "1" ]; then
+if [ "$new_domain" = "$cur_domain" ]; then
     echo -e "${YELLOW}Domain sudah $new_domain, tidak ada yang diubah.${RESET}"
     exit 0
 fi
 
-[ -f "$XRAY_CONF" ] || { echo -e "${RED}Config Xray tidak ditemukan: $XRAY_CONF${RESET}"; exit 1; }
-command -v python3 >/dev/null 2>&1 || { echo -e "${RED}python3 tidak ditemukan.${RESET}"; exit 1; }
+# Backup kedua service sebelum diubah.
+cp "$SLOWDNS_1FT_SERVICE" "${SLOWDNS_1FT_SERVICE}.bak-setslowdns" || { echo -e "${RED}Gagal membackup service 1FTunnel.${RESET}"; exit 1; }
+cp "$SLOWDNS_HC_SERVICE" "${SLOWDNS_HC_SERVICE}.bak-setslowdns" || { echo -e "${RED}Gagal membackup service HC.${RESET}"; exit 1; }
 
-# Backup config sebelum diubah.
-cp "$XRAY_CONF" "${XRAY_CONF}.bak-setslowdns" || { echo -e "${RED}Gagal membackup config.${RESET}"; exit 1; }
+restore_services() {
+    cp "${SLOWDNS_1FT_SERVICE}.bak-setslowdns" "$SLOWDNS_1FT_SERVICE" 2>/dev/null || true
+    cp "${SLOWDNS_HC_SERVICE}.bak-setslowdns" "$SLOWDNS_HC_SERVICE" 2>/dev/null || true
+    systemctl daemon-reload 2>/dev/null || true
+    systemctl restart slowdns-1ftunnel slowdns-hc-loopback 2>/dev/null || true
+}
 
-if [ "$has_inbound" = "1" ]; then
-    # Ubah domain di dnsttSettings yang sudah ada (teks mentah dipertahankan
-    # supaya komentar // __RZ_CLIENTS__ tidak hilang).
-    RZ_NEW_DOMAIN="$new_domain" RZ_CONF="$XRAY_CONF" python3 - <<'PYEOF'
-import os, re, sys
-
-cfg = os.environ["RZ_CONF"]
-new_domain = os.environ["RZ_NEW_DOMAIN"]
-with open(cfg, encoding="utf-8") as f:
-    text = f.read()
-new_text, n = re.subn(
-    r'("dnsttSettings"\s*:\s*\{\s*"domain"\s*:\s*")[^"]*(")',
-    lambda m: m.group(1) + new_domain + m.group(2),
-    text, count=1,
-)
-if n != 1:
-    print("GAGAL: blok dnsttSettings.domain tidak ditemukan di config.", file=sys.stderr)
-    sys.exit(1)
-with open(cfg, "w", encoding="utf-8") as f:
-    f.write(new_text)
-PYEOF
-    if [ $? -ne 0 ]; then
-        echo -e "${RED}Gagal mengubah domain. Config dikembalikan.${RESET}"
-        cp "${XRAY_CONF}.bak-setslowdns" "$XRAY_CONF"
-        exit 1
-    fi
-else
-    # Inbound tidak ada: tambahkan kembali sebelum inbound vless-httpupgrade.
-    RZ_NEW_DOMAIN="$new_domain" RZ_CONF="$XRAY_CONF" python3 - <<'PYEOF'
-import os, re, sys, uuid
-
-cfg = os.environ["RZ_CONF"]
-new_domain = os.environ["RZ_NEW_DOMAIN"]
-with open(cfg, encoding="utf-8") as f:
-    text = f.read()
-if '"vless-dnstt"' in text:
-    print("GAGAL: inbound vless-dnstt ternyata sudah ada.", file=sys.stderr)
-    sys.exit(1)
-inbound = (
-    '    {\n'
-    '      "tag": "vless-dnstt",\n'
-    '      "listen": "0.0.0.0",\n'
-    '      "port": 53,\n'
-    '      "protocol": "vless",\n'
-    '      "settings": {\n'
-    '        "decryption": "none",\n'
-    '        "clients": [\n'
-    '          {\n'
-    '            "id": "' + str(uuid.uuid4()) + '"\n'
-    '          }\n'
-    '          // __RZ_CLIENTS__\n'
-    '        ]\n'
-    '      },\n'
-    '      "streamSettings": {\n'
-    '        "network": "dnstt",\n'
-    '        "dnsttSettings": {\n'
-    '          "domain": "' + new_domain + '",\n'
-    '          "transport": "udp"\n'
-    '        }\n'
-    '      }\n'
-    '    },\n'
-)
-anchor = re.search(r'\n    \{\n      "tag": "vless-httpupgrade"', text)
-if not anchor:
-    print("GAGAL: anchor inbound vless-httpupgrade tidak ditemukan.", file=sys.stderr)
-    sys.exit(1)
-text = text[:anchor.start()] + "\n" + inbound + text[anchor.start() + 1:]
-with open(cfg, "w", encoding="utf-8") as f:
-    f.write(text)
-PYEOF
-    if [ $? -ne 0 ]; then
-        echo -e "${RED}Gagal menambahkan inbound vless-dnstt. Config dikembalikan.${RESET}"
-        cp "${XRAY_CONF}.bak-setslowdns" "$XRAY_CONF"
-        exit 1
-    fi
-    echo -e "${GREEN}Inbound vless-dnstt ditambahkan kembali.${RESET}"
+# Ganti -hc-domain di service 1FTunnel dan argumen domain di service HC
+# (token setelah "server.key " di ExecStart loopback).
+if ! sed -i -E "s/(-hc-domain[[:space:]]+)[^[:space:]]+/\1${new_domain}/" "$SLOWDNS_1FT_SERVICE"; then
+    echo -e "${RED}Gagal mengubah domain di service 1FTunnel. Service dikembalikan.${RESET}"
+    restore_services
+    exit 1
 fi
-
-# Validasi config, lalu restart Xray.
-if ! "$XRAY_BIN" run -test -config "$XRAY_CONF" >/dev/null 2>&1; then
-    echo -e "${RED}Config tidak valid setelah diubah. Config dikembalikan.${RESET}"
-    cp "${XRAY_CONF}.bak-setslowdns" "$XRAY_CONF"
-    systemctl restart xray 2>/dev/null || true
+if ! sed -i -E "s|(server\.key[[:space:]]+)[^[:space:]]+|\1${new_domain}|" "$SLOWDNS_HC_SERVICE"; then
+    echo -e "${RED}Gagal mengubah domain di service HC. Service dikembalikan.${RESET}"
+    restore_services
     exit 1
 fi
 
-systemctl restart xray
+# Pastikan penggantian benar-benar terjadi di kedua file.
+if ! grep -q -- "-hc-domain $new_domain" "$SLOWDNS_1FT_SERVICE" \
+    || ! grep -q -- "server.key $new_domain" "$SLOWDNS_HC_SERVICE"; then
+    echo -e "${RED}Domain baru tidak ditemukan di service setelah diubah. Service dikembalikan.${RESET}"
+    restore_services
+    exit 1
+fi
+
+systemctl daemon-reload
+systemctl restart slowdns-1ftunnel slowdns-hc-loopback
 sleep 2
-if systemctl is-active --quiet xray; then
+
+if systemctl is-active --quiet slowdns-1ftunnel && systemctl is-active --quiet slowdns-hc-loopback; then
+    printf '%s\n' "$new_domain" > "$SLOWDNS_DOMAIN_FILE" 2>/dev/null || true
     echo -e "${GREEN}Domain SlowDNS diubah menjadi: $new_domain${RESET}"
     if ss -uln 2>/dev/null | grep -q ":53 "; then
         echo -e "${GREEN}SlowDNS aktif (UDP 53 mendengarkan).${RESET}"
     else
-        echo -e "${YELLOW}Xray jalan, tapi UDP 53 belum terlihat mendengarkan. Cek 'ss -uln | grep 53'.${RESET}"
+        echo -e "${YELLOW}Service jalan, tapi UDP 53 belum terlihat mendengarkan. Cek 'ss -uln | grep 53'.${RESET}"
     fi
     echo
     echo "PENTING: pastikan record NS $new_domain sudah menunjuk ke VPS ini,"
     echo "kalau tidak SlowDNS tidak akan konek dari HP."
-    echo "Backup config lama: ${XRAY_CONF}.bak-setslowdns"
+    echo "Backup service lama: ${SLOWDNS_1FT_SERVICE}.bak-setslowdns"
+    echo "                    ${SLOWDNS_HC_SERVICE}.bak-setslowdns"
 else
-    echo -e "${RED}Xray gagal jalan setelah restart. Config dikembalikan.${RESET}"
-    cp "${XRAY_CONF}.bak-setslowdns" "$XRAY_CONF"
-    systemctl restart xray 2>/dev/null || true
+    echo -e "${RED}Service SlowDNS gagal jalan setelah restart. Service dikembalikan.${RESET}"
+    restore_services
     exit 1
 fi
 rz_footer

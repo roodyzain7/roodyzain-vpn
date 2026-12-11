@@ -1,0 +1,12 @@
+[Unit]
+Description=SlowDNS 1FTunnel (dnstt khusus 1FTunnel, UDP 53)
+After=network-online.target
+Wants=network-online.target
+[Service]
+WorkingDirectory=/root/slowdns-1ftunnel
+ExecStart=/root/slowdns-1ftunnel/dnstt-server -udp 0.0.0.0:53 -privkey-file /root/slowdns-1ftunnel/server.key -hc-domain __RZ_SLOWDNS_DOMAIN__ -hc-upstream 127.0.0.1:5301 -xray-domain x1ft.__RZ_DOMAIN__ -xray-route /vless=127.0.0.1:10002,/vmess=127.0.0.1:10001,/trojan=127.0.0.1:10003 ns1ft.__RZ_DOMAIN__ 127.0.0.1:2222
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=1048576
+[Install]
+WantedBy=multi-user.target

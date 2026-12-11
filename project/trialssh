@@ -172,6 +172,7 @@ echo " WebSocket       : 80, 443 (path /rzssh)"
 echo " Limit IP        : 1 IP"
 echo " Limit Kuota     : 1 GB"
 echo " UDPGW           : 7100-7600 (cek status via menu UDP Gateway)"
+$(rz_show_ssh_slowdns "$user" "$passwd" "$domain")
 rz_footer)"
 printf '%s\n' "$ssh_block"
 rz_tg_send "$(rz_tg_format_ssh "$user" "$passwd" "$exp_time (TRIAL $dur_label)" "$domain" "1 IP" "1 GB")" 2>/dev/null || true

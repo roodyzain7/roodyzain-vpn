@@ -1,0 +1,43 @@
+#!/bin/bash
+# delltrojan — Hapus akun Trojan (ROODYZAIN).
+# Tampilkan daftar bernomor -> pilih nomor -> konfirmasi -> hapus dari
+# config (trojan-ws & trojan-grpc) + DB utama/trial -> restart xray.
+_RZLIB="$(dirname "$0")/rzlib"
+[ -f "$_RZLIB" ] || _RZLIB="/usr/bin/rzlib"
+# shellcheck disable=SC1090
+. "$_RZLIB"
+
+PROTO="trojan"
+LABEL="Trojan"
+
+clear
+rz_header "Hapus Akun $LABEL"
+rz_pick_user "$PROTO" "all" || exit 1
+user="$RZ_USER"
+id="$(rz_db_get_id "$PROTO" "$user")"
+
+printf "   Hapus akun '%s'? [y/N]: " "$user"
+read -r yn
+case "$yn" in
+    y|Y) ;;
+    *) echo "Dibatalkan."; exit 0 ;;
+esac
+
+if [ -n "$id" ]; then
+    rz_xray_del "trojan-ws" "$id" || echo "Peringatan: akun tidak ditemukan di trojan-ws."
+    rz_xray_del "trojan-grpc" "$id" || echo "Peringatan: akun tidak ditemukan di trojan-grpc."
+    if rz_xray_has_tag "trojan-slowdns"; then
+        rz_xray_del "trojan-slowdns" "$id" || echo "Peringatan: akun tidak ditemukan di trojan-slowdns."
+    fi
+    if rz_xray_has_tag "trojan-httpupgrade"; then
+        rz_xray_del "trojan-httpupgrade" "$id" || echo "Peringatan: akun tidak ditemukan di trojan-httpupgrade."
+    fi
+    if rz_xray_has_tag "trojan-xhttp"; then
+        rz_xray_del "trojan-xhttp" "$id" || echo "Peringatan: akun tidak ditemukan di trojan-xhttp."
+    fi
+fi
+rz_db_del "$PROTO" "$user"
+rz_xray_restart
+
+rz_footer
+echo "Akun $LABEL '$user' sudah dihapus."

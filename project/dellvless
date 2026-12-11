@@ -26,8 +26,8 @@ esac
 if [ -n "$id" ]; then
     rz_xray_del "vless-ws" "$id" || echo "Peringatan: akun tidak ditemukan di vless-ws."
     rz_xray_del "vless-grpc" "$id" || echo "Peringatan: akun tidak ditemukan di vless-grpc."
-    if rz_xray_has_tag "vless-dnstt"; then
-        rz_xray_del "vless-dnstt" "$id" || echo "Peringatan: akun tidak ditemukan di vless-dnstt."
+    if rz_xray_has_tag "vless-slowdns"; then
+        rz_xray_del "vless-slowdns" "$id" || echo "Peringatan: akun tidak ditemukan di vless-slowdns."
     fi
     if rz_xray_has_tag "vless-httpupgrade"; then
         rz_xray_del "vless-httpupgrade" "$id" || echo "Peringatan: akun tidak ditemukan di vless-httpupgrade."

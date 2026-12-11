@@ -30,12 +30,23 @@ if ! rz_xray_add "trojan-grpc" "$(rz_client_json "$PROTO" "$user" "$id")"; then
     rz_xray_del "trojan-ws" "$id" >/dev/null 2>&1 || true
     exit 1
 fi
+# SlowDNS: daftarkan ID yang sama ke inbound trojan-slowdns supaya
+# akun ini langsung bisa dipakai via SlowDNS.
+if rz_xray_has_tag "trojan-slowdns"; then
+    if ! rz_xray_add "trojan-slowdns" "$(rz_client_json "$PROTO" "$user" "$id")"; then
+        echo "Gagal menambah akun ke inbound trojan-slowdns."
+        rz_xray_del "trojan-ws" "$id" >/dev/null 2>&1 || true
+        rz_xray_del "trojan-grpc" "$id" >/dev/null 2>&1 || true
+        exit 1
+    fi
+fi
 # HTTPUpgrade: daftarkan password yang sama ke inbound trojan-httpupgrade.
 if rz_xray_has_tag "trojan-httpupgrade"; then
     if ! rz_xray_add "trojan-httpupgrade" "$(rz_client_json "$PROTO" "$user" "$id")"; then
         echo "Gagal menambah akun ke inbound trojan-httpupgrade."
         rz_xray_del "trojan-ws" "$id" >/dev/null 2>&1 || true
         rz_xray_del "trojan-grpc" "$id" >/dev/null 2>&1 || true
+        rz_xray_del "trojan-slowdns" "$id" >/dev/null 2>&1 || true
         exit 1
     fi
 fi
@@ -45,6 +56,7 @@ if rz_xray_has_tag "trojan-xhttp"; then
         echo "Gagal menambah akun ke inbound trojan-xhttp."
         rz_xray_del "trojan-ws" "$id" >/dev/null 2>&1 || true
         rz_xray_del "trojan-grpc" "$id" >/dev/null 2>&1 || true
+        rz_xray_del "trojan-slowdns" "$id" >/dev/null 2>&1 || true
         rz_xray_del "trojan-httpupgrade" "$id" >/dev/null 2>&1 || true
         exit 1
     fi

@@ -1,0 +1,12 @@
+[Unit]
+Description=SlowDNS HC (loopback, didelegasikan dnstt 1FTunnel)
+After=network-online.target
+Wants=network-online.target
+[Service]
+WorkingDirectory=/root/slowdns
+ExecStart=/root/slowdns/slowdns -udp 127.0.0.1:5301 -privkey-file /root/slowdns/server.key __RZ_SLOWDNS_DOMAIN__ 127.0.0.1:2222
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=1048576
+[Install]
+WantedBy=multi-user.target

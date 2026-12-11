@@ -40,17 +40,41 @@ RZ_SS_METHOD="aes-128-gcm"
 # Info dasar
 # ---------------------------------------------------------------------------
 
-# Cetak domain DNSTT dari config Xray (dnsttSettings.domain di inbound
-# vless-dnstt); kosong bila inbound DNSTT tidak ada atau masih placeholder.
-rz_dnstt_domain() {
-    local cfg="${RZ_XRAY_CONFIG:-/etc/xray/config.json}" d
-    [ -f "$cfg" ] || return 0
-    d="$(awk '/"tag"[[:space:]]*:[[:space:]]*"vless-dnstt"/{f=1} f && /"domain"/{print; exit}' "$cfg" \
-        | sed -E 's/.*"domain"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/')"
-    case "$d" in
-        __RZ_*|"") printf '' ;;
-        *) printf '%s' "$d" ;;
-    esac
+# ---------------------------------------------------------------------------
+# SlowDNS cara sg1 — dnstt-server 1FTunnel pegang UDP 53, HC didelegasikan
+# ke loopback 127.0.0.1:5301, sslh 2222 (SSH -> Dropbear 2223, lain -> mux
+# 10089), Xray inbound vless/vmess/trojan-slowdns + slowdns-mux.
+# Domain dibaca dari service dnstt-server (fallback hardcode domain 126);
+# public key dibaca dari file .pub (JANGAN hardcode, jangan baca .key).
+# ---------------------------------------------------------------------------
+RZ_SLOWDNS_HC_PUBKEY_FILE="${RZ_SLOWDNS_HC_PUBKEY_FILE:-/root/slowdns/server.pub}"
+RZ_SLOWDNS_1FT_PUBKEY_FILE="${RZ_SLOWDNS_1FT_PUBKEY_FILE:-/root/slowdns-1ftunnel/server.pub}"
+RZ_SLOWDNS_1FT_SERVICE="${RZ_SLOWDNS_1FT_SERVICE:-/etc/systemd/system/slowdns-1ftunnel.service}"
+
+# IP publik VPS (kolom pertama hostname -I).
+rz_slowdns_ip() {
+    hostname -I 2>/dev/null | awk '{print $1}'
+}
+
+# Domain SlowDNS HC (Type NULL), dari -hc-domain service dnstt-server.
+rz_slowdns_hc_domain() {
+    local d
+    d="$(sed -nE 's/.*-hc-domain[[:space:]]+([^[:space:]]+).*/\1/p' "$RZ_SLOWDNS_1FT_SERVICE" 2>/dev/null | head -1)"
+    [ -n "$d" ] && printf '%s' "$d" || printf 'slow-id.roodyzain.web.id'
+}
+
+# Domain SlowDNS 1FTunnel Xray (VLESS/VMess/Trojan), dari -xray-domain.
+rz_slowdns_x1ft_domain() {
+    local d
+    d="$(sed -nE 's/.*-xray-domain[[:space:]]+([^[:space:]]+).*/\1/p' "$RZ_SLOWDNS_1FT_SERVICE" 2>/dev/null | head -1)"
+    [ -n "$d" ] && printf '%s' "$d" || printf 'x1ft.id.roodyzain.web.id'
+}
+
+# Domain SlowDNS 1FTunnel SSH (ns1ft...), turunan dari domain x1ft.
+rz_slowdns_ns1ft_domain() {
+    local x
+    x="$(rz_slowdns_x1ft_domain)"
+    printf '%s' "${x/#x1ft./ns1ft.}"
 }
 
 # rz_xray_has_tag <tag> — true (0) bila inbound bertag <tag> ada di config.
@@ -488,13 +512,213 @@ rz_link_vless() {
     printf 'vless://%s@%s:80?encryption=none&security=none&type=xhttp&mode=auto&path=%%2Fvless-xhttp#VLESS-XHTTP-%s\n' "$uuid" "$domain" "$user"
 }
 
-# rz_link_vless_dnstt <user> <uuid> <domain> <dnstt-domain>
-# Satu baris: link SlowDNS/DNSTT (skema dnstt://, port 53 UDP).
-# Format: dnstt://<uuid>@<domain>:53?protocol=vless&domain=<dnstt-domain>
-#         &dns=1.1.1.1:53&qtype=NULL&transport=udp&utls=none#<user>-DNSTT
-rz_link_vless_dnstt() {
-    local user="$1" uuid="$2" domain="$3" dnstt="$4"
-    printf 'dnstt://%s@%s:53?protocol=vless&domain=%s&dns=1.1.1.1%%3A53&qtype=NULL&transport=udp&utls=none#%s-DNSTT\n' "$uuid" "$domain" "$dnstt" "$user"
+# rz_link_slowdns <proto> <user> <cred> <addr> <label>
+# Link SlowDNS siap import, sama seperti sg1 (slowdns_proto_link):
+# - HC (label slowdns): TCP port 443 (VLESS/VMess/Trojan).
+# - 1FTunnel (label 1ftunnel): WS port 80, path /vless /vmess /trojan.
+# <cred> = UUID (vmess/vless) atau password (trojan).
+rz_link_slowdns() {
+    local proto="$1" user="$2" cred="$3" addr="$4" label="$5"
+    local port net path host j
+    port="443"; net="tcp"; path=""; host=""
+    if [ "$label" = "1ftunnel" ]; then
+        port="80"; net="ws"; host="$addr"
+        case "$proto" in
+            vless) path="/vless" ;;
+            vmess) path="/vmess" ;;
+            trojan) path="/trojan" ;;
+        esac
+    fi
+    case "$proto" in
+        vless)
+            if [ "$label" = "1ftunnel" ]; then
+                printf 'vless://%s@%s:80?encryption=none&security=none&type=ws&host=%s&path=/vless#%s-1ftunnel\n' "$cred" "$addr" "$addr" "$user"
+            else
+                printf 'vless://%s@%s:443?encryption=none&security=none&type=tcp#%s-slowdns\n' "$cred" "$addr" "$user"
+            fi ;;
+        vmess)
+            j="$(printf '{"v":"2","ps":"%s-%s","add":"%s","port":"%s","id":"%s","aid":"0","net":"%s","type":"none","host":"%s","path":"%s","tls":""}' "$user" "$label" "$addr" "$port" "$cred" "$net" "$host" "$path")"
+            printf 'vmess://%s\n' "$(printf '%s' "$j" | base64 -w0)" ;;
+        trojan)
+            if [ "$net" = "ws" ]; then
+                printf 'trojan://%s@%s:80?security=none&type=ws&host=%s&path=%s#%s-1ftunnel\n' "$cred" "$addr" "$addr" "$path" "$user"
+            else
+                printf 'trojan://%s@%s:443?security=none&type=tcp#%s-slowdns\n' "$cred" "$addr" "$user"
+            fi ;;
+        *) return 1 ;;
+    esac
+}
+
+# rz_slowdns_dnstt_link <user> <uuid> <addr> <hc-domain>
+# Link dnstt:// VLESS (HC) — sama seperti sg1 (skema dnstt://, port 53).
+rz_slowdns_dnstt_link() {
+    local user="$1" uuid="$2" addr="$3" hc_domain="$4"
+    printf 'dnstt://%s@%s:53?protocol=vless&domain=%s&dns=1.1.1.1%%3A53&qtype=NULL&transport=udp&utls=none#%s-DNSTT\n' "$uuid" "$addr" "$hc_domain" "$user"
+}
+
+# rz_show_slowdns <proto> <user> <cred> — seksi SlowDNS (HC + 1FTunnel)
+# untuk blok terminal CEK AKUN, sama seperti sg1 (slowdns_client_block
+# + blok VLESS). Tampil hanya bila akun terdaftar di inbound slowdns
+# yang sesuai; diam bila SlowDNS belum terpasang (tidak ada key).
+rz_show_slowdns() {
+    local proto="$1" user="$2" cred="$3"
+    local tag hc_domain x1ft_domain hc_key ft_key addr
+    case "$proto" in
+        vless) tag="vless-slowdns" ;;
+        vmess) tag="vmess-slowdns" ;;
+        trojan) tag="trojan-slowdns" ;;
+        *) return 0 ;;
+    esac
+    rz_xray_has_client "$tag" "$cred" || return 0
+    [ -f "$RZ_SLOWDNS_HC_PUBKEY_FILE" ] || return 0
+    hc_key="$(cat "$RZ_SLOWDNS_HC_PUBKEY_FILE" 2>/dev/null)"
+    [ -n "$hc_key" ] || return 0
+    hc_domain="$(rz_slowdns_hc_domain)"
+    addr="$(rz_slowdns_ip)"
+    [ -n "$addr" ] || addr="$(rz_domain)"
+    echo "  ────────────────────────────────────────────────────────"
+    echo "  SLOWDNS (DNS TUNNEL)"
+    echo "  Nameserver  : $hc_domain"
+    echo "  DNS Server  : $addr"
+    echo "  Public Key  : $hc_key"
+    echo "  Type        : NULL"
+    case "$proto" in
+        vless)
+            echo "  VLESS SLOWDNS : $(rz_link_slowdns vless "$user" "$cred" "$addr" slowdns)"
+            echo "  VLESS DNSTT   : $(rz_slowdns_dnstt_link "$user" "$cred" "$addr" "$hc_domain")" ;;
+        vmess)
+            echo "  LINK VMESS SLOWDNS (HC, TCP)"
+            echo "  $(rz_link_slowdns vmess "$user" "$cred" "$addr" slowdns)" ;;
+        trojan)
+            echo "  LINK TROJAN SLOWDNS (HC, TCP)"
+            echo "  $(rz_link_slowdns trojan "$user" "$cred" "$addr" slowdns)" ;;
+    esac
+    [ -f "$RZ_SLOWDNS_1FT_PUBKEY_FILE" ] || return 0
+    ft_key="$(cat "$RZ_SLOWDNS_1FT_PUBKEY_FILE" 2>/dev/null)"
+    [ -n "$ft_key" ] || return 0
+    x1ft_domain="$(rz_slowdns_x1ft_domain)"
+    echo "  ────────────────────────────────────────────────────────"
+    echo "  SLOWDNS 1FTUNNEL"
+    echo "  Nameserver  : $x1ft_domain"
+    echo "  DNS Server  : $addr"
+    echo "  Public Key  : $ft_key"
+    echo "  Type        : 1F"
+    case "$proto" in
+        vless)
+            echo "  VLESS 1FTUNNEL : $(rz_link_slowdns vless "$user" "$cred" "$addr" 1ftunnel)" ;;
+        vmess)
+            echo "  LINK VMESS 1FTUNNEL (SlowDNS WS)"
+            echo "  $(rz_link_slowdns vmess "$user" "$cred" "$addr" 1ftunnel)" ;;
+        trojan)
+            echo "  LINK TROJAN 1FTUNNEL (SlowDNS WS)"
+            echo "  $(rz_link_slowdns trojan "$user" "$cred" "$addr" 1ftunnel)" ;;
+    esac
+}
+
+# rz_tg_slowdns <proto> <user> <cred> — seksi SlowDNS (HC + 1FTunnel)
+# untuk pesan Telegram (gaya ◇, link dibungkus <code>), isi sama seperti
+# terminal. Dipanggil dari rz_tg_format_xray.
+rz_tg_slowdns() {
+    local proto="$1" user="$2" cred="$3"
+    local B="$RZ_TG_BORDER" pname tag hc_domain x1ft_domain hc_key ft_key addr
+    case "$proto" in
+        vless) tag="vless-slowdns"; pname="VLESS" ;;
+        vmess) tag="vmess-slowdns"; pname="VMESS" ;;
+        trojan) tag="trojan-slowdns"; pname="TROJAN" ;;
+        *) return 0 ;;
+    esac
+    rz_xray_has_client "$tag" "$cred" || return 0
+    [ -f "$RZ_SLOWDNS_HC_PUBKEY_FILE" ] || return 0
+    hc_key="$(cat "$RZ_SLOWDNS_HC_PUBKEY_FILE" 2>/dev/null)"
+    [ -n "$hc_key" ] || return 0
+    hc_domain="$(rz_slowdns_hc_domain)"
+    addr="$(rz_slowdns_ip)"
+    [ -n "$addr" ] || addr="$(rz_domain)"
+    printf '%s\n SLOWDNS (DNS TUNNEL)\n%s\n' "$B" "$B"
+    printf 'Nameserver : %s\n' "$hc_domain"
+    printf 'DNS Server : %s\n' "$addr"
+    printf 'Public Key : %s\n' "$(rz_tg_code "$hc_key")"
+    printf 'Type       : NULL\n'
+    case "$proto" in
+        vless)
+            printf '%s\n %s SLOWDNS\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "$(rz_link_slowdns vless "$user" "$cred" "$addr" slowdns)")"
+            printf '%s\n %s DNSTT\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "$(rz_slowdns_dnstt_link "$user" "$cred" "$addr" "$hc_domain")")" ;;
+        vmess|trojan)
+            printf '%s\n LINK %s SLOWDNS (HC, TCP)\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "$(rz_link_slowdns "$proto" "$user" "$cred" "$addr" slowdns)")" ;;
+    esac
+    [ -f "$RZ_SLOWDNS_1FT_PUBKEY_FILE" ] || return 0
+    ft_key="$(cat "$RZ_SLOWDNS_1FT_PUBKEY_FILE" 2>/dev/null)"
+    [ -n "$ft_key" ] || return 0
+    x1ft_domain="$(rz_slowdns_x1ft_domain)"
+    printf '%s\n SLOWDNS 1FTUNNEL\n%s\n' "$B" "$B"
+    printf 'Nameserver : %s\n' "$x1ft_domain"
+    printf 'DNS Server : %s\n' "$addr"
+    printf 'Public Key : %s\n' "$(rz_tg_code "$ft_key")"
+    printf 'Type       : 1F\n'
+    case "$proto" in
+        vless)
+            printf '%s\n %s 1FTUNNEL\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "$(rz_link_slowdns vless "$user" "$cred" "$addr" 1ftunnel)")" ;;
+        vmess|trojan)
+            printf '%s\n LINK %s 1FTUNNEL (SlowDNS WS)\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "$(rz_link_slowdns "$proto" "$user" "$cred" "$addr" 1ftunnel)")" ;;
+    esac
+}
+
+# rz_show_ssh_slowdns <user> <passwd> <domain> — seksi SSH SlowDNS (HC +
+# 1FTunnel) untuk blok terminal CEK AKUN SSH, sama seperti sg1
+# (slowdns_ssh_block + slowdns_1ftunnel_block ssh). Diam bila SlowDNS
+# belum terpasang (tidak ada key).
+rz_show_ssh_slowdns() {
+    local user="$1" passwd="$2" domain="$3"
+    local hc_domain ns1ft_domain hc_key ft_key addr
+    [ -f "$RZ_SLOWDNS_HC_PUBKEY_FILE" ] || return 0
+    hc_key="$(cat "$RZ_SLOWDNS_HC_PUBKEY_FILE" 2>/dev/null)"
+    [ -n "$hc_key" ] || return 0
+    hc_domain="$(rz_slowdns_hc_domain)"
+    addr="$(rz_slowdns_ip)"
+    [ -n "$addr" ] || addr="$domain"
+    echo " SSH DNSTT (DNS TUNNEL)"
+    [ -n "$passwd" ] && echo " SSH DNSTT  : $domain:53@$user:$passwd"
+    echo " Nameserver : $hc_domain"
+    echo " DNS Server : $addr"
+    echo " Public Key : $hc_key"
+    echo " Type       : NULL"
+    [ -f "$RZ_SLOWDNS_1FT_PUBKEY_FILE" ] || return 0
+    ft_key="$(cat "$RZ_SLOWDNS_1FT_PUBKEY_FILE" 2>/dev/null)"
+    [ -n "$ft_key" ] || return 0
+    ns1ft_domain="$(rz_slowdns_ns1ft_domain)"
+    echo " SLOWDNS 1FTUNNEL"
+    echo " Nameserver : $ns1ft_domain"
+    echo " DNS Server : $addr"
+    echo " Public Key : $ft_key"
+    echo " Type       : 1F"
+}
+
+# rz_tg_ssh_slowdns <user> <passwd> <domain> — seksi SSH SlowDNS untuk
+# pesan Telegram (gaya ◇, nilai penting dibungkus <code>).
+rz_tg_ssh_slowdns() {
+    local user="$1" passwd="$2" domain="$3"
+    local B="$RZ_TG_BORDER" hc_domain ns1ft_domain hc_key ft_key addr
+    [ -f "$RZ_SLOWDNS_HC_PUBKEY_FILE" ] || return 0
+    hc_key="$(cat "$RZ_SLOWDNS_HC_PUBKEY_FILE" 2>/dev/null)"
+    [ -n "$hc_key" ] || return 0
+    hc_domain="$(rz_slowdns_hc_domain)"
+    addr="$(rz_slowdns_ip)"
+    [ -n "$addr" ] || addr="$domain"
+    printf '%s\n SSH DNSTT (DNS TUNNEL)\n%s\n' "$B" "$B"
+    [ -n "$passwd" ] && printf 'SSH DNSTT  : %s\n' "$(rz_tg_code "$domain:53@$user:$passwd")"
+    printf 'Nameserver : %s\n' "$hc_domain"
+    printf 'DNS Server : %s\n' "$addr"
+    printf 'Public Key : %s\n' "$(rz_tg_code "$hc_key")"
+    printf 'Type       : NULL\n'
+    [ -f "$RZ_SLOWDNS_1FT_PUBKEY_FILE" ] || return 0
+    ft_key="$(cat "$RZ_SLOWDNS_1FT_PUBKEY_FILE" 2>/dev/null)"
+    [ -n "$ft_key" ] || return 0
+    ns1ft_domain="$(rz_slowdns_ns1ft_domain)"
+    printf '%s\n SLOWDNS 1FTUNNEL\n%s\n' "$B" "$B"
+    printf 'Nameserver : %s\n' "$ns1ft_domain"
+    printf 'DNS Server : %s\n' "$addr"
+    printf 'Public Key : %s\n' "$(rz_tg_code "$ft_key")"
+    printf 'Type       : 1F\n'
 }
 
 # rz_link_trojan <user> <password> <domain>
@@ -600,19 +824,9 @@ rz_show_account() {
         echo "  Link XHTTP TLS          : ${_rz_links[5]}"
         echo "  Link XHTTP non-TLS      : ${_rz_links[6]}"
     fi
-    # SlowDNS / DNSTT khusus VLESS — hanya bila akun ini memang terdaftar
-    # di inbound vless-dnstt (akun lama sebelum fitur ini tidak ditampilkan).
-    if [ "$proto" = "vless" ]; then
-        dnstt="$(rz_dnstt_domain)"
-        if [ -n "$dnstt" ] && rz_xray_has_client "vless-dnstt" "$id"; then
-            echo "  ────────────────────────────────────────────────────────"
-            echo "  SLOWDNS / DNSTT"
-            echo "  Nameserver  : $dnstt"
-            echo "  Port        : 53 (UDP)"
-            echo "  User ID     : $id"
-            echo "  Link DNSTT  : $(rz_link_vless_dnstt "$user" "$id" "$domain" "$dnstt")"
-        fi
-    fi
+    # SlowDNS (HC + 1FTunnel) — tampil bila akun terdaftar di inbound
+    # slowdns yang sesuai (vless/vmess/trojan-slowdns).
+    rz_show_slowdns "$proto" "$user" "$id"
 }
 
 # Hitung jumlah IP unik user di access log Xray ("-" bila log tidak ada).
@@ -815,15 +1029,7 @@ rz_tg_format_xray() {
         printf '%s\n %s XHTTP TLS\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "${_rz_links[5]}")"
         printf '%s\n %s XHTTP NO TLS\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "${_rz_links[6]}")"
     fi
-    if [ "$proto" = "vless" ]; then
-        dnstt="$(rz_dnstt_domain)"
-        if [ -n "$dnstt" ] && rz_xray_has_client "vless-dnstt" "$id"; then
-            printf '%s\n SLOWDNS / DNSTT\n%s\n' "$B" "$B"
-            printf 'Nameserver : %s\n' "$dnstt"
-            printf 'Port       : 53 (UDP)\n'
-            printf '%s\n %s DNSTT\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "$(rz_link_vless_dnstt "$user" "$id" "$domain" "$dnstt")")"
-        fi
-    fi
+    rz_tg_slowdns "$proto" "$user" "$id"
     printf '%s\n' "$B"
     printf 'Aktif Selama   : %s\n' "$(rz_tg_durasi "$exp" "$note")"
     printf 'Dibuat Pada    : %s\n' "$(rz_tg_id_date "$(date '+%Y-%m-%d')")"
@@ -856,8 +1062,11 @@ rz_tg_format_ssh() {
     printf 'Limit IP  : %s\n' "$lip"
     printf 'Limit Kuota : %s\n' "$lq"
     printf 'UDPGW     : 7100-7600\n'
-    printf '%s\n' "$B"
-    printf 'Aktif Selama   : %s\n' "$dur"
+    rz_tg_ssh_slowdns "$user" "$passwd" "$domain"
+    printf '%s
+' "$B"
+    printf 'Aktif Selama   : %s
+' "$dur"
     printf 'Dibuat Pada    : %s\n' "$(rz_tg_id_date "$(date '+%Y-%m-%d')")"
     printf 'Berakhir Pada  : %s\n' "$(rz_tg_id_date "$exp_date")"
     printf '%s\n' "$B"
