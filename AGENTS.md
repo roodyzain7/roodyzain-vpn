@@ -32,6 +32,21 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   (SlowDNS tidak aktif). Binary resmi disimpan sebagai xray.official.
   (Satu file base64 utuh 12,9 MB terlalu besar untuk push-files —
   batas request — makanya dipecah.)
+- SlowDNS cara sg1 (keputusan pemilik, 11 Des 2026): DNSTT bawaan Xray
+  (`vless-dnstt`) DIHAPUS — 3 inbound DNSTT tidak bisa berbagi UDP 53
+  (Xray gagal start, `bind: address already in use`). Penggantinya:
+  dnstt-server 1FTunnel pegang UDP 53, HC didelegasikan ke loopback
+  Go 127.0.0.1:5301, sslh 127.0.0.1:2222 (SSH -> Dropbear 2223,
+  lain -> mux 10089), Xray inbound `vless/vmess/trojan-slowdns`
+  (10086/10087/10088) + `slowdns-mux` dokodemo-door (10089, sniffing).
+  Binary dnstt-server + slowdns Go TIDAK dibundel ke repo (lisensi
+  NEXUS); operator menyalin sendiri dari VPS NEXUS-nya, installer
+  memverifikasi SHA-256. Template service ada di
+  `fodder/slowdns-1ftunnel/`; installer otomatisnya BELUM dibangun
+  (fresh install dari repo belum memasang dnstt-server/sslh).
+  `setslowdns` mengganti domain HC di kedua service systemd (bukan
+  lagi di config Xray). Output akun menampilkan seksi SlowDNS HC
+  (Type NULL) + 1FTunnel (Type 1F) di VLESS/VMess/Trojan/SSH.
 
 ## Struktur & konvensi
 
@@ -45,10 +60,11 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   `/var/log/xray/`, `/etc/haproxy/roodyzain.pem`.
 - DB: `### <user> <YYYY-MM-DD> <id>`; trial: `### <trial-xxxxxx> <epoch> <id>`.
 - Config Xray: SATU file `/etc/xray/config.json`, inbounds bertag
-  (`vmess-ws`, `vless-ws`, `trojan-ws`, `ss-ws`, `*-grpc`, `vless-dnstt`),
+  (`vmess-ws`, `vless-ws`, `trojan-ws`, `ss-ws`, `*-grpc`,
+  `vless/vmess/trojan-slowdns`, `slowdns-mux`),
   marker `// __RZ_CLIENTS__` di tiap array clients.
 - Port: Xray 10001–10008, nginx 1010/1013, ws-stunnel 10015 (path `/rzssh`),
-  HAProxy 80/443/8080, DNSTT 53, SSH 22, Dropbear 109/143, OpenVPN 1194,
+  HAProxy 80/443/8080, SlowDNS 53 (dnstt-server), SSH 22, Dropbear 109/143, OpenVPN 1194,
   BadVPN/UDP 7100–7300.
 - Variabel path di rzlib memakai `${VAR:-default}` supaya bisa di-override
   saat pengujian (mis. `RZ_XRAY_DIR=/tmp/...`).

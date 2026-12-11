@@ -31,8 +31,9 @@ ARISCTUNNEL.
   password di `/etc/hysteria2/config.yaml`); menggantikan ZiVPN yang
   sudah dihapus
 - **UDP Custom** — port 7100/7200/7300/7400/7500/7600 via badvpn-udpgw
-- **SlowDNS** — inbound Xray VLESS+DNSTT di UDP 53 (domain `slow.<domain>`,
-  buat record NS ke VPS ini)
+- **SlowDNS** — dnstt-server 1FTunnel di UDP 53 + mux Xray
+  (VLESS/VMess/Trojan; domain HC `slow.<domain>`, domain 1FTunnel
+  `x1ft.<domain>` / `ns1ft.<domain>`, buat record NS ke VPS ini)
 - **Manajemen akun** — buat/perpanjang/hapus/cek akun per protokol, akun
   trial 60 menit, hapus expired otomatis (cron tiap 5 menit), limit IP
   (batas sesi SSH, ditegakkan autokill), kuota tercatat, backup/restore
@@ -111,7 +112,7 @@ fodder/             config yang dipasang setup.sh
 | Xray gRPC | 10005 vmess, 10006 vless, 10007 trojan, 10008 ss |
 | Nginx | 1010 (WS), 1013 (gRPC), 8080 (ACME) |
 | SSH-WS (ws-stunnel) | 10015, path `/rzssh` |
-| DNSTT (SlowDNS) | 53 UDP |
+| SlowDNS (dnstt-server) | 53 UDP |
 | SSH / Dropbear | 22 / 109, 143 |
 | OpenVPN | 1194 TCP |
 | Hysteria2 | 443 UDP |

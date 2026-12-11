@@ -3,7 +3,7 @@
 #
 # Memeriksa service inti (xray, haproxy, nginx, ssh, dropbear,
 # ws-stunnel, hysteria2, openvpn-server@server, badvpn-udpgw@7100..
-# 7600) plus SLOWDNS (Xray DNSTT, UDP 53). Bila semuanya ON, tidak
+# 7600) plus SLOWDNS (dnstt-server 1FTunnel, UDP 53). Bila semuanya ON, tidak
 # melakukan apa-apa. Bila ada yang OFF, restart HANYA service yang
 # OFF itu lalu cek ulang. Tidak mengubah config apa pun — hanya
 # restart dan melaporkan. Aman diulang (idempotent).
@@ -67,9 +67,15 @@ _svc_on() {  # $1=nama service -> 0 bila aktif
     systemctl is-active --quiet "$1" 2>/dev/null
 }
 
-# SLOWDNS (DNSTT) ON bila xray aktif dan ada yang listen UDP 53.
+# SLOWDNS (cara sg1) ON bila dnstt-server aktif dan ada yang listen
+# UDP 53. Bila unit slowdns-1ftunnel belum ada (instalasi lama),
+# fallback ke cek lama: xray aktif + UDP 53 listen.
 _slowdns_on() {
-    _svc_on xray || return 1
+    if _unit_exists slowdns-1ftunnel; then
+        _svc_on slowdns-1ftunnel || return 1
+    else
+        _svc_on xray || return 1
+    fi
     ss -uln 2>/dev/null | awk 'NR>1 && $4 ~ /:53$/ {f=1} END{exit !f}'
 }
 
@@ -302,16 +308,29 @@ for svc in $OFF_LIST; do
     fi
 done
 
-# SLOWDNS diperbaiki dengan restart xray. Bila xray tadi sudah OFF dan
-# sudah di-restart di atas, cukup cek ulang; bila xray ON tapi UDP 53
-# tidak listen, restart xray sekarang.
+# SLOWDNS diperbaiki dengan restart service SlowDNS (dnstt-server +
+# loopback HC). Bila tadi sudah ON lagi setelah restart service lain,
+# cukup cek ulang. Instalasi lama tanpa service 1FTunnel tetap pakai
+# jalur lama (restart xray).
 if [ "$SLOWDNS_BAD" -eq 1 ]; then
     if _slowdns_on; then
         _report_line "SLOWDNS (UDP 53)" "FIXED (ON)" "$GREEN"
         FIXED=$((FIXED + 1))
         FIXED_LIST="$FIXED_LIST SLOWDNS"
     else
-        if _svc_on xray; then
+        if _unit_exists slowdns-1ftunnel; then
+            printf '  %-24s : restart slowdns... ' "SLOWDNS (UDP 53)"
+            if systemctl restart slowdns-1ftunnel slowdns-hc-loopback 2>/dev/null && _wait_on slowdns-1ftunnel && _slowdns_on; then
+                echo -e "${GREEN}FIXED (ON)${RESET}"
+                FIXED=$((FIXED + 1))
+                FIXED_LIST="$FIXED_LIST SLOWDNS"
+            else
+                echo -e "${RED}MASIH GAGAL${RESET}"
+                echo "    Cek: systemctl status slowdns-1ftunnel slowdns-hc-loopback"
+                FAILED=$((FAILED + 1))
+                FAILED_LIST="$FAILED_LIST SLOWDNS"
+            fi
+        elif _svc_on xray; then
             printf '  %-24s : restart xray... ' "SLOWDNS (UDP 53)"
             if systemctl restart xray 2>/dev/null && _wait_on xray && _slowdns_on; then
                 echo -e "${GREEN}FIXED (ON)${RESET}"

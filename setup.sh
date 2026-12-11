@@ -263,6 +263,10 @@ done
 
 printf '%s\n' "$DOMAIN" > /etc/xray/domain
 
+# Domain SlowDNS (HC) — dipakai setslowdns + installer 1FTunnel nanti.
+# (Tidak lagi disisipkan ke config Xray: SlowDNS kini lewat dnstt-server.)
+printf '%s\n' "$DOMAIN_DNSTT" > /etc/xray/slowdns-domain
+
 # Kota + ISP dari ipinfo.io; bila gagal, isi "Tidak diketahui".
 KOTA="$(curl -fsS --max-time 10 https://ipinfo.io/city 2>/dev/null || true)"
 ISP="$(curl -fsS --max-time 10 https://ipinfo.io/org 2>/dev/null || true)"
@@ -309,8 +313,10 @@ if [ ! -x /usr/local/bin/xray ]; then
 fi
 
 # Pasang Xray DNSTT dari repo (base64 dipecah 5 bagian + checksum
-# SHA-256). Bila gagal, instalasi tetap lanjut pakai Xray resmi
-# (SlowDNS tidak aktif; inbound vless-dnstt dilepas di langkah 8).
+# SHA-256). Bila gagal, instalasi tetap lanjut pakai Xray resmi.
+# Catatan 11 Des 2026: SlowDNS kini lewat dnstt-server 1FTunnel + mux
+# (bukan lagi DNSTT bawaan Xray), jadi binary custom ini tidak lagi
+# wajib — dipertahankan supaya instalasi lama tetap jalan.
 if ls "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* >/dev/null 2>&1; then
     if cat "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* | base64 -d > /tmp/xray-dnstt 2>/dev/null \
         && [ "$(sha256sum /tmp/xray-dnstt 2>/dev/null | awk '{print $1}')" = "35f737aef60ffab2fff4a5bf7f2d2bf0e3a185c225f0c471ac9df49fed198055" ] \
@@ -382,53 +388,21 @@ judul "Menyiapkan config Xray"
 UUID_AWAL="$(cat /proc/sys/kernel/random/uuid)"
 cp "${REPO_DIR}/fodder/xray/xray.json" /etc/xray/config.json
 sed -i "s/00000000-0000-0000-0000-000000000000/${UUID_AWAL}/g" /etc/xray/config.json
-sed -i "s/__RZ_DNSTT_DOMAIN__/${DOMAIN_DNSTT}/g" /etc/xray/config.json
 chmod 644 /etc/xray/config.json
 
 # Periksa dulu config-nya valid sebelum service dinyalakan.
+# (Dulu ada fallback yang melepas inbound vless-dnstt bila Xray tidak
+# mendukung transport dnstt — dihapus 11 Des 2026 karena template baru
+# sudah tidak memakai transport dnstt sama sekali.)
 if ! /usr/local/bin/xray run -test -config /etc/xray/config.json >/dev/null 2>&1; then
-    # Bila gagal HANYA karena transport dnstt tidak dikenal (Xray resmi
-    # tidak menyertakan DNSTT), lepas inbound vless-dnstt supaya instalasi
-    # tetap jalan; SlowDNS butuh Xray build yang mendukung DNSTT.
-    # PERBAIKAN 9 Des 2026: jangan deteksi lewat pipeline `xray ... |
-    # grep` — setup.sh memakai `set -o pipefail`, jadi pipeline gagal
-    # karena xray-nya sendiri exit non-zero walau grep menemukan pola.
-    # Tangkap dulu output-nya ke variabel, baru grep.
-    XRAY_TEST_OUT="$(/usr/local/bin/xray run -test -config /etc/xray/config.json 2>&1 || true)"
-    if printf '%s\n' "$XRAY_TEST_OUT" | grep -q "unknown transport protocol: dnstt"; then
-        echo "[PERINGATAN] Xray ini tidak mendukung DNSTT — inbound vless-dnstt dilepas, SlowDNS tidak aktif."
-        python3 - <<'PYEOF'
-import json
-path = "/etc/xray/config.json"
-src = open(path, encoding="utf-8").read()
-lines = [l for l in src.splitlines() if l.strip() and not l.strip().startswith("//")]
-cfg = json.loads("\n".join(lines))
-cfg["inbounds"] = [ib for ib in cfg.get("inbounds", []) if ib.get("tag") != "vless-dnstt"]
-out = json.dumps(cfg, indent=2)
-# Kembalikan marker // __RZ_CLIENTS__ di tiap array clients — dipakai
-# rzlib untuk menyisipkan akun baru. json.dumps tidak membawa komentar,
-# jadi tanpa ini pembuatan akun (addvless/dll.) akan gagal.
-out_lines = []
-for l in out.splitlines():
-    out_lines.append(l)
-    if l.strip() == '"clients": [':
-        indent = l[:len(l) - len(l.lstrip())]
-        out_lines.append(indent + '  // __RZ_CLIENTS__')
-open(path, "w", encoding="utf-8").write("\n".join(out_lines) + "\n")
-print("inbound vless-dnstt dilepas")
-PYEOF
-        if ! /usr/local/bin/xray run -test -config /etc/xray/config.json >/dev/null 2>&1; then
-            gagal "Config /etc/xray/config.json tidak valid menurut 'xray run -test'."
-        fi
-    else
-        gagal "Config /etc/xray/config.json tidak valid menurut 'xray run -test'."
-    fi
+    gagal "Config /etc/xray/config.json tidak valid menurut 'xray run -test'."
 fi
-ok "Config Xray valid (UUID awal fresh, domain DNSTT: ${DOMAIN_DNSTT})."
+ok "Config Xray valid (UUID awal fresh)."
 
-# Bebaskan port UDP 53 untuk DNSTT: matikan stub listener systemd-resolved
-# (127.0.0.53:53) yang menghalangi Xray bind ke 0.0.0.0:53, lalu arahkan
-# /etc/resolv.conf ke DNS upstream asli supaya resolusi DNS tetap jalan.
+# Bebaskan port UDP 53 untuk SlowDNS (dnstt-server): matikan stub
+# listener systemd-resolved (127.0.0.53:53) yang menghalangi bind ke
+# 0.0.0.0:53, lalu arahkan /etc/resolv.conf ke DNS upstream asli supaya
+# resolusi DNS tetap jalan.
 if systemctl is-active --quiet systemd-resolved 2>/dev/null; then
     if ! grep -q "^DNSStubListener=no" /etc/systemd/resolved.conf 2>/dev/null; then
         if grep -q "DNSStubListener" /etc/systemd/resolved.conf 2>/dev/null; then

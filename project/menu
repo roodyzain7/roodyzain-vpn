@@ -431,9 +431,21 @@ _udpgw_on() {
     return 1
 }
 
-# SLOWDNS (DNSTT) ON bila xray aktif dan ada yang listen UDP 53.
+# Unit systemd ada atau tidak (berlaku untuk unit biasa maupun
+# instance template seperti badvpn-udpgw@7100).
+_unit_exists() {
+    systemctl cat "$1" >/dev/null 2>&1
+}
+
+# SLOWDNS (cara sg1) ON bila dnstt-server aktif dan ada yang listen
+# UDP 53. Bila unit slowdns-1ftunnel belum ada (instalasi lama),
+# fallback ke cek lama: xray aktif + UDP 53 listen.
 _slowdns_on() {
-    _svc_on xray || return 1
+    if _unit_exists slowdns-1ftunnel; then
+        _svc_on slowdns-1ftunnel || return 1
+    else
+        _svc_on xray || return 1
+    fi
     ss -uln 2>/dev/null | awk 'NR>1 && $4 ~ /:53$/ {f=1} END{exit !f}'
 }
 
