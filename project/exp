@@ -10,6 +10,9 @@
 # - SSH: exp < hari ini -> userdel + hapus dari DB.
 # - Trial SSH: epoch di /etc/xray/ssh/.trial.db sudah lewat -> userdel
 #   + hapus dari .trial.db dan DB SSH.
+# - Trial Xray (vmess/vless/trojan/shadowsocks): epoch di
+#   /etc/xray/<proto>/.trial.db sudah lewat -> hapus dari config
+#   (semua inbound) + .trial.db.
 # Semua tindakan dicatat ke /var/log/xray/exp.log. Bila ada akun Xray
 # yang dihapus, service xray direstart sekali di akhir.
 # Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
@@ -171,6 +174,62 @@ expire_xray_proto() {
 
 for proto in vmess vless trojan shadowsocks; do
     expire_xray_proto "$proto"
+done
+
+# --- Trial Xray (vmess/vless/trojan/shadowsocks, berdasarkan epoch) ---
+# Trial dicatat di /etc/xray/<proto>/.trial.db format
+# "### <trial-xxxxxx> <epoch> <id>" (epoch = detik kedaluwarsa).
+# Sebelum perbaikan ini exp HANYA membersihkan trial SSH + Hysteria2,
+# jadi trial Xray yang kedaluwarsa menumpuk selamanya di config
+# (contoh: trial-t5h7ef VLESS di 182, dibuat 12 Des 2026, masih ada
+# di config padahal epoch-nya sudah lewat). Pola hapus sama seperti
+# expire_xray_proto: rz_xray_del dari ws/grpc + inbound tambahan.
+expire_xray_trial_proto() {
+    local proto="$1"
+    local db="$RZ_XRAY_DIR/$proto/.trial.db"
+    [ -f "$db" ] || return 0
+    while IFS= read -r line; do
+        local user epoch cid
+        user="$(echo "$line" | awk '{print $2}')"
+        epoch="$(echo "$line" | awk '{print $3}')"
+        [ -z "$user" ] || [ -z "$epoch" ] && continue
+        if [[ "$epoch" =~ ^[0-9]+$ ]] && [ "$epoch" -le "$NOW_TS" ]; then
+            if type rz_xray_del >/dev/null 2>&1; then
+                local tag_base
+                cid="$(echo "$line" | awk '{print $4}')"
+                tag_base="$proto"; [ "$proto" = "shadowsocks" ] && tag_base="ss"
+                if [ -n "$cid" ]; then
+                    rz_xray_del "${tag_base}-ws" "$cid" 2>/dev/null || true
+                    rz_xray_del "${tag_base}-grpc" "$cid" 2>/dev/null || true
+                    _extra_tags=""
+                    case "$proto" in
+                        vless) _extra_tags="vless-slowdns vless-httpupgrade vless-xhttp" ;;
+                        vmess) _extra_tags="vmess-slowdns vmess-httpupgrade vmess-xhttp" ;;
+                        trojan) _extra_tags="trojan-slowdns trojan-httpupgrade trojan-xhttp" ;;
+                    esac
+                    for _tag in $_extra_tags; do
+                        if type rz_xray_has_tag >/dev/null 2>&1 && rz_xray_has_tag "$_tag"; then
+                            rz_xray_del "$_tag" "$cid" 2>/dev/null || true
+                        fi
+                    done
+                else
+                    log "PERHATIAN: trial $proto/$user tidak punya id di DB — config tidak dibersihkan."
+                fi
+            else
+                log "PERHATIAN: rz_xray_del tidak ada — trial $proto/$user hanya dihapus dari DB, bersihkan config manual."
+            fi
+            sed -i "/^### $user /d" "$db"
+            rz_db_del "$proto" "$user"
+            rm -f "$RZ_XRAY_DIR/$proto/log-create-${user}.log"
+            log "EXPIRED trial $proto user=$user epoch=$epoch"
+            XRAY_REMOVED=1
+            TOTAL_REMOVED=$((TOTAL_REMOVED + 1))
+        fi
+    done < <(grep '^### ' "$db")
+}
+
+for proto in vmess vless trojan shadowsocks; do
+    expire_xray_trial_proto "$proto"
 done
 
 # --- Hysteria2: exp < hari ini -> hapus dari config + DB ---
