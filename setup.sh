@@ -742,11 +742,13 @@ else
     cat > /etc/sysctl.d/99-roodyzain.conf <<'EOF'
 net.ipv4.ip_forward=1
 net.ipv6.conf.all.forwarding=1
-net.core.rmem_max=26214400
-net.core.wmem_max=26214400
-net.core.rmem_default=26214400
-net.core.wmem_default=26214400
-net.ipv4.udp_mem=102400 873800 26214400
+# Buffer UDP DISENGAJA kecil (4MB max, 256KB default) — samakan sg1.
+# 25MB bikin paket DNS antre lama (bufferbloat) -> SlowDNS sering RTO.
+net.core.rmem_max=4194304
+net.core.wmem_max=4194304
+net.core.rmem_default=262144
+net.core.wmem_default=262144
+net.ipv4.udp_mem=4096 16384 33554432
 EOF
 fi
 sysctl --system >/dev/null 2>&1 || true
