@@ -177,8 +177,10 @@ fetch_src() {
     fi
     install -d -m 0755 "$(dirname "$UDPGW_SRC")"
     echo "Mengunduh source badvpn (log: $UDPGW_LOG)..."
+    # timeout 120 dtk (12 Des 2026): git clone tanpa timeout bisa gantung
+    # bila GitHub macet. Gagal -> fallback tarball (sudah --max-time 180).
     if command -v git >/dev/null 2>&1 \
-        && git clone --depth 1 https://github.com/ambrop72/badvpn "$UDPGW_SRC" >>"$UDPGW_LOG" 2>&1; then
+        && timeout 120 git clone --depth 1 https://github.com/ambrop72/badvpn "$UDPGW_SRC" >>"$UDPGW_LOG" 2>&1; then
         echo "Source badvpn (git)."
     elif curl -4 -fsSL --retry 3 --max-time 180 -o /tmp/badvpn-src.tar.gz \
             "https://codeload.github.com/ambrop72/badvpn/tar.gz/refs/heads/master" >>"$UDPGW_LOG" 2>&1 \

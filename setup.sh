@@ -322,14 +322,18 @@ systemctl disable apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
 dpkg --configure -a 2>/dev/null || true
 
 info "Memperbarui daftar paket..."
-apt update -y
+# timeout 300 dtk (12 Des 2026): apt tanpa timeout bisa gantung selamanya
+# bila mirror macet (host uji: apt 100KB/s + mirror cogentco macet).
+# Timeout = gagal jelas + bisa diulang, bukan gantung tanpa kabar.
+timeout 300 apt update -y || gagal "apt update gagal/timeout 300 dtk. Periksa jaringan/mirror, lalu ulangi instalasi."
 
 info "Menginstal paket yang dibutuhkan..."
-apt install -y \
+timeout 900 apt install -y \
     curl wget socat cron screen iptables iptables-persistent netfilter-persistent \
     haproxy nginx dropbear openvpn easy-rsa \
     vnstat fail2ban jq uuid-runtime openssl git unzip zip dnsutils \
-    lsof psmisc python3 procps iproute2 ca-certificates gnupg
+    lsof psmisc python3 procps iproute2 ca-certificates gnupg \
+    || gagal "apt install gagal/timeout 900 dtk. Periksa jaringan/mirror, lalu ulangi instalasi."
 
 ok "Paket sistem terinstal."
 
@@ -338,7 +342,7 @@ ok "Paket sistem terinstal."
 # Ditemukan saat install pertama di VPS 126, 10 Des 2026.
 if [ "${ID:-}" = "debian" ]; then
     info "Debian terdeteksi — memasang rsyslog untuk fail2ban..."
-    apt install -y rsyslog
+    timeout 300 apt install -y rsyslog || gagal "apt install rsyslog gagal/timeout 300 dtk. Periksa jaringan/mirror, lalu ulangi instalasi."
     systemctl enable --now rsyslog >/dev/null 2>&1 || true
     systemctl restart ssh >/dev/null 2>&1 || true
     ok "rsyslog terpasang (fail2ban sshd bisa log ke /var/log/auth.log)."
@@ -803,9 +807,12 @@ fi
 # Build butuh git + cmake + build-essential dan butuh beberapa menit.
 if [ "${RZ_INSTALL_BADVPN:-0}" = "1" ] && [ ! -x /usr/bin/badvpn-udpgw ]; then
     info "Membangun badvpn-udpgw dari source (opsional)..."
-    if apt install -y git cmake build-essential >/dev/null 2>&1 \
+    # timeout (12 Des 2026): apt + git clone tanpa timeout bisa gantung
+    # selamanya bila mirror/GitHub macet. Gagal = peringatan saja,
+    # instalasi utama tetap lanjut (BadVPN opsional).
+    if timeout 300 apt install -y git cmake build-essential >/dev/null 2>&1 \
         && rm -rf /tmp/badvpn-src \
-        && git clone --depth 1 https://github.com/ambrop72/badvpn /tmp/badvpn-src >/dev/null 2>&1 \
+        && timeout 120 git clone --depth 1 https://github.com/ambrop72/badvpn /tmp/badvpn-src >/dev/null 2>&1 \
         && mkdir -p /tmp/badvpn-src/build && cd /tmp/badvpn-src/build \
         && cmake .. -DBUILD_NOTHING_BY_DEFAULT=1 -DBUILD_UDPGW=1 >/dev/null 2>&1 \
         && make -j"$(nproc)" badvpn-udpgw >/dev/null 2>&1 \
