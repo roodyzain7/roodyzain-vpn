@@ -1,0 +1,152 @@
+#!/bin/bash
+# ROODYZAIN — tuneslowdns: tuning + perbaikan SlowDNS (DNSTT) mandiri.
+#
+# Dibuat 12 Des 2026 setelah SlowDNS 182 sering RTO: penyebabnya
+# buffer UDP 25MB (bufferbloat) — paket DNS antre lama di kernel,
+# klien keburu timeout lalu kirim ulang. Nilai rekomendasi samakan
+# sg1 (yang SlowDNS-nya enak): rmem/wmem max 4MB, default 256KB.
+#
+# Menu:
+#   [1] Lihat buffer UDP + status service SlowDNS
+#   [2] Perbaiki buffer ke rekomendasi (4MB/256KB) + restart SlowDNS
+#   [3] Atur buffer custom (max MB + default KB)
+#   [0] Kembali
+#
+# Perbaikan menulis ke /etc/sysctl.d/dnstt.conf (file yang diproses
+# TERAKHIR di /etc/sysctl.d/, jadi nilainya yang menang) dan ke
+# /etc/sysctl.d/99-roodyzain.conf bila ada. Lalu `sysctl --system`
+# dan restart slowdns-1ftunnel + slowdns-hc-loopback supaya socket
+# baru memakai buffer baru.
+# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+fi
+
+GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; RESET='\033[0m'
+
+# Nilai rekomendasi (samakan sg1).
+REK_MAX=4194304      # 4 MB
+REK_DEF=262144       # 256 KB
+REK_UDP_MEM="4096 16384 33554432"
+
+_tampil_buffer() {
+    echo "  Buffer UDP saat ini:"
+    sysctl net.core.rmem_max net.core.wmem_max net.core.rmem_default net.core.wmem_default 2>/dev/null \
+        | sed 's/^/  /'
+    echo "  Service SlowDNS:"
+    for svc in slowdns-1ftunnel slowdns-hc-loopback; do
+        if systemctl is-active --quiet "$svc" 2>/dev/null; then
+            echo -e "    $svc: ${GREEN}AKTIF${RESET}"
+        else
+            echo -e "    $svc: ${RED}MATI${RESET}"
+        fi
+    done
+}
+
+# Tulis nilai buffer ke file sysctl yang menentukan (dnstt.conf
+# diproses terakhir, jadi menang; 99-roodyzain.conf disamakan juga).
+_tulis_buffer() {
+    local max="$1" def="$2"
+    local f
+    for f in /etc/sysctl.d/dnstt.conf /etc/sysctl.d/99-roodyzain.conf; do
+        [ -f "$f" ] || continue
+        sed -i -E \
+            -e "s/net\.core\.rmem_max *= *[0-9]+/net.core.rmem_max = $max/" \
+            -e "s/net\.core\.wmem_max *= *[0-9]+/net.core.wmem_max = $max/" \
+            -e "s/net\.core\.rmem_default *= *[0-9]+/net.core.rmem_default = $def/" \
+            -e "s/net\.core\.wmem_default *= *[0-9]+/net.core.wmem_default = $def/" \
+            "$f"
+        # udp_mem (bila ada di file itu) samakan rekomendasi.
+        if grep -q "net.ipv4.udp_mem" "$f"; then
+            sed -i -E "s/net\.ipv4\.udp_mem *= *[0-9 ]+/net.ipv4.udp_mem = $REK_UDP_MEM/" "$f"
+        fi
+    done
+    sysctl --system >/dev/null 2>&1 || true
+}
+
+_restart_slowdns() {
+    systemctl restart slowdns-1ftunnel slowdns-hc-loopback 2>/dev/null || true
+    sleep 2
+    local ok=1
+    systemctl is-active --quiet slowdns-1ftunnel 2>/dev/null || ok=0
+    systemctl is-active --quiet slowdns-hc-loopback 2>/dev/null || ok=0
+    if [ "$ok" = "1" ]; then
+        echo -e "  SlowDNS: ${GREEN}restart OK, dua service aktif${RESET}"
+    else
+        echo -e "  SlowDNS: ${RED}ada service yang MATI setelah restart — cek: systemctl status slowdns-1ftunnel${RESET}"
+    fi
+}
+
+perbaiki_rekomendasi() {
+    clear
+    rz_header "PERBAIKI BUFFER SLOWDNS (REKOMENDASI)"
+    echo "  Nilai rekomendasi (samakan sg1):"
+    echo "    max 4 MB (4194304), default 256 KB (262144)"
+    echo
+    _tulis_buffer "$REK_MAX" "$REK_DEF"
+    echo "  Buffer baru:"
+    sysctl net.core.rmem_max net.core.rmem_default 2>/dev/null | sed 's/^/  /'
+    echo
+    _restart_slowdns
+    echo
+    echo "  Tes dari HP: bila masih RTO, berarti jalur operator ke"
+    echo "  VPS yang bermasalah, bukan server."
+    rz_footer
+    read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+    echo
+}
+
+atur_custom() {
+    clear
+    rz_header "ATUR BUFFER CUSTOM"
+    _tampil_buffer
+    echo
+    read -rp "  Max buffer (MB, contoh 4): " max_mb
+    read -rp "  Default buffer (KB, contoh 256): " def_kb
+    if ! [[ "$max_mb" =~ ^[0-9]+$ ]] || ! [[ "$def_kb" =~ ^[0-9]+$ ]]; then
+        echo -e "  ${RED}Masukkan angka saja.${RESET}"
+        sleep 1
+        return
+    fi
+    local max=$((max_mb * 1024 * 1024))
+    local def=$((def_kb * 1024))
+    _tulis_buffer "$max" "$def"
+    echo
+    echo "  Buffer baru: max ${max_mb}MB, default ${def_kb}KB."
+    _restart_slowdns
+    rz_footer
+    read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+    echo
+}
+
+while true; do
+    clear
+    rz_header "TUNING SLOWDNS (DNSTT)"
+    _tampil_buffer
+    echo
+    echo "  [1] Perbaiki buffer ke rekomendasi (4MB/256KB) + restart SlowDNS"
+    echo "  [2] Atur buffer custom"
+    echo "  [0/x] Kembali"
+    echo
+    read -r -p "Pilih [1-2/0/x]: " pil
+    case "$pil" in
+        1) perbaiki_rekomendasi ;;
+        2) atur_custom ;;
+        0|x|X) exit 0 ;;
+        *)
+            echo -e "${YELLOW}Pilihan tidak valid.${RESET}"
+            sleep 1
+            ;;
+    esac
+done
