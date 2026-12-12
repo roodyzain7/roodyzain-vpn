@@ -45,8 +45,317 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   `fodder/slowdns-1ftunnel/`; installer otomatisnya BELUM dibangun
   (fresh install dari repo belum memasang dnstt-server/sslh).
   `setslowdns` mengganti domain HC di kedua service systemd (bukan
-  lagi di config Xray). Output akun menampilkan seksi SlowDNS HC
+  lagi di config Xray). `setnameserver` (Features [13], 12 Des 2026)
+  mengganti ketiga nameserver sekaligus (HC + x1ft + ns1ft) — untuk
+  kasus lupa isi nameserver pas install. Output akun menampilkan seksi SlowDNS HC
   (Type NULL) + 1FTunnel (Type 1F) di VLESS/VMess/Trojan/SSH.
+- `sitestat` Timeline (menu [4] di sitestat, permintaan pemilik 12 Des
+  2026): tebakan lebih konkret — per domain tampil jumlah koneksi,
+  jam pertama-terakhir WIB + durasi + label (aktif terus / tersebar /
+  sentuhan singkat / sebentar), dalam jendela N menit terakhir
+  (default 60). CLI: `sitestat timeline [user] [menit]`. Jam log
+  server (CST) dikurangi 1 jam jadi WIB. PELAJARAN: timestamp log
+  ada mikrodetik (HH:MM:SS.xxxxxx) — hitung detik harus buang
+  mikrodetik dulu (`split(t[3], s, ".")`), kalau tidak angka desimal
+  masuk aritmatika bash dan error (ditemukan + diperbaiki 12 Des).
+  Di-push commit 6c1b26ac.
+- `tuneslowdns` (menu Features [15], permintaan pemilik 12 Des 2026):
+  tuning + perbaikan SlowDNS mandiri — lihat buffer UDP + status
+  service, perbaiki buffer ke rekomendasi (4MB/256KB, samakan sg1)
+  + restart SlowDNS, atau atur buffer custom (max MB + default KB).
+  Menulis ke /etc/sysctl.d/dnstt.conf (diproses terakhir, menang) +
+  /etc/sysctl.d/99-roodyzain.conf bila ada, lalu sysctl --system +
+  restart slowdns-1ftunnel + slowdns-hc-loopback. Dibuat setelah
+  SlowDNS 182 sering RTO karena buffer 25MB (bufferbloat).
+- SlowDNS RTO = buffer UDP 25MB (bufferbloat), BUKAN server berat
+  (ditemukan 12 Des 2026, VPS 182): server idle (load 0.06, dnstt
+  0.3% CPU, RcvbufErrors 0) tapi SlowDNS sering RTO. Penyebab: buffer
+  UDP 25MB (rmem_max/default 26214400) bikin paket DNS antre lama di
+  kernel sebelum diproses — klien keburu timeout lalu kirim ulang,
+  antrean makin numpuk. Perbaikan: samakan sg1 (rmem/wmem max 4MB,
+  default 256KB, udp_mem 4096 16384 33554432), restart slowdns agar
+  socket baru pakai buffer baru. Sumber 25MB: setup.sh fallback +
+  fodder/sysctl/dnstt.conf — keduanya sudah dibetulkan ke 4MB/256KB.
+  Perhatian: dnstt.conf diproses TERAKHIR di /etc/sysctl.d/ (urut
+  abjad), jadi nilainya menimpa bbr.conf/99-roodyzain.conf — perbaiki
+  dnstt.conf dulu bila nilai tidak berubah setelah sysctl --system.
+- Audit install ulang anti-gantung (12 Des 2026, di-push 33fcbc45):
+  semua curl unduhan pakai --max-time; apt non-interaktif + -y;
+  tidak ada prompt `read` setelah pilihan mode; `getent hosts`
+  (cek domain) dibungkus `timeout 10` supaya DNS lambat/mati tidak
+  menggantung instalasi. `systemctl enable/restart` service inti
+  sengaja tetap gagal-berhenti (fail fast) bila service tidak bisa
+  jalan — instalasi rusak lebih baik berhenti jelas daripada lanjut
+  diam-diam.
+- Install 2 pilihan (setup.sh, permintaan pemilik 12 Des 2026):
+  setelah password + domain terkumpul, setup.sh menanyakan cara
+  instalasi: [1] di balik layar (background, default) atau [2] manual
+  (foreground). Background: setup.sh dijalankan ulang dengan
+  --background-run di screen (bila ada) atau nohup+setsid, jadi SSH /
+  internet putus pun instalasi terus berjalan sampai selesai. Domain
+  dibawa lewat env RZ_DOMAIN / RZ_DOMAIN_DNSTT / RZ_REPO_DIR; prompt
+  password + domain dilewati di mode background. Output dicatat ke
+  /var/log/roodyzain-install.log (tee) + tampil di screen. Pantau:
+  `tail -f /var/log/roodyzain-install.log`, selesai dicek lewat
+  `grep -E 'INSTALASI SELESAI|GAGAL'`. `screen` ditambahkan ke daftar
+  apt (belum ada sebelumnya). Anti-gantung: semua curl unduhan kini
+  pakai --max-time (bootstrap/Xray/acme 120 dtk, udp-custom/hysteria
+  60 dtk); curl IP/kota/ISP sudah --max-time 10. Setelah pilihan mode
+  tidak ada lagi prompt `read` — instalasi non-interaktif penuh.
+  Teruji: bash -n OK; detach nohup+setsid terbukti jalan sampai
+  SELESAI walau shell induk mati; parsing --background-run teruji
+  (env lengkap OK, tanpa RZ_DOMAIN gagal jelas).
+- `logclear --auto` (cron tiap jam, permintaan pemilik 12 Des 2026):
+  buang baris log Xray yang lebih tua dari 24 jam, sisanya
+  dipertahankan — log selalu berisi 24 jam terakhir saja. Banding
+  string timestamp `YYYY/MM/DD HH:MM:SS` (format zero-padded, jadi
+  aman dibanding leksikografis). Baris tanpa timestamp dipertahankan.
+  Truncate-in-place (cat tmp > log) supaya inode tetap dan Xray terus
+  menulis ke file yang sama. Mode interaktif tanpa argumen (menu
+  Features [8]) tetap kosongkan semua log. Cron lama (kosongkan semua
+  tiap tengah malam) diganti `0 * * * * root /usr/bin/logclear --auto`.
+- `sitestat` (menu Features [14], permintaan pemilik 12 Des 2026):
+  lihat situs yang dikunjungi buyer dari access log Xray — domain/IP
+  tujuan + akun (email). Untuk HTTPS hanya domain yang kelihatan,
+  bukan isi halaman / URL lengkap (terenkripsi). Menu: [1] 15 situs
+  teratas (semua user), [2] situs per user, [3] koneksi per user,
+  [4] Timeline — jam pertama-terakhir (WIB) + durasi + jumlah
+  koneksi per domain dalam jendela terakhir (default 60 menit),
+  dengan label aktif terus / tersebar / sentuhan singkat / sebentar,
+  supaya tebakan "tadi buka apa" lebih konkret dari sekadar hitungan.
+  Jam log server (CST, +1 jam) dikurangi 1 jam jadi WIB di timeline.
+  CLI: `sitestat top`, `sitestat top <user>`, `sitestat user`,
+  `sitestat timeline [user] [menit]`.
+  Hanya baris 'accepted' yang dihitung; 'rejected' diabaikan.
+  Log bisa dioverride pakai LIMITIP_ACCESS_LOG / RZ_XRAY_ACCESS_LOG.
+  Data sensitif — pakai seperlunya saja.
+- Inbound *-ws-proxy + limitip v2 (keputusan pemilik, 12 Des 2026):
+  access log Xray hanya berisi 127.0.0.1 karena koneksi WS masuk lewat
+  HAProxy -> nginx -> Xray, sehingga IP asli pembeli tidak terlacak.  Perbaikannya: 4 inbound `*-ws-proxy` (vmess 10101, vless 10102,
+  trojan 10103, ss 10104) dengan `acceptProxyProtocol: true` di
+  streamSettings, dan HAProxy merute path PERSIS /vmess /vless /trojan
+  /ss-ws LANGSUNG ke backend *-ws-proxy (send-proxy), bypass nginx.
+  Path harus PERSIS supaya /vmess-httpupgrade dan /vmess-xhttp TIDAK
+  ikut ke sini (tetap ke nginx 1010). nginx standar TIDAK BISA kirim
+  PROXY protocol ke upstream (tidak ada directive proxy_protocol di
+  http proxy module) — jangan coba lagi. Inbound WS lama (10001-10004)
+  TETAP ADA untuk dnstt-server SlowDNS 1FTunnel yang konek langsung
+  tanpa PROXY — SlowDNS tidak boleh mati. Klien disinkronkan otomatis
+  ke mirror-nya oleh rz_xray_add/rz_xray_del (rzlib, `_rz_ws_mirror`);
+  bila mirror belum ada (install lama), tambah utama tetap berhasil.
+  Migrasi install lama: `rz-migrate-ws-proxy` (tambah inbound +
+  ubah HAProxy + kembalikan nginx WS bila sempat diubah + salin klien,
+  lalu reload haproxy + restart xray).
+  `limitip` v2 memantau IP per user dari access log dalam jendela
+  WINDOW_MIN menit (default 10), IP localhost/privat tidak dihitung,
+  dan menindak hanya bila lebih batas di PERSIST_CHECKS pindai
+  berturut-turut (default 2, tahan ganti IP mode pesawat). Bila
+  AUTO_LOCK=1, akun dikunci otomatis (UUID dihapus dari semua inbound,
+  DB tetap ada; buka kunci: `limitip unlock <user>`). Notifikasi
+  Telegram via rz_tg_send (opsional, bisa dimatikan). Batas per user di
+  /etc/xray/limitip.db, batas default IP_LIMIT di /etc/xray/limitip.conf
+  (default 2). Cron `limitip scan` tiap 5 menit. HTTPUpgrade/XHTTP/gRPC
+  belum lewat PROXY (log-nya masih 127.0.0.1, belum dimonitor IP-nya).
+
+- `rz_ssh_slowdns_block` (rzlib, 12 Des 2026, di-push 4961021f): seksi
+  "SSH DNSTT (DNS TUNNEL)" untuk detail SSH — config HTTP Custom
+  `domain:53@user:pass` + Nameserver/DNS Server/Public Key/Type NULL,
+  lalu seksi 1FTunnel SSH (ns1ft, Type 1F). Diam bila SlowDNS belum
+  terpasang; baris config dilewati bila password kosong. PELAJARAN:
+  `detailssh` lokal sejak 10 Des memanggil fungsi ini padahal fungsinya
+  belum pernah ditulis — panggilan yatim, tidak ketahuan karena Bash
+  hanya error "command not found" lalu lanjut. Jangan push panggilan
+  tanpa definisi; cek `grep -rn` definisi dulu sebelum push.
+- Status integrasi 3 fitur baru 12 Des 2026: ketiga script sudah ada di
+  repo + dites mock; wiring setup.sh (Section 15b + cron 03:30) dan
+  entri menu Features [16]/[17] SUDAH diterapkan ke file (bash -n
+  lolos semua). Belum di-push ke GitHub, belum dipasang ke VPS mana
+  pun — menunggu persetujuan pemilik.
+- `install-slowdns-1ftunnel` (project/, menu Features [16], permintaan
+  pemilik 12 Des 2026): auto-install SlowDNS cara sg1 di fresh install
+  maupun VPS yang sudah terinstall — dnstt-server 1FTunnel (UDP 53) +
+  slowdns Go loopback 127.0.0.1:5301 + sslh 127.0.0.1:2222. Langkah:
+  (1) cek binary dnstt-server + verifikasi SHA-256
+  f23b4453a07c128f130e3a01ad01bf63b172897ffa72f9df9a951f930c331b24
+  (v1.20260501.0+sc-fast28) dan binary slowdns Go ada + bisa dieksekusi
+  — bila tidak lolos, SlowDNS DILEWATI dengan peringatan jelas, exit 0,
+  instalasi utama tetap jalan; (2) apt install sslh (non-interaktif,
+  timeout 300); (3) pindah Dropbear internal 127.0.0.1:2222 ->
+  127.0.0.1:2223 di /etc/default/dropbear (backup sekali, idempotent)
+  + restart dropbear; (4) keypair FRESH per VPS (dnstt-server -genkey
+  + slowdns -genkey, terpisah; yang sudah ada TIDAK dibuat ulang);
+  (5) salin 2 template service dari fodder/slowdns-1ftunnel/ (atau
+  /usr/share/roodyzain/slowdns-1ftunnel/ — disalin setup.sh Section
+  15b supaya bisa dipanggil ulang dari menu), ganti placeholder;
+  (6) sslh: RUN=yes, --listen 127.0.0.1:2222 --ssh 127.0.0.1:2223
+  --anyprot 127.0.0.1:10089; (7) verifikasi kedua service aktif +
+  UDP 53 mendengarkan + inbound vless/vmess/trojan-slowdns +
+  slowdns-mux ada di config Xray — gagal = penyebab ditampilkan
+  jelas, exit 1. TIDAK menambah inbound Xray (sudah ada di template
+  fodder/xray/xray.json). CLI: tanpa argumen = interaktif (tanya
+  domain + konfirmasi), `--auto` = non-interaktif untuk setup.sh
+  (domain dari env RZ_SLOWDNS_DOMAIN/RZ_DOMAIN atau file
+  /etc/xray/slowdns-domain dan /etc/xray/domain).
+- Nama x1ft/ns1ft diturunkan dari domain utama dengan logika STRIP
+  yang sama seperti live 182 dan contoh setnameserver:
+  do.roodyzain.web.id -> x1ft-do.roodyzain.web.id /
+  ns1ft-do.roodyzain.web.id (template memakai bentuk titik
+  x1ft.__RZ_DOMAIN__ hanya sebagai placeholder, diganti penuh).
+- Bind UDP 53: installer memakai -udp 0.0.0.0:53 (template). Live 182
+  memakai 10.3.0.6:53 (IP internal NAT Tencent VPS itu) — alamat itu
+  spesifik per VPS dan tidak bisa diketahui saat fresh install;
+  0.0.0.0:53 mengikat semua interface termasuk alamat internal NAT,
+  jadi jalan di VPS NAT maupun non-NAT. setup.sh sudah membebaskan
+  0.0.0.0:53 dari systemd-resolved.
+- KEKURANGAN TERBUKA (SlowDNS auto-install): SHA-256 binary slowdns Go
+  (HC loopback) TIDAK tercatat di repo — installer hanya cek ada +
+  bisa dieksekusi. Perilaku persis `dnstt-server -genkey` /
+  `slowdns -genkey` (apakah menulis server.key/server.pub di CWD) dan
+  format config sslh (--anyprot di Debian 12) belum teruji di VPS
+  segar — installer memverifikasi hasil (file key terbentuk, service
+  aktif) dan gagal jelas bila tidak, tapi butuh satu kali uji fresh
+  install nyata.
+- Tes mock SlowDNS auto-install 12 Des 2026 (harness
+  /tmp/rz-test1-run-tests.sh, semua path di-override ke /tmp,
+  RZ_TEST_MODE=1 lewati apt/systemctl/ss): 32/32 lolos — (a) binary
+  tidak ada -> lewati exit 0; (b) SHA salah -> ditolak exit 0;
+  (c) SHA benar -> service tergenerate (placeholder terganti
+  strip-form, tanpa sisa __RZ_), Dropbear 2222->2223, keypair
+  terbentuk, sslh config benar; (c2) jalankan ulang idempotent
+  (dropbear + keypair tidak berubah); (d) config Xray tanpa inbound
+  slowdns -> verifikasi gagal exit 1 dengan penyebab jelas.
+  BELUM teruji: instalasi di VPS segar (apt sslh, systemctl nyata,
+  -genkey binary asli, UDP 53 nyata, konek HP).
+- `selfupdate` (menu Features [17], permintaan pemilik 12 Des 2026):
+  update script ROODYZAIN dari tarball main GitHub — aman + backup +
+  rollback. Tidak ada penanda versi/commit di VPS, jadi update dideteksi
+  dengan membandingkan ISI file: tarball diunduh ke /tmp, project/*
+  tarball dibandingkan dengan yang terpasang di /usr/bin (cmp).
+  Alur: (1) curl -fsSL --max-time 120 unduh tarball ke /tmp, gagal ->
+  batal, tidak ada yang berubah; (2) ekstrak ke /tmp, tampilkan file
+  BERBEDA (akan diganti) + BARU; bila tidak ada yang beda -> "sudah
+  terbaru"; (3) verifikasi `bash -n` SEMUA file baru yang akan disalin
+  — SATU saja gagal -> BATAL total, tidak ada file yang disalin;
+  verifikasi dilakukan SEBELUM backup, supaya update gagal tidak
+  meninggalkan direktori backup yang membingungkan; (4) backup file
+  lama yang akan diganti ke /root/roodyzain-backup-YYYYMMDD-HHMMSS/
+  (satu direktori per update, berisi file lama + MANIFEST.txt: WAKTU,
+  SUMBER, seksi DIGANTI:/BARU:, SETUP=tidak/diganti/baru); (5) baru
+  salin file project/* yang berbeda ke /usr/bin (cp -p + chmod +x);
+  (6) ringkasan + tawarkan rollback (interaktif). fodder/* TIDAK
+  PERNAH disentuh. setup.sh HANYA bila operator memilih ya saat
+  ditanya (default TIDAK; di VPS biasanya di /root/setup.sh).
+  Bila hanya setup.sh yang berbeda (project/* sudah sama), update
+  tetap masuk alur dan menanyakan setup.sh — tidak langsung
+  "sudah terbaru".
+- Mode CLI `selfupdate`: tanpa argumen = menu interaktif ([1] cek,
+  [2] update, [3] rollback, [0/x] kembali); `check` = unduh +
+  bandingkan saja, TIDAK mengubah apa pun, kode keluar 0 = sudah
+  terbaru, 2 = ada update, 1 = error (cocok untuk cron);
+  `update` = update penuh non-interaktif, WAJIB env
+  RZ_SELFUPDATE_AUTO=1 (tanpa itu ditolak) — tetap backup + bash -n
+  dulu; `rollback [nama-backup]` = kembalikan file dari backup
+  (tanpa nama: pilih dari daftar bila interaktif, atau tampilkan
+  daftar bila bukan TTY). Rollback: kembalikan file DIGANTI dari
+  backup, HAPUS file yang dulu BARU, kembalikan/hapus setup.sh
+  sesuai manifest, lalu verifikasi bash -n hasil restore.
+- Cron: `selfupdate update` otomatis TIDAK disarankan tanpa
+  pengawasan — update mengganti script yang sedang berjalan dan bila
+  ada bug di repo, semua perintah ikut berubah. Yang disarankan:
+  cron hanya `selfupdate check`, update tetap manual lewat menu.
+  Bila tetap mau update otomatis: RZ_SELFUPDATE_AUTO=1 dan pantau
+  hasilnya. setup.sh di mode auto hanya ikut bila
+  RZ_SELFUPDATE_INCLUDE_SETUP=1.
+- Override pengujian selfupdate (konvensi ${VAR:-default}):
+  RZ_TARBALL_URL, RZ_BIN_DIR, RZ_BACKUP_ROOT, RZ_SETUP_DEST,
+  RZ_SELFUPDATE_AUTO, RZ_SELFUPDATE_INCLUDE_SETUP. Harness mock di
+  /tmp (bukan bagian repo): tarball file:// lokal + direktori bin
+  tiruan.
+- PELAJARAN (ditemukan saat tes mock selfupdate, 12 Des 2026): pola
+  awk `/^[A-Z][A-Z0-9_]*[=:]` GAGAL "unterminated regexp" di awk
+  sistem — `[=:` dibaca sebagai awal equivalence class POSIX
+  `[=...=]`. Jangan pakai `[=` di dalam bracket expression awk;
+  parser manifest (_manifest_section) kini pakai dua pola terpisah
+  `/^[A-Z][A-Z0-9_]*=/` dan `/^[A-Z][A-Z0-9_]*:$/`. Bug ini sempat
+  lolos karena error awk dibuang ke /dev/null dan ringkasan tampil
+  kosong — harness kini mengasersi isi ringkasan ("- <file>",
+  "File lama dikembalikan: N").
+- Menimpa script yang sedang jalan (selfupdate): setelah salin,
+  proses lama diganti (exec) dengan script BARU untuk menampilkan
+  ringkasan (mode internal --pasca-update / --pasca-rollback) —
+  supaya proses lama tidak terus membaca file script yang sudah
+  ditimpa di tengah jalan. /tmp kerja dibersihkan manual sebelum
+  exec (trap EXIT tidak jalan saat exec).
+- Teruji selfupdate (mock /tmp, 12 Des 2026, 46 asersi LULOS):
+  check (keluar 2, tanpa ubah apa pun), update auto (salin + backup +
+  manifest benar, setup.sh tidak ikut), syntax rusak -> BATAL total
+  tanpa salin dan tanpa backup baru, rollback (file lama kembali +
+  file baru dihapus + setup.sh kembali), tidak ada beda -> "sudah
+  terbaru" (keluar 0), update interaktif + setup.sh opt-in, update
+  tanpa env ditolak, menu 0 keluar, rollback tanpa backup -> pesan
+  jelas.
+- BELUM teruji selfupdate: tarball GitHub asli (hanya file:// mock),
+  instalasi di VPS sungguhan, cron sungguhan, dan entri menu Features
+  [17] (features belum diedit — snippet ada di laporan fitur).
+- `backup send-telegram` (menu backup [3], CLI non-interaktif untuk
+  cron, permintaan pemilik 12 Des 2026): kirim backup terbaru
+  (/root/roodyzain-backup-*.tar.gz) sebagai dokumen ke Telegram
+  pemilik, tiap Minggu jam 03:30 (cron terpisah dari backup lokal
+  03:00). Helper baru `rz_tg_send_document <file> [caption]` di rzlib
+  (sendDocument, `--max-time 60`, token/chat dari
+  /etc/xray/telegram.conf, hormati `TG_ENABLED`).
+- KEAMANAN backup Telegram: salinan kirim dibuat ulang TANPA
+  `telegram.conf` (berisi TOKEN BOT) — diekstrak ke /tmp, semua file
+  `telegram.conf` dihapus, di-tar ulang, lalu DIVERIFIKASI
+  (`tar tzf | grep telegram.conf` — bila masih ada, batalkan, jangan
+  kirim). Backup lokal di /root tetap berisi telegram.conf (restore
+  butuh config lengkap) dan TIDAK PERNAH dihapus, apa pun hasil
+  pengiriman.
+- Batas Bot API 50 MB: file backup >= 49 MB (51380224 byte) tidak
+  dicoba kirim, hanya peringatan + backup lokal tetap ada.
+- Bila Telegram belum dikonfigurasi (config tidak ada / TG_ENABLED
+  != 1 / token/chat kosong) -> pengiriman DILEWATI dengan pesan jelas,
+  exit 0 (kondisi normal di VPS yang belum set Telegram), backup lokal
+  tetap jalan/ada. Bila pengiriman gagal (curl gagal / API tolak) ->
+  pesan jelas + exit 1, backup lokal tetap ada.
+- Caption backup Telegram: "ROODYZAIN Backup Mingguan", tanggal,
+  jumlah akun (baris `###` di DB `*.db` di /etc/xray), ukuran file.
+- Keputusan alur backup Telegram: SATU alur utama `backup
+  send-telegram` (terpisah dari `backup backup`). `backup backup
+  --telegram` TIDAK dibuat — supaya backup lokal tidak pernah gagal
+  hanya karena Telegram bermasalah, dan cron kirim bisa dijadwalkan
+  terpisah (03:30, setelah backup 03:00).
+- `rz_tg_send_document` sengaja return 1 (diam-diam) bila tidak
+  dikonfigurasi — BERBEDA dari `rz_tg_send` (return 0) — karena
+  pemanggil (`backup`) perlu membedakan "dilewati" dari "gagal kirim",
+  dan sudah memeriksa konfigurasi sendiri (`tg_configured`) sebelum
+  memanggil. Fallback fungsi yang sama ada di `backup` bila rzlib
+  lama/belum ada (pola seperti di `settelegram`).
+- Variabel override untuk tes backup Telegram (konvensi
+  ${VAR:-default}): `RZ_BACKUP_DIR` (default /root), `RZ_TG_CONF`
+  (default /etc/xray/telegram.conf), `RZ_XRAY_DIR` (default
+  /etc/xray), `RZ_BACKUP_PATHS` (dipisah spasi; hanya untuk tes,
+  default tiga sumber backup). `do_restore` juga memakai
+  `RZ_BACKUP_DIR`.
+- Cron backup Telegram (tambahkan ke setup.sh section 13, di samping
+  backup lokal 03:00):
+  `30 3 * * 0 root /usr/bin/backup send-telegram >/dev/null 2>&1`
+- Tes backup Telegram (12 Des 2026, mock di /tmp, stub curl — TANPA
+  jaringan / Telegram asli): LOLOS semua — TG_ENABLED=0 / config
+  tidak ada / token kosong -> dilewati, pesan jelas, backup lokal
+  tetap dibuat, exit 0; salinan kirim benar-benar tidak berisi
+  telegram.conf (bukti `tar tzf`: tarball asli ada telegram.conf,
+  salinan kirim tidak; DB akun tetap ikut); file backup 50 MB (mock
+  sparse) -> dilewati + peringatan, curl tidak dipanggil; argumen
+  curl sendDocument benar (--max-time 60, -F document=@, chat_id,
+  caption); tidak ada backup -> pesan jelas, exit 1; stub curl
+  exit 22 -> gagal jelas, exit 1, backup lokal utuh. Perbaikan kecil
+  saat tes: `du -h` pada file sparse tampil "0" — diganti `du -h
+  --apparent-size`.
+- Belum teruji backup Telegram: pengiriman ASLI ke Telegram (butuh
+  config Telegram asli + VPS); cron Minggu 03:30 di VPS; restore dari
+  salinan kirim (jalur `etc/...` dipertahankan, tapi belum dicoba
+  ekstrak ke /).
 
 ## Struktur & konvensi
 
@@ -60,10 +369,12 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   `/var/log/xray/`, `/etc/haproxy/roodyzain.pem`.
 - DB: `### <user> <YYYY-MM-DD> <id>`; trial: `### <trial-xxxxxx> <epoch> <id>`.
 - Config Xray: SATU file `/etc/xray/config.json`, inbounds bertag
-  (`vmess-ws`, `vless-ws`, `trojan-ws`, `ss-ws`, `*-grpc`,
-  `vless/vmess/trojan-slowdns`, `slowdns-mux`),
+  (`vmess-ws`, `vless-ws`, `trojan-ws`, `ss-ws`, `*-ws-proxy`,
+  `*-grpc`, `vless/vmess/trojan-slowdns`, `slowdns-mux`),
   marker `// __RZ_CLIENTS__` di tiap array clients.
-- Port: Xray 10001–10008, nginx 1010/1013, ws-stunnel 10015 (path `/rzssh`),
+- Port: Xray 10001–10014 (WS/gRPC/HTTPUpgrade/XHTTP), 10085-10089
+  (api/slowdns/mux), 10101–10104 (WS-proxy, PROXY protocol),
+  nginx 1010/1013, ws-stunnel 10015 (path `/rzssh`),
   HAProxy 80/443/8080, SlowDNS 53 (dnstt-server), SSH 22, Dropbear 109/143, OpenVPN 1194,
   BadVPN/UDP 7100–7300.
 - Variabel path di rzlib memakai `${VAR:-default}` supaya bisa di-override
