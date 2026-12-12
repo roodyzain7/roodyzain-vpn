@@ -53,6 +53,14 @@ RZ_SLOWDNS_1FT_SERVICE="${RZ_SLOWDNS_1FT_SERVICE:-/etc/systemd/system/slowdns-1f
 
 # IP publik VPS (kolom pertama hostname -I).
 rz_slowdns_ip() {
+    # IP publik dari A record domain utama (VPS NAT: hostname -I hanya
+    # mengembalikan IP internal, mis. 10.3.0.x — klien butuh IP publik).
+    local d ip
+    d="$(cat /etc/xray/domain 2>/dev/null | head -1)"
+    if [ -n "$d" ]; then
+        ip="$(getent hosts "$d" 2>/dev/null | awk '{print $1}' | head -1)"
+        [ -n "$ip" ] && { printf '%s' "$ip"; return; }
+    fi
     hostname -I 2>/dev/null | awk '{print $1}'
 }
 
@@ -74,7 +82,9 @@ rz_slowdns_x1ft_domain() {
 rz_slowdns_ns1ft_domain() {
     local x
     x="$(rz_slowdns_x1ft_domain)"
-    printf '%s' "${x/#x1ft./ns1ft.}"
+    # Ganti prefix "x1ft" jadi "ns1ft" apa pun pemisahnya (titik maupun
+    # strip): x1ft.sg1 -> ns1ft.sg1, x1ft-do -> ns1ft-do.
+    printf '%s' "${x/#x1ft/ns1ft}"
 }
 
 # rz_xray_has_tag <tag> — true (0) bila inbound bertag <tag> ada di config.
