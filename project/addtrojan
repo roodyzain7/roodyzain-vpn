@@ -1,7 +1,8 @@
 #!/bin/bash
 # addtrojan — Buat akun Trojan baru (ROODYZAIN).
-# Alur: prompt nama + masa aktif -> validasi -> password acak 16 karakter
-# -> sisip ke inbound trojan-ws & trojan-grpc -> simpan DB -> restart -> CEK AKUN.
+# Alur: prompt nama + masa aktif -> validasi -> password berupa UUID
+# (sama seperti VLESS/VMess) -> sisip ke inbound trojan-ws & trojan-grpc
+# -> simpan DB -> restart -> CEK AKUN.
 _RZLIB="$(dirname "$0")/rzlib"
 [ -f "$_RZLIB" ] || _RZLIB="/usr/bin/rzlib"
 # shellcheck disable=SC1090
@@ -15,7 +16,7 @@ rz_header "Tambah Akun $LABEL"
 rz_prompt_user "$PROTO" || exit 1
 user="$RZ_USER"
 
-id="$(rz_random_pass)"
+id="$(rz_uuid)"
 echo "   Password    : $id"
 
 rz_prompt_days || exit 1

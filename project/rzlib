@@ -153,7 +153,7 @@ rz_date_plus() {
     date -d "+$days days" +%Y-%m-%d
 }
 
-# Password acak 16 karakter alfanumerik (untuk Trojan & Shadowsocks).
+# Password acak 16 karakter alfanumerik (untuk Shadowsocks).
 rz_random_pass() {
     tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 16
     echo

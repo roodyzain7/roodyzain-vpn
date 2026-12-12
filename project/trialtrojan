@@ -1,7 +1,8 @@
 #!/bin/bash
 # trialtrojan — Buat akun trial Trojan 60 menit (ROODYZAIN).
-# Tanpa prompt: nama acak trial-XXXXXX, password acak 16 karakter,
-# berlaku 60 menit, dicatat di .trial.db dengan epoch kedaluwarsa.
+# Tanpa prompt: nama acak trial-XXXXXX, password berupa UUID
+# (sama seperti VLESS/VMess), berlaku 60 menit, dicatat di .trial.db
+# dengan epoch kedaluwarsa.
 _RZLIB="$(dirname "$0")/rzlib"
 [ -f "$_RZLIB" ] || _RZLIB="/usr/bin/rzlib"
 # shellcheck disable=SC1090
@@ -14,7 +15,7 @@ clear
 rz_header "Trial Akun $LABEL (60 Menit)"
 
 user="$(rz_trial_name)"
-id="$(rz_random_pass)"
+id="$(rz_uuid)"
 exp_epoch=$(( $(date +%s) + 3600 ))
 exp="$(date -d "@$exp_epoch" '+%Y-%m-%d %H:%M')"
 
