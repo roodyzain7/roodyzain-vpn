@@ -811,8 +811,9 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # Pantau jumlah IP per user Xray (jendela 10 menit, tahan mode pesawat),
 # notifikasi Telegram + kunci otomatis bila lebih batas — tiap 5 menit.
 */5 * * * * root /usr/bin/limitip scan >/dev/null 2>&1
-# Bersihkan log — tiap hari jam 00:00.
-0 0 * * * root /usr/bin/logclear >/dev/null 2>&1
+# Buang baris log Xray yang lebih tua dari 24 jam (log selalu berisi
+# 24 jam terakhir saja) — tiap jam.
+0 * * * * root /usr/bin/logclear --auto >/dev/null 2>&1
 # Backup database akun — tiap Minggu jam 03:00.
 0 3 * * 0 root /usr/bin/backup backup >/dev/null 2>&1
 # Perbarui sertifikat acme.sh, gabung ulang .pem, reload HAProxy — tiap hari jam 01:00.

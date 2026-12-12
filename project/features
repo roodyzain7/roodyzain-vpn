@@ -4,6 +4,8 @@
 # 6 Backup/Restore  7 Ganti Domain  8 Bersihkan Log  9 Restart Semua Service
 # 10 Running Service (status semua service + jalan pintas fix)
 # 11 Notifikasi Telegram (kirim hasil akun ke bot milik pemilik)
+# 12 Domain SlowDNS  13 Nameserver SlowDNS (HC + 1FTunnel)
+# 14 Situs Dikunjungi (Xray) — domain/IP tujuan + akun, dari access log.
 # Notifikasi Telegram opsional (rz_tg_send): hanya ke bot milik pemilik,
 # dikonfigurasi pemilik lewat `settelegram`, bisa dimatikan.
 
@@ -94,9 +96,10 @@ while true; do
     echo "  [11] Notifikasi Telegram"
     echo "  [12] Domain SlowDNS"
     echo "  [13] Nameserver SlowDNS (HC + 1FTunnel)"
+    echo "  [14] Situs Dikunjungi (Xray)"
     echo "  [0/x] Kembali ke Menu Utama"
     echo
-    read -r -p "Pilih menu [1-13/0/x]: " pil
+    read -r -p "Pilih menu [1-14/0/x]: " pil
     case "$pil" in
         1) rz_run limitip ;;
         2) rz_run limitipssh ;;
@@ -111,6 +114,7 @@ while true; do
         11) rz_run settelegram ;;
         12) rz_run setslowdns ;;
         13) rz_run setnameserver ;;
+        14) rz_run sitestat ;;
         0|x|X)
             if command -v menu >/dev/null 2>&1; then menu;
             elif [ -x "$RZ_SCRIPT_DIR/menu" ]; then "$RZ_SCRIPT_DIR/menu"; fi

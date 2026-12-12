@@ -1,12 +1,59 @@
 #!/bin/bash
-# ROODYZAIN — logclear: kosongkan isi log (truncate, BUKAN hapus file).
-# Yang dikosongkan: semua /var/log/xray/*.log dan /var/log/auth.log
-# (plus /var/log/secure bila ada). File tetap ada supaya service yang
-# sedang menulis log tidak kehilangan handle file-nya.
+# ROODYZAIN — logclear: kelola log.
+#
+# Tanpa argumen (interaktif, menu Features [8]): kosongkan isi log
+# (truncate, BUKAN hapus file). Yang dikosongkan: semua
+# /var/log/xray/*.log dan /var/log/auth.log (plus /var/log/secure
+# bila ada). File tetap ada supaya service yang sedang menulis log
+# tidak kehilangan handle file-nya.
+#
+# Dengan --auto (non-interaktif, untuk cron): buang baris log Xray
+# yang lebih tua dari 24 jam, sisanya dipertahankan. Jadi log selalu
+# berisi 24 jam terakhir saja. Penulisan memakai truncate-in-place
+# (cat tmp > log) supaya inode tetap sama dan Xray terus menulis ke
+# file yang sama. Baris tanpa timestamp format YYYY/MM/DD HH:MM:SS
+# dipertahankan (aman, tidak ikut terbuang).
 # Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
 
 GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+RETENTION_HOURS=24
 
+# Buang baris lebih tua dari 24 jam dari satu file log Xray.
+# Format timestamp log: YYYY/MM/DD HH:MM:SS(.micro) — 19 karakter awal.
+trim_log_24h() {
+    local log="$1"
+    [ -f "$log" ] || return 0
+    local cutoff tmp before after
+    cutoff="$(date -d "$RETENTION_HOURS hours ago" "+%Y/%m/%d %H:%M:%S")"
+    tmp="$(mktemp)" || return 1
+    before="$(wc -l < "$log" 2>/dev/null || echo 0)"
+    awk -v cutoff="$cutoff" '
+        {
+            ts = substr($0, 1, 19)
+            if (ts ~ /^[0-9][0-9][0-9][0-9]\/[0-9][0-9]\/[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/) {
+                if (ts >= cutoff) print
+            } else {
+                print
+            }
+        }
+    ' "$log" > "$tmp"
+    # Truncate-in-place: inode tetap, Xray terus menulis ke file ini.
+    cat "$tmp" > "$log"
+    rm -f "$tmp"
+    after="$(wc -l < "$log" 2>/dev/null || echo 0)"
+    echo "  $log: $before -> $after baris (batas $RETENTION_HOURS jam)"
+}
+
+if [ "${1:-}" = "--auto" ]; then
+    # Mode cron: tanpa prompt, hanya trim log Xray.
+    for log in /var/log/xray/*.log; do
+        [ -f "$log" ] || continue
+        trim_log_24h "$log"
+    done
+    exit 0
+fi
+
+# Mode interaktif: kosongkan semua log.
 echo "Membersihkan log (truncate, file tidak dihapus)..."
 cleared=0
 
