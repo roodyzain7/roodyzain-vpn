@@ -11,6 +11,13 @@
 #   sitestat top        -> 15 situs teratas (semua user)
 #   sitestat top <user> -> 15 situs teratas untuk satu user
 #   sitestat user       -> total koneksi per user (paling aktif)
+#   sitestat timeline [user] [menit] -> timeline per domain: jam
+#     pertama-terakhir (WIB) + durasi + jumlah koneksi, untuk
+#     jendela terakhir (default: user pertama di log, 60 menit).
+#     Log VPS memakai waktu server (CST, +1 jam dari WIB), jadi
+#     jam yang ditampilkan sudah dikurangi 1 jam ke WIB.
+#     Tetap sebatas domain — halaman spesifik tidak kelihatan
+#     karena HTTPS terenkripsi.
 #
 # Log dibaca dari /var/log/xray/access.log (bisa dioverride pakai
 # LIMITIP_ACCESS_LOG / RZ_XRAY_ACCESS_LOG, sama seperti limitip).
@@ -100,6 +107,99 @@ show_users() {
     rz_footer
 }
 
+# Timeline per domain: jumlah koneksi + jam pertama-terakhir (WIB)
+# + durasi, dalam jendela terakhir $2 menit (default 60) untuk
+# user $1 (default: user pertama di log). Dipakai untuk menjawab
+# "tadi saya buka apa saja" secara konkret: domain yang dipakai
+# terus-menerus (durasi panjang) vs aplikasi latar yang cuma
+# nge-ping sebentar (durasi 1-10 detik).
+# Baris log: "YYYY/MM/DD HH:MM:SS ... accepted tcp:TUJUAN:PORT
+# email: USER" — jam server dikurangi 1 jam jadi WIB.
+_log_timeline_rows() {
+    [ -f "$ACCESS_LOG" ] || return 1
+    awk '
+        / accepted (tcp|udp):/ {
+            dest = ""; user = ""
+            for (i = 1; i <= NF; i++) {
+                if ($i == "accepted") {
+                    dest = $(i+1)
+                    sub(/^(tcp|udp):/, "", dest)
+                    sub(/:[0-9]+$/, "", dest)
+                }
+                if ($i == "email:") user = $(i+1)
+            }
+            if (dest != "" && user != "") {
+                split($2, t, ":")
+                split(t[3], s, ".")
+                sec = t[1]*3600 + t[2]*60 + s[1]
+                print sec "\t" dest "\t" user "\t" $2
+            }
+        }
+    ' "$ACCESS_LOG"
+}
+
+_fmt_wib() {
+    # $1 = detik-dalam-hari (jam server) -> HH:MM:SS WIB (-1 jam).
+    local s=$(( ($1 - 3600 + 86400) % 86400 ))
+    printf "%02d:%02d:%02d" $((s/3600)) $(( (s%3600)/60 )) $((s%60))
+}
+
+_fmt_dur() {
+    local s="$1"
+    if [ "$s" -lt 60 ]; then printf "%ds" "$s";
+    elif [ "$s" -lt 3600 ]; then printf "%d mnt %ds" $((s/60)) $((s%60));
+    else printf "%d jam %d mnt" $((s/3600)) $(( (s%3600)/60 )); fi
+}
+
+show_timeline() {
+    local who="$1" minutes="${2:-60}"
+    clear
+    rz_header "TIMELINE — SITUS PER JAM (WIB)"
+    if [ ! -f "$ACCESS_LOG" ]; then
+        echo -e "${YELLOW}Access log tidak ditemukan: $ACCESS_LOG${RESET}"
+        return
+    fi
+    if [ -z "$who" ]; then
+        who="$(_list_users | head -1)"
+    fi
+    if [ -z "$who" ]; then
+        echo -e "${YELLOW}Belum ada koneksi tercatat di log.${RESET}"
+        return
+    fi
+    # Jam terakhir di log (detik-dalam-hari server) jadi patokan jendela.
+    local last_sec
+    last_sec="$(_log_timeline_rows | awk -F'\t' -v u="$who" '$3 == u {if ($1 > m) m = $1} END {print m+0}')"
+    local cutoff=$((last_sec - minutes*60))
+    echo "  User: $who — $minutes menit terakhir di log"
+    echo "  (jam terakhir tercatat: $(_fmt_wib "$last_sec") WIB)"
+    echo
+    _log_timeline_rows | awk -F'\t' -v u="$who" -v cut="$cutoff" '
+        $3 == u && $1 >= cut {
+            d = $2
+            c[d]++
+            if (!(d in first) || $1 < first[d]) { first[d] = $1; ft[d] = $4 }
+            if (!(d in last) || $1 > last[d]) { last[d] = $1; lt[d] = $4 }
+        }
+        END {
+            for (d in c) {
+                span = last[d] - first[d]; if (span < 0) span += 86400
+                print c[d] "\t" span "\t" first[d] "\t" last[d] "\t" d
+            }
+        }
+    ' | sort -rn | head -15 | while IFS="$(printf '\t')" read -r cnt span fsec lsec dom; do
+        local label
+        if [ "$span" -ge 60 ] && [ "$cnt" -ge 15 ]; then label="aktif terus";
+        elif [ "$span" -ge 60 ]; then label="tersebar";
+        elif [ "$span" -le 10 ]; then label="sentuhan singkat";
+        else label="sebentar"; fi
+        printf "  %s  %4d koneksi  %s-%s  (%s, %s)\n" \
+            "$dom" "$cnt" "$(_fmt_wib "$fsec")" "$(_fmt_wib "$lsec")" "$(_fmt_dur "$span")" "$label"
+    done
+    echo
+    echo "  (Hanya domain/IP tujuan. Halaman spesifik tidak tercatat karena HTTPS.)"
+    rz_footer
+}
+
 # Daftar user yang ada di log (untuk dipilih).
 _list_users() {
     _log_pairs | awk -F'\t' '{print $2}' | sort -u
@@ -116,6 +216,9 @@ case "${1:-}" in
     user)
         show_users
         ;;
+    timeline)
+        show_timeline "${2:-}" "${3:-60}"
+        ;;
     *)
         while true; do
             clear
@@ -123,9 +226,10 @@ case "${1:-}" in
             echo "  [1] 15 situs teratas (semua user)"
             echo "  [2] Situs per user (pilih user)"
             echo "  [3] Koneksi per user (paling aktif)"
+            echo "  [4] Timeline — jam + durasi per domain (lebih konkret)"
             echo "  [0/x] Kembali"
             echo
-            read -r -p "Pilih [1-3/0/x]: " pil
+            read -r -p "Pilih [1-4/0/x]: " pil
             case "$pil" in
                 1)
                     show_top "" "15 SITUS TERATAS (SEMUA USER)"
@@ -151,6 +255,23 @@ case "${1:-}" in
                     ;;
                 3)
                     show_users
+                    read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+                    echo
+                    ;;
+                4)
+                    users="$(_list_users)"
+                    if [ -z "$users" ]; then
+                        echo -e "${YELLOW}Belum ada koneksi tercatat di log.${RESET}"
+                        sleep 1
+                        continue
+                    fi
+                    echo
+                    echo "  User yang tercatat:"
+                    echo "$users" | awk '{printf "  - %s\n", $1}'
+                    echo
+                    read -r -p "Ketik nama user (kosong = user pertama): " who
+                    read -r -p "Berapa menit terakhir [60]: " mins
+                    show_timeline "$who" "${mins:-60}"
                     read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
                     echo
                     ;;
