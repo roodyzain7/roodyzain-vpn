@@ -1,0 +1,480 @@
+#!/bin/bash
+# ROODYZAIN — install-slowdns-1ftunnel: pasang SlowDNS cara sg1
+# (dnstt-server 1FTunnel + slowdns Go loopback + sslh) di VPS ini.
+#
+# Dibuat 12 Des 2026 — FITUR 1: auto-install SlowDNS 1FTunnel di fresh
+# install. Sebelum fitur ini, fresh install dari repo TIDAK memasang
+# komponen ini sama sekali (hanya template service di
+# fodder/slowdns-1ftunnel/ + README manual). Script ini menutup gap itu.
+#
+# Arsitektur (live di sg1 / 126 / 182 sejak 11 Des 2026):
+#   HP --UDP 53--> dnstt-server (1FTunnel, /root/slowdns-1ftunnel)
+#      |- domain HC (slow-...) -----> slowdns Go 127.0.0.1:5301
+#      |                                -> sslh 127.0.0.1:2222
+#      |- domain x1ft.<domain> ------> -xray-route -> WS 10001/10002/10003
+#      '- domain ns1ft.<domain> -----> sslh 127.0.0.1:2222 (SSH)
+#   sslh 127.0.0.1:2222: SSH -> Dropbear 127.0.0.1:2223,
+#                        non-SSH -> Xray slowdns-mux 127.0.0.1:10089
+#   Xray: vless/vmess/trojan-slowdns (10086/10087/10088) + slowdns-mux
+#   dokodemo-door 10089 — SUDAH ada di template fodder/xray/xray.json,
+#   installer ini TIDAK menambah inbound Xray, hanya memverifikasi.
+#
+# Prasyarat (operator, SEBELUM menjalankan script ini / setup.sh):
+#   Salin binary dnstt-server 1FTunnel (lisensi NEXUS, TIDAK dibundel
+#   di repo) ke /root/slowdns-1ftunnel/dnstt-server, dan binary slowdns
+#   Go (HC loopback) ke /root/slowdns/slowdns. SHA-256 dnstt-server
+#   diverifikasi sebelum dipakai (lihat DNSTT_SHA256 di bawah).
+#
+# Mode pakai:
+#   install-slowdns-1ftunnel                 # interaktif (menu/terminal)
+#   install-slowdns-1ftunnel [hc] [domain]   # interaktif, domain diisi
+#   install-slowdns-1ftunnel --auto          # non-interaktif (setup.sh)
+#     Domain di --auto dari env RZ_SLOWDNS_DOMAIN / RZ_DOMAIN, lalu
+#     fallback ke /etc/xray/slowdns-domain dan /etc/xray/domain.
+#
+# Perilaku bila binary belum ada / SHA tidak cocok: SlowDNS DILEWATI
+# dengan peringatan JELAS, exit 0 — instalasi utama tetap jalan.
+# SlowDNS bisa dipasang belakangan lewat menu Features [16].
+# Keypair FRESH per VPS (dnstt-server -genkey + slowdns -genkey);
+# keypair yang sudah ada TIDAK dibuat ulang (pasang ulang aman).
+# Public key dibaca dari file .pub — JANGAN hardcode, JANGAN baca .key.
+#
+# Keputusan bind UDP 53: template memakai -udp 0.0.0.0:53 dan itu yang
+# dipakai installer. Live VPS 182 memakai 10.3.0.6:53 (IP internal NAT
+# Tencent VPS itu) — alamat itu spesifik per VPS dan tidak bisa
+# diketahui saat fresh install; 0.0.0.0:53 mengikat semua interface
+# termasuk alamat internal NAT, jadi jalan di VPS NAT maupun non-NAT.
+# setup.sh sudah membebaskan 0.0.0.0:53 dari systemd-resolved.
+#
+# Nama x1ft/ns1ft diturunkan dari domain utama dengan logika strip yang
+# SAMA seperti live 182 dan contoh setnameserver:
+#   do.roodyzain.web.id -> x1ft-do.roodyzain.web.id / ns1ft-do.roodyzain.web.id
+# (bukan bentuk titik x1ft.do... — template memakai bentuk titik hanya
+# sebagai placeholder, diganti penuh oleh installer ini.)
+
+# --- Path (override lewat env, pola rzlib — supaya bisa dites di /tmp) ---
+DNSTT_BIN="${RZ_DNSTT_BIN:-/root/slowdns-1ftunnel/dnstt-server}"
+DNSTT_DIR="${RZ_DNSTT_DIR:-/root/slowdns-1ftunnel}"
+HC_BIN="${RZ_HC_BIN:-/root/slowdns/slowdns}"
+HC_DIR="${RZ_HC_DIR:-/root/slowdns}"
+SYSTEMD_DIR="${RZ_SYSTEMD_DIR:-/etc/systemd/system}"
+DROPBEAR_DEFAULT="${RZ_DROPBEAR_DEFAULT:-/etc/default/dropbear}"
+SSLH_DEFAULT="${RZ_SSLH_DEFAULT:-/etc/default/sslh}"
+SLOWDNS_DOMAIN_FILE="${RZ_SLOWDNS_DOMAIN_FILE:-/etc/xray/slowdns-domain}"
+XRAY_DOMAIN_FILE="${RZ_XRAY_DOMAIN_FILE:-/etc/xray/domain}"
+XRAY_CONFIG="${RZ_XRAY_CONFIG:-/etc/xray/config.json}"
+TEMPLATE_DIR="${RZ_SLOWDNS_TEMPLATE_DIR:-}"
+
+# SHA-256 dnstt-server 1FTunnel yang dipakai 11 Des 2026
+# (v1.20260501.0+sc-fast28). Bila binary di VPS berbeda versi, SHA di
+# sini HARUS diupdate setelah diverifikasi sumbernya — jangan asal ganti.
+DNSTT_SHA256="${RZ_DNSTT_SHA256:-f23b4453a07c128f130e3a01ad01bf63b172897ffa72f9df9a951f930c331b24}"
+# KEKURANGAN TERBUKA: SHA-256 binary slowdns Go (HC loopback) TIDAK
+# tercatat di repo — installer hanya memeriksa binary itu ada dan bisa
+# dieksekusi, TIDAK memverifikasi checksum-nya.
+
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+
+# --- Mode tes (RZ_TEST_MODE=1): lewati apt/systemctl/ss/root-check ---
+# Dipakai untuk menguji logika di /tmp tanpa menyentuh sistem.
+TEST_MODE="${RZ_TEST_MODE:-0}"
+
+_rz_systemctl() {
+    if [ "$TEST_MODE" = "1" ]; then
+        echo "[TEST] systemctl $*"
+        return 0
+    fi
+    systemctl "$@"
+}
+
+_rz_apt_install_sslh() {
+    if [ "$TEST_MODE" = "1" ]; then
+        echo "[TEST] apt-get install -y sslh (dilewati)"
+        return 0
+    fi
+    DEBIAN_FRONTEND=noninteractive timeout 300 apt-get update -qq \
+        && DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y sslh
+}
+
+_rz_ss_udp53() {
+    # 0 = UDP 53 mendengarkan, 1 = tidak. Di mode tes: lewati (return 0
+    # supaya verifikasi tidak gagal karena lingkungan tes tanpa socket).
+    if [ "$TEST_MODE" = "1" ]; then
+        echo "[TEST] cek ss UDP 53 dilewati"
+        return 0
+    fi
+    ss -uln 2>/dev/null | grep -q ":53 "
+}
+
+# Validasi format domain (sama seperti setslowdns/setnameserver).
+valid_domain() {
+    local d="$1"
+    [[ "$d" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] \
+        && [[ "$d" =~ \.[a-z]{2,}$ ]]
+}
+
+norm_domain() { echo "$1" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]'; }
+
+# Turunkan domain ber-prefix dari domain utama, logika strip (live 182):
+#   do.roodyzain.web.id + x1ft -> x1ft-do.roodyzain.web.id
+derive_prefixed() {
+    local prefix="$1" dom="$2"
+    local first="${dom%%.*}" rest="${dom#*.}"
+    if [ "$first" = "$dom" ]; then
+        printf '%s-%s' "$prefix" "$dom"
+    else
+        printf '%s-%s.%s' "$prefix" "$first" "$rest"
+    fi
+}
+
+# Cari folder template service (2 file .service).
+cari_template_dir() {
+    local d
+    for d in "$TEMPLATE_DIR" \
+             "/usr/share/roodyzain/slowdns-1ftunnel" \
+             "$RZ_SCRIPT_DIR/../fodder/slowdns-1ftunnel" \
+             "$RZ_SCRIPT_DIR/../../fodder/slowdns-1ftunnel" \
+             "/root/roodyzain-vpn/fodder/slowdns-1ftunnel"; do
+        [ -n "$d" ] && [ -f "$d/slowdns-1ftunnel.service" ] \
+            && [ -f "$d/slowdns-hc-loopback.service" ] \
+            && { printf '%s' "$d"; return 0; }
+    done
+    return 1
+}
+
+# Buat keypair fresh bila belum ada (JANGAN timpa yang sudah ada —
+# public key lama sudah dipakai klien). $1=binary $2=dir $3=nama.
+buat_keypair() {
+    local bin="$1" dir="$2" nama="$3"
+    if [ -s "$dir/server.key" ] && [ -s "$dir/server.pub" ]; then
+        echo "  Keypair $nama sudah ada, tidak dibuat ulang."
+        return 0
+    fi
+    echo "  Membuat keypair fresh $nama ..."
+    mkdir -p "$dir"
+    if ! (cd "$dir" && "$bin" -genkey >/dev/null 2>&1); then
+        echo -e "${RED}GAGAL: '$bin -genkey' tidak berhasil di $dir.${RESET}"
+        echo "  Buat manual: cd $dir && $bin -genkey"
+        echo "  (pastikan server.key + server.pub terbentuk, lalu jalankan"
+        echo "   install-slowdns-1ftunnel lagi — keypair tidak dibuat ulang.)"
+        return 1
+    fi
+    if [ ! -s "$dir/server.key" ] || [ ! -s "$dir/server.pub" ]; then
+        echo -e "${RED}GAGAL: keypair $nama tidak terbentuk (server.key/server.pub kosong/tidak ada).${RESET}"
+        echo "  Periksa cara -genkey binary ini, lalu jalankan ulang installer."
+        return 1
+    fi
+    echo -e "  Keypair $nama baru dibuat. ${GREEN}Public key:${RESET} $(cat "$dir/server.pub" 2>/dev/null)"
+    return 0
+}
+
+# Pindah Dropbear internal 127.0.0.1:2222 -> 127.0.0.1:2223 (idempotent).
+# 2222 harus bebas untuk sslh; Dropbear pindah ke 2223.
+pindah_dropbear() {
+    if [ ! -f "$DROPBEAR_DEFAULT" ]; then
+        echo -e "${YELLOW}PERINGATAN: $DROPBEAR_DEFAULT tidak ditemukan — pemindahan port Dropbear dilewati.${RESET}"
+        echo "  Pastikan Dropbear mendengar di 127.0.0.1:2223 (target sslh --ssh),"
+        echo "  kalau tidak SSH lewat SlowDNS tidak jalan."
+        return 0
+    fi
+    if grep -q "127\.0\.0\.1:2223" "$DROPBEAR_DEFAULT" \
+        && ! grep -q "127\.0\.0\.1:2222" "$DROPBEAR_DEFAULT"; then
+        echo "  Dropbear sudah di 127.0.0.1:2223, tidak diubah."
+        return 0
+    fi
+    if ! grep -q "127\.0\.0\.1:2222" "$DROPBEAR_DEFAULT"; then
+        echo -e "${YELLOW}PERINGATAN: pola '-p 127.0.0.1:2222' tidak ditemukan di $DROPBEAR_DEFAULT.${RESET}"
+        echo "  Pemindahan Dropbear dilewati — cek manual port internal Dropbear"
+        echo "  (sslh mengarah ke 127.0.0.1:2223)."
+        return 0
+    fi
+    if [ ! -f "${DROPBEAR_DEFAULT}.bak-install-slowdns" ]; then
+        cp "$DROPBEAR_DEFAULT" "${DROPBEAR_DEFAULT}.bak-install-slowdns" \
+            || { echo -e "${RED}Gagal membackup $DROPBEAR_DEFAULT.${RESET}"; return 1; }
+    fi
+    sed -i -E 's/-p 127\.0\.0\.1:2222/-p 127.0.0.1:2223/g' "$DROPBEAR_DEFAULT" \
+        || { echo -e "${RED}Gagal mengubah port Dropbear.${RESET}"; return 1; }
+    if grep -q "127\.0\.0\.1:2223" "$DROPBEAR_DEFAULT"; then
+        echo "  Dropbear dipindah: 127.0.0.1:2222 -> 127.0.0.1:2223."
+        if ! _rz_systemctl restart dropbear 2>/dev/null; then
+            echo -e "${RED}GAGAL restart dropbear setelah pindah port.${RESET}"
+            echo "  Kembalikan manual: cp ${DROPBEAR_DEFAULT}.bak-install-slowdns $DROPBEAR_DEFAULT"
+            return 1
+        fi
+    else
+        echo -e "${RED}Gagal memverifikasi port Dropbear 2223 setelah diubah.${RESET}"
+        return 1
+    fi
+    return 0
+}
+
+# --- Argumen ---
+AUTO=0
+case "${1:-}" in
+    --auto) AUTO=1; shift ;;
+    -h|--help)
+        echo "Pakai: install-slowdns-1ftunnel [--auto] [domain-hc] [domain-utama]"
+        echo "  tanpa argumen : interaktif (tanya domain)"
+        echo "  --auto        : non-interaktif, domain dari env RZ_SLOWDNS_DOMAIN /"
+        echo "                  RZ_DOMAIN atau file /etc/xray/slowdns-domain dan"
+        echo "                  /etc/xray/domain (dipakai setup.sh)"
+        echo "  Binary dnstt-server + slowdns Go harus sudah disalin operator"
+        echo "  ke /root/slowdns-1ftunnel/dnstt-server dan /root/slowdns/slowdns"
+        echo "  SEBELUM menjalankan installer ini."
+        exit 0
+        ;;
+esac
+
+if [ "$TEST_MODE" != "1" ] && [ "$(id -u)" != "0" ]; then
+    echo -e "${RED}Harus dijalankan sebagai root.${RESET}"
+    exit 1
+fi
+
+# --- Domain: argumen > env > file > default slow.<domain> ---
+HC_DOMAIN="$(norm_domain "${1:-${RZ_SLOWDNS_DOMAIN:-}}")"
+DOMAIN="$(norm_domain "${2:-${RZ_DOMAIN:-}}")"
+[ -z "$DOMAIN" ] && DOMAIN="$(norm_domain "$(cat "$XRAY_DOMAIN_FILE" 2>/dev/null | head -1)")"
+[ -z "$HC_DOMAIN" ] && HC_DOMAIN="$(norm_domain "$(cat "$SLOWDNS_DOMAIN_FILE" 2>/dev/null | head -1)")"
+[ -z "$HC_DOMAIN" ] && [ -n "$DOMAIN" ] && HC_DOMAIN="slow.$DOMAIN"
+
+if [ "$AUTO" != "1" ]; then
+    clear
+    rz_header "PASANG SLOWDNS 1FTUNNEL"
+    echo "  Binary dnstt-server : $DNSTT_BIN"
+    echo "  Binary slowdns Go   : $HC_BIN"
+    echo "  Domain utama saat ini : ${DOMAIN:-"(belum ada)"}"
+    echo "  Domain HC saat ini    : ${HC_DOMAIN:-"(belum ada)"}"
+    echo
+    echo "  Syarat: kedua binary di atas HARUS sudah disalin operator ke VPS"
+    echo "  ini (lisensi NEXUS, tidak dibundel repo). Bila belum ada,"
+    echo "  installer hanya memberi peringatan dan berhenti (exit 0)."
+    echo
+    if [ -z "$HC_DOMAIN" ]; then
+        read -r -p "Domain SlowDNS HC (mis. slow-id.roodyzain.web.id): " HC_DOMAIN
+        HC_DOMAIN="$(norm_domain "$HC_DOMAIN")"
+    else
+        read -r -p "Domain SlowDNS HC [${HC_DOMAIN}]: " _hc_in
+        _hc_in="$(norm_domain "$_hc_in")"
+        [ -n "$_hc_in" ] && HC_DOMAIN="$_hc_in"
+    fi
+    if [ -z "$DOMAIN" ]; then
+        read -r -p "Domain utama VPS (mis. id.roodyzain.web.id): " DOMAIN
+        DOMAIN="$(norm_domain "$DOMAIN")"
+    else
+        read -r -p "Domain utama VPS [${DOMAIN}]: " _d_in
+        _d_in="$(norm_domain "$_d_in")"
+        [ -n "$_d_in" ] && DOMAIN="$_d_in"
+    fi
+    echo
+    if [ -z "$HC_DOMAIN" ] || [ -z "$DOMAIN" ]; then
+        echo "Dibatalkan — domain belum lengkap."
+        exit 0
+    fi
+    echo "  Akan dipasang dengan:"
+    echo "    HC      : $HC_DOMAIN"
+    echo "    Xray    : $(derive_prefixed x1ft "$DOMAIN")"
+    echo "    SSH     : $(derive_prefixed ns1ft "$DOMAIN")"
+    read -r -p "Lanjut pasang SlowDNS 1FTunnel? [y/N] " _ok
+    case "$_ok" in
+        y|Y|ya|YA) ;;
+        *) echo "Dibatalkan, tidak ada yang diubah."; exit 0 ;;
+    esac
+    echo
+fi
+
+if [ -z "$HC_DOMAIN" ] || [ -z "$DOMAIN" ]; then
+    echo -e "${RED}Domain belum lengkap (HC='$HC_DOMAIN', utama='$DOMAIN').${RESET}"
+    echo "  Isi lewat argumen, env RZ_SLOWDNS_DOMAIN/RZ_DOMAIN, atau file"
+    echo "  $SLOWDNS_DOMAIN_FILE dan $XRAY_DOMAIN_FILE."
+    exit 1
+fi
+if ! valid_domain "$HC_DOMAIN"; then
+    echo -e "${RED}Domain HC tidak valid: $HC_DOMAIN${RESET}"
+    exit 1
+fi
+if ! valid_domain "$DOMAIN"; then
+    echo -e "${RED}Domain utama tidak valid: $DOMAIN${RESET}"
+    exit 1
+fi
+
+X1FT_DOMAIN="$(derive_prefixed x1ft "$DOMAIN")"
+NS1FT_DOMAIN="$(derive_prefixed ns1ft "$DOMAIN")"
+
+# ==================================================================
+# LANGKAH 1 — Cek binary + SHA. Bila tidak lolos: LEWATI (exit 0),
+# instalasi utama tetap jalan; SlowDNS bisa dipasang belakangan.
+# ==================================================================
+lewati() {
+    echo -e "${YELLOW}============================================================${RESET}"
+    echo -e "${YELLOW}SLOWDNS 1FTUNNEL DILEWATI — instalasi utama tetap jalan.${RESET}"
+    echo -e "${YELLOW}$1${RESET}"
+    echo -e "${YELLOW}Pasang belakangan lewat menu Features [16] setelah binary disalin.${RESET}"
+    echo -e "${YELLOW}============================================================${RESET}"
+    exit 0
+}
+
+if [ ! -x "$DNSTT_BIN" ]; then
+    lewati "Binary dnstt-server tidak ditemukan / tidak bisa dieksekusi: $DNSTT_BIN
+  Operator harus menyalin sendiri binary dnstt-server 1FTunnel
+  (lisensi NEXUS) ke $DNSTT_BIN sebelum install."
+fi
+
+SHA_AKTUAL="$(sha256sum "$DNSTT_BIN" 2>/dev/null | awk '{print $1}')"
+if [ "$SHA_AKTUAL" != "$DNSTT_SHA256" ]; then
+    lewati "SHA-256 dnstt-server TIDAK COCOK — binary ditolak (bukan binary yang diharapkan).
+  Diharapkan: $DNSTT_SHA256
+  Ditemukan : ${SHA_AKTUAL:-"(gagal hitung)"}
+  Salin binary dnstt-server 1FTunnel v1.20260501.0+sc-fast28 yang benar, lalu pasang ulang."
+fi
+echo -e "${GREEN}Binary dnstt-server OK (SHA-256 cocok).${RESET}"
+
+if [ ! -x "$HC_BIN" ]; then
+    lewati "Binary slowdns Go (HC loopback) tidak ditemukan / tidak bisa dieksekusi: $HC_BIN
+  Operator harus menyalin sendiri binary slowdns Go ke $HC_BIN sebelum install."
+fi
+echo -e "${YELLOW}PERHATIAN: SHA-256 binary slowdns Go tidak tercatat di repo — hanya dicek ada + bisa dieksekusi.${RESET}"
+
+# ==================================================================
+# LANGKAH 2 — sslh (apt, non-interaktif).
+# ==================================================================
+echo "Memasang sslh ..."
+if ! _rz_apt_install_sslh; then
+    echo -e "${RED}GAGAL memasang sslh lewat apt.${RESET}"
+    echo "  Coba manual: apt-get install -y sslh"
+    echo "  Lalu jalankan lagi install-slowdns-1ftunnel (langkah sebelumnya aman diulang)."
+    exit 1
+fi
+echo -e "${GREEN}sslh terpasang.${RESET}"
+
+# ==================================================================
+# LANGKAH 3 — Pindah Dropbear 2222 -> 2223.
+# ==================================================================
+echo "Memindahkan Dropbear internal ke 127.0.0.1:2223 ..."
+pindah_dropbear || exit 1
+
+# ==================================================================
+# LANGKAH 4 — Keypair fresh per VPS (1FTunnel + HC, terpisah).
+# ==================================================================
+echo "Menyiapkan keypair ..."
+buat_keypair "$DNSTT_BIN" "$DNSTT_DIR" "1FTunnel" || exit 1
+buat_keypair "$HC_BIN" "$HC_DIR" "HC loopback" || exit 1
+
+# ==================================================================
+# LANGKAH 5 — Service systemd dari template, ganti placeholder.
+# ==================================================================
+echo "Menyiapkan service systemd ..."
+TPL_DIR="$(cari_template_dir)" || {
+    echo -e "${RED}GAGAL: template service slowdns-1ftunnel tidak ditemukan.${RESET}"
+    echo "  Dicari di: /usr/share/roodyzain/slowdns-1ftunnel, <repo>/fodder/slowdns-1ftunnel,"
+    echo "  /root/roodyzain-vpn/fodder/slowdns-1ftunnel (atau env RZ_SLOWDNS_TEMPLATE_DIR)."
+    exit 1
+}
+mkdir -p "$SYSTEMD_DIR"
+sed -e "s/__RZ_SLOWDNS_DOMAIN__/${HC_DOMAIN}/g" \
+    -e "s/x1ft\.__RZ_DOMAIN__/${X1FT_DOMAIN}/g" \
+    -e "s/ns1ft\.__RZ_DOMAIN__/${NS1FT_DOMAIN}/g" \
+    "$TPL_DIR/slowdns-1ftunnel.service" > "$SYSTEMD_DIR/slowdns-1ftunnel.service"
+sed -e "s/__RZ_SLOWDNS_DOMAIN__/${HC_DOMAIN}/g" \
+    "$TPL_DIR/slowdns-hc-loopback.service" > "$SYSTEMD_DIR/slowdns-hc-loopback.service"
+
+# Pastikan tidak ada placeholder tersisa.
+if grep -q "__RZ_" "$SYSTEMD_DIR/slowdns-1ftunnel.service" \
+    || grep -q "__RZ_" "$SYSTEMD_DIR/slowdns-hc-loopback.service"; then
+    echo -e "${RED}GAGAL: placeholder __RZ_ masih tersisa di service hasil generate.${RESET}"
+    exit 1
+fi
+echo "  Service digenerate dari template ($TPL_DIR):"
+echo "    HC   : $HC_DOMAIN"
+echo "    Xray : $X1FT_DOMAIN"
+echo "    SSH  : $NS1FT_DOMAIN"
+
+# ==================================================================
+# LANGKAH 6 — sslh: listen 127.0.0.1:2222, SSH -> 2223, lain -> mux 10089.
+# ==================================================================
+echo "Mengatur sslh (127.0.0.1:2222) ..."
+SSLH_OPTS="--user sslh --listen 127.0.0.1:2222 --ssh 127.0.0.1:2223 --anyprot 127.0.0.1:10089"
+if [ ! -f "${SSLH_DEFAULT}.bak-install-slowdns" ] && [ -f "$SSLH_DEFAULT" ]; then
+    cp "$SSLH_DEFAULT" "${SSLH_DEFAULT}.bak-install-slowdns" 2>/dev/null || true
+fi
+printf 'RUN=yes\nDAEMON_OPTS="%s"\n' "$SSLH_OPTS" > "$SSLH_DEFAULT" \
+    || { echo -e "${RED}Gagal menulis $SSLH_DEFAULT.${RESET}"; exit 1; }
+
+_rz_systemctl daemon-reload
+_rz_systemctl enable slowdns-1ftunnel.service >/dev/null 2>&1
+_rz_systemctl enable slowdns-hc-loopback.service >/dev/null 2>&1
+_rz_systemctl enable sslh.service >/dev/null 2>&1
+_rz_systemctl restart slowdns-1ftunnel slowdns-hc-loopback sslh 2>/dev/null \
+    || { echo -e "${RED}GAGAL start service SlowDNS/sslh.${RESET}"; echo "  Cek: systemctl status slowdns-1ftunnel slowdns-hc-loopback sslh --no-pager"; echo "        journalctl -u slowdns-1ftunnel -n 50 ; journalctl -u sslh -n 50"; exit 1; }
+sleep 2
+
+# ==================================================================
+# LANGKAH 7 — Verifikasi (gagal di sini = tampilkan penyebab, exit 1).
+# ==================================================================
+echo "Memverifikasi SlowDNS ..."
+GAGAL_VERIFIKASI=""
+if ! _rz_systemctl is-active --quiet slowdns-1ftunnel 2>/dev/null; then
+    GAGAL_VERIFIKASI="${GAGAL_VERIFIKASI}\n  - slowdns-1ftunnel TIDAK AKTIF (cek: systemctl status slowdns-1ftunnel --no-pager)"
+fi
+if ! _rz_systemctl is-active --quiet slowdns-hc-loopback 2>/dev/null; then
+    GAGAL_VERIFIKASI="${GAGAL_VERIFIKASI}\n  - slowdns-hc-loopback TIDAK AKTIF (cek: systemctl status slowdns-hc-loopback --no-pager)"
+fi
+if ! _rz_systemctl is-active --quiet sslh 2>/dev/null; then
+    GAGAL_VERIFIKASI="${GAGAL_VERIFIKASI}\n  - sslh TIDAK AKTIF (cek: systemctl status sslh --no-pager; pastikan paket sslh mendukung --anyprot)"
+fi
+if ! _rz_ss_udp53; then
+    GAGAL_VERIFIKASI="${GAGAL_VERIFIKASI}\n  - UDP 53 TIDAK mendengarkan (cek: ss -uln | grep 53 — mungkin systemd-resolved masih pegang 53)"
+fi
+for tag in vless-slowdns vmess-slowdns trojan-slowdns slowdns-mux; do
+    if type rz_xray_has_tag >/dev/null 2>&1; then
+        RZ_XRAY_CONFIG="$XRAY_CONFIG" rz_xray_has_tag "$tag" || \
+            GAGAL_VERIFIKASI="${GAGAL_VERIFIKASI}\n  - inbound Xray '$tag' TIDAK ADA di $XRAY_CONFIG"
+    elif ! grep -q "\"tag\"[[:space:]]*:[[:space:]]*\"$tag\"" "$XRAY_CONFIG" 2>/dev/null; then
+        GAGAL_VERIFIKASI="${GAGAL_VERIFIKASI}\n  - inbound Xray '$tag' TIDAK ADA di $XRAY_CONFIG"
+    fi
+done
+
+if [ -n "$GAGAL_VERIFIKASI" ]; then
+    echo -e "${RED}VERIFIKASI SLOWDNS GAGAL:${RESET}"
+    echo -e "$GAGAL_VERIFIKASI"
+    echo "  Service sudah digenerate; perbaiki penyebab di atas lalu jalankan"
+    echo "  ulang install-slowdns-1ftunnel (aman diulang, keypair tidak dibuat ulang)."
+    exit 1
+fi
+
+printf '%s\n' "$HC_DOMAIN" > "$SLOWDNS_DOMAIN_FILE" 2>/dev/null || true
+
+clear
+rz_header "SLOWDNS 1FTUNNEL TERPASANG"
+echo -e "  ${GREEN}Kedua service aktif + UDP 53 mendengarkan + inbound slowdns ada di Xray.${RESET}"
+echo
+echo "  HC (Type NULL) : $HC_DOMAIN"
+echo "    Public key   : $(cat "$HC_DIR/server.pub" 2>/dev/null || echo "(tidak terbaca)")"
+echo "  Xray (Type 1F) : $X1FT_DOMAIN"
+echo "  SSH  (Type 1F) : $NS1FT_DOMAIN"
+echo "    Public key   : $(cat "$DNSTT_DIR/server.pub" 2>/dev/null || echo "(tidak terbaca)")"
+echo
+echo "  PENTING — pastikan record NS ketiganya sudah menunjuk ke VPS ini:"
+echo "    NS $HC_DOMAIN -> $DOMAIN"
+echo "    NS $X1FT_DOMAIN -> $DOMAIN"
+echo "    NS $NS1FT_DOMAIN -> $DOMAIN"
+echo "  Kalau belum, SlowDNS tidak akan konek dari HP."
+echo
+echo "  Ganti domain HC belakangan : setslowdns"
+echo "  Ganti ketiga nameserver    : setnameserver"
+echo "  Tuning buffer UDP (RTO)   : tuneslowdns"
+rz_footer
+exit 0

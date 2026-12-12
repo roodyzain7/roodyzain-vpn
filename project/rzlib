@@ -1066,6 +1066,38 @@ rz_tg_send() {
     return 0
 }
 
+# rz_tg_send_document <file> [caption] — kirim file sebagai dokumen
+# Telegram (sendDocument, maks 50 MB per Bot API). Dipakai `backup
+# send-telegram` untuk mengirim salinan backup mingguan.
+# Return 0 bila terkirim. Return 1 (diam-diam, tanpa output) bila file
+# tidak ada, notifikasi tidak aktif / belum dikonfigurasi, curl tidak
+# ada, atau pengiriman gagal. Sengaja BERBEDA dari rz_tg_send (yang
+# return 0 bila tidak dikonfigurasi): pemanggil perlu membedakan
+# "dilewati karena belum dikonfigurasi" dari "gagal kirim", dan sudah
+# memeriksa konfigurasi sendiri sebelum memanggil. Token/chat dibaca
+# dari config (RZ_TG_CONF, bisa di-override saat tes), tidak hardcode.
+rz_tg_send_document() {
+    local file="$1" caption="${2:-}" token chat enabled
+    [ -n "$file" ] && [ -f "$file" ] || return 1
+    [ -f "$RZ_TG_CONF" ] || return 1
+    # shellcheck disable=SC1090
+    . "$RZ_TG_CONF" 2>/dev/null || return 1
+    enabled="${TG_ENABLED:-0}"
+    token="${TG_BOT_TOKEN:-}"
+    chat="${TG_CHAT_ID:-}"
+    [ "$enabled" = "1" ] || return 1
+    [ -n "$token" ] || return 1
+    [ -n "$chat" ] || return 1
+    command -v curl >/dev/null 2>&1 || return 1
+    curl --silent --fail --max-time 60 \
+        -F "document=@$file" \
+        -F "chat_id=$chat" \
+        -F "caption=$caption" \
+        "https://api.telegram.org/bot${token}/sendDocument" \
+        >/dev/null 2>&1 || return 1
+    return 0
+}
+
 # rz_tg_format_xray <proto> <user> <id> <exp> [catatan]
 # Bangun pesan Telegram (teks biasa, gaya ◇ bordered referensi pemilik)
 # untuk akun Xray: judul protokol, detail, tiap link di seksi sendiri,

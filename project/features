@@ -7,6 +7,8 @@
 # 12 Domain SlowDNS  13 Nameserver SlowDNS (HC + 1FTunnel)
 # 14 Situs Dikunjungi (Xray) — domain/IP tujuan + akun, dari access log.
 # 15 Tuning SlowDNS — lihat/perbaiki buffer UDP (RTO) + restart SlowDNS.
+# 16 Pasang SlowDNS 1FTunnel (auto-install, butuh binary operator).
+# 17 Update Script dari GitHub (aman + backup + rollback).
 # Notifikasi Telegram opsional (rz_tg_send): hanya ke bot milik pemilik,
 # dikonfigurasi pemilik lewat `settelegram`, bisa dimatikan.
 
@@ -99,9 +101,11 @@ while true; do
     echo "  [13] Nameserver SlowDNS (HC + 1FTunnel)"
     echo "  [14] Situs Dikunjungi (Xray)"
     echo "  [15] Tuning SlowDNS (buffer UDP / RTO)"
+    echo "  [16] Pasang SlowDNS 1FTunnel"
+    echo "  [17] Update Script dari GitHub"
     echo "  [0/x] Kembali ke Menu Utama"
     echo
-    read -r -p "Pilih menu [1-15/0/x]: " pil
+    read -r -p "Pilih menu [1-17/0/x]: " pil
     case "$pil" in
         1) rz_run limitip ;;
         2) rz_run limitipssh ;;
@@ -118,6 +122,8 @@ while true; do
         13) rz_run setnameserver ;;
         14) rz_run sitestat ;;
         15) rz_run tuneslowdns ;;
+        16) rz_run install-slowdns-1ftunnel ;;
+        17) rz_run selfupdate ;;
         0|x|X)
             if command -v menu >/dev/null 2>&1; then menu;
             elif [ -x "$RZ_SCRIPT_DIR/menu" ]; then "$RZ_SCRIPT_DIR/menu"; fi

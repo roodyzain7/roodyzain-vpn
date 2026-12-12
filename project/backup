@@ -5,9 +5,17 @@
 #   (bila file ada; file yang tidak ada dilewati dengan peringatan).
 # Restore: pilih file backup di /root, ekstrak ke /, lalu restart
 #   xray + haproxy + nginx.
-# Argumen: `backup backup` / `backup restore` untuk non-interaktif
-# (mis. cron); tanpa argumen tampil menu.
-# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+# Kirim ke Telegram (`backup send-telegram`, cron Minggu 03:30):
+#   cari backup terbaru di /root, buat salinan kirim yang
+#   MENGECUALIKAN telegram.conf (berisi TOKEN BOT — tidak boleh
+#   keluar dari VPS), lalu kirim sebagai dokumen via Bot API
+#   sendDocument (rz_tg_send_document di rzlib). Bila Telegram belum
+#   dikonfigurasi, pengiriman dilewati (exit 0) dan backup lokal
+#   tetap ada. Bila pengiriman gagal, backup lokal TIDAK dihapus.
+#   File >= 49 MB tidak dicoba kirim (batas Bot API 50 MB).
+# Argumen: `backup backup` / `backup restore` / `backup send-telegram`
+#   untuk non-interaktif (mis. cron); tanpa argumen tampil menu.
+# Tidak ada Telegram/bot lain, tidak ada phone-home, tidak ada cek lisensi.
 
 RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
@@ -23,13 +31,55 @@ if ! type rz_header >/dev/null 2>&1; then
     rz_footer() { printf '\n----------------------------------------\n'; }
 fi
 
+# Fallback bila rzlib lama/belum ada (pola yang sama seperti di
+# settelegram): kirim dokumen, hormati TG_ENABLED, diam-diam gagal
+# bila tidak dikonfigurasi.
+if ! type rz_tg_send_document >/dev/null 2>&1; then
+    rz_tg_send_document() {
+        local file="$1" caption="${2:-}"
+        [ -n "$file" ] && [ -f "$file" ] || return 1
+        [ -f "$RZ_TG_CONF" ] || return 1
+        # shellcheck disable=SC1090
+        . "$RZ_TG_CONF" 2>/dev/null || return 1
+        [ "${TG_ENABLED:-0}" = "1" ] || return 1
+        [ -n "${TG_BOT_TOKEN:-}" ] || return 1
+        [ -n "${TG_CHAT_ID:-}" ] || return 1
+        command -v curl >/dev/null 2>&1 || return 1
+        curl --silent --fail --max-time 60 \
+            -F "document=@$file" \
+            -F "chat_id=$TG_CHAT_ID" \
+            -F "caption=$caption" \
+            "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendDocument" \
+            >/dev/null 2>&1 || return 1
+        return 0
+    }
+fi
+
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
 
+# Direktori backup (default /root). Bisa di-override saat pengujian.
+RZ_BACKUP_DIR="${RZ_BACKUP_DIR:-/root}"
+# Config Telegram (default /etc/xray/telegram.conf). Bisa di-override
+# saat pengujian; rzlib memakai variabel yang sama.
+RZ_TG_CONF="${RZ_TG_CONF:-/etc/xray/telegram.conf}"
+# Direktori data Xray (default /etc/xray) — untuk hitung jumlah akun.
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+# Batas ukuran file kirim Telegram: Bot API sendDocument maks 50 MB,
+# dipakai 49 MB (51380224 byte) supaya ada margin.
+RZ_TG_MAX_FILE_BYTES=51380224
+
 do_backup() {
-    local stamp file targets=()
+    local stamp file targets=() paths=()
     stamp="$(date +%Y%m%d-%H%M)"
-    file="/root/roodyzain-backup-${stamp}.tar.gz"
-    for p in /etc/xray /etc/haproxy/haproxy.cfg /etc/nginx/conf.d/xray.conf; do
+    file="$RZ_BACKUP_DIR/roodyzain-backup-${stamp}.tar.gz"
+    # RZ_BACKUP_PATHS (dipisah spasi) hanya untuk pengujian; default
+    # tiga sumber di bawah.
+    if [ -n "${RZ_BACKUP_PATHS:-}" ]; then
+        read -ra paths <<< "$RZ_BACKUP_PATHS"
+    else
+        paths=(/etc/xray /etc/haproxy/haproxy.cfg /etc/nginx/conf.d/xray.conf)
+    fi
+    for p in "${paths[@]}"; do
         if [ -e "$p" ]; then
             targets+=("$p")
         else
@@ -51,9 +101,9 @@ do_backup() {
 }
 
 do_restore() {
-    mapfile -t files < <(ls -1 /root/roodyzain-backup-*.tar.gz 2>/dev/null)
+    mapfile -t files < <(ls -1 "$RZ_BACKUP_DIR"/roodyzain-backup-*.tar.gz 2>/dev/null)
     if [ "${#files[@]}" -eq 0 ]; then
-        echo -e "${YELLOW}Tidak ada file backup di /root (roodyzain-backup-*.tar.gz).${RESET}"
+        echo -e "${YELLOW}Tidak ada file backup di $RZ_BACKUP_DIR (roodyzain-backup-*.tar.gz).${RESET}"
         return 1
     fi
     echo "File backup yang tersedia:"
@@ -90,9 +140,103 @@ do_restore() {
     return 0
 }
 
+# tg_configured — return 0 bila notifikasi Telegram aktif & lengkap
+# (config ada, TG_ENABLED=1, token & chat ID tidak kosong).
+tg_configured() {
+    [ -f "$RZ_TG_CONF" ] || return 1
+    local token chat enabled
+    # shellcheck disable=SC1090
+    . "$RZ_TG_CONF" 2>/dev/null || return 1
+    enabled="${TG_ENABLED:-0}"
+    token="${TG_BOT_TOKEN:-}"
+    chat="${TG_CHAT_ID:-}"
+    [ "$enabled" = "1" ] || return 1
+    [ -n "$token" ] || return 1
+    [ -n "$chat" ] || return 1
+    return 0
+}
+
+# do_send_telegram — kirim backup terbaru ke Telegram.
+# Alur: cari backup terbaru -> lewati (exit 0) bila Telegram belum
+# dikonfigurasi -> tolak bila file >= 49 MB -> buat salinan kirim
+# TANPA telegram.conf (token bot tidak boleh keluar VPS) -> verifikasi
+# isi salinan -> kirim via rz_tg_send_document. Backup lokal tidak
+# pernah dihapus, apa pun hasil pengiriman.
+# Exit: 0 = terkirim ATAU dilewati karena Telegram belum dikonfigurasi;
+#   1 = tidak ada backup / file terlalu besar / salinan tidak aman /
+#   pengiriman gagal.
+do_send_telegram() {
+    local files=() file size sendfile tmpdir caption count tops=()
+    mapfile -t files < <(ls -1t "$RZ_BACKUP_DIR"/roodyzain-backup-*.tar.gz 2>/dev/null)
+    if [ "${#files[@]}" -eq 0 ]; then
+        echo -e "${YELLOW}Tidak ada file backup di $RZ_BACKUP_DIR (roodyzain-backup-*.tar.gz). Buat dulu dengan: backup backup${RESET}"
+        return 1
+    fi
+    file="${files[0]}"
+    echo "Backup terbaru: $file"
+    if ! tg_configured; then
+        echo -e "${YELLOW}Telegram belum dikonfigurasi / notifikasi mati — pengiriman dilewati.${RESET}"
+        echo "Backup lokal tetap ada: $file"
+        echo "Atur Telegram lewat: settelegram"
+        return 0
+    fi
+    size="$(stat -c%s "$file" 2>/dev/null || echo 0)"
+    if [ "$size" -ge "$RZ_TG_MAX_FILE_BYTES" ]; then
+        echo -e "${YELLOW}Backup terlalu besar untuk Telegram (maks 50 MB, file ini $(du -h --apparent-size "$file" | cut -f1)). Pengiriman dilewati, backup lokal tetap ada: $file${RESET}"
+        return 1
+    fi
+    tmpdir="$(mktemp -d /tmp/roodyzain-backup-tg.XXXXXX)" || {
+        echo -e "${RED}Gagal membuat direktori sementara.${RESET}"
+        return 1
+    }
+    trap 'rm -rf "$tmpdir"' RETURN
+    if ! tar xzf "$file" -C "$tmpdir" 2>/dev/null; then
+        echo -e "${RED}Gagal membaca backup untuk disiapkan.${RESET}"
+        return 1
+    fi
+    # HAPUS config Telegram dari salinan kirim — di dalamnya ada TOKEN
+    # BOT. Hapus semua file bernama telegram.conf di mana pun letaknya.
+    find "$tmpdir" -name 'telegram.conf' -delete 2>/dev/null
+    # Bangun ulang tarball kirim dari isi hasil ekstrak (jalur
+    # etc/... dipertahankan supaya restore tetap bisa ekstrak ke /).
+    mapfile -t tops < <(tar tzf "$file" 2>/dev/null | cut -d/ -f1 | sort -u)
+    if [ "${#tops[@]}" -eq 0 ]; then
+        echo -e "${RED}Backup kosong / tidak bisa dibaca.${RESET}"
+        return 1
+    fi
+    sendfile="$tmpdir/roodyzain-backup-kirim.tar.gz"
+    if ! tar czf "$sendfile" -C "$tmpdir" "${tops[@]}" 2>/dev/null; then
+        echo -e "${RED}Gagal membuat salinan kirim.${RESET}"
+        return 1
+    fi
+    # VERIFIKASI: salinan kirim TIDAK BOLEH berisi telegram.conf.
+    # Bila masih ada, batalkan — jangan kirim apa pun.
+    if tar tzf "$sendfile" 2>/dev/null | grep -q 'telegram.conf'; then
+        echo -e "${RED}BATAL: salinan kirim masih berisi telegram.conf — tidak dikirim.${RESET}"
+        return 1
+    fi
+    # Caption: tanggal + jumlah akun (baris ### di DB) + ukuran file.
+    count="$(grep -rh '^### ' "$RZ_XRAY_DIR" --include='*.db' 2>/dev/null | wc -l)"
+    count="$(printf '%s' "$count" | tr -d ' ')"
+    caption="ROODYZAIN Backup Mingguan"
+    caption="$caption"$'\n'"Tanggal: $(date '+%Y-%m-%d %H:%M')"
+    if [ -n "$count" ] && [ "$count" -gt 0 ] 2>/dev/null; then
+        caption="$caption"$'\n'"Jumlah akun: $count"
+    fi
+    caption="$caption"$'\n'"Ukuran: $(du -h --apparent-size "$sendfile" | cut -f1)"
+    if rz_tg_send_document "$sendfile" "$caption"; then
+        echo -e "${GREEN}Backup terkirim ke Telegram.${RESET}"
+        return 0
+    else
+        echo -e "${RED}Gagal mengirim backup ke Telegram. Backup lokal tetap ada: $file${RESET}"
+        return 1
+    fi
+}
+
 case "$1" in
     backup) do_backup; exit $? ;;
     restore) do_restore; exit $? ;;
+    send-telegram) do_send_telegram; exit $? ;;
 esac
 
 while true; do
@@ -100,12 +244,14 @@ while true; do
     rz_header "BACKUP / RESTORE"
     echo "  [1] Buat backup sekarang"
     echo "  [2] Restore dari backup di /root"
+    echo "  [3] Kirim backup terbaru ke Telegram"
     echo "  [0/x] Kembali"
     echo
-    read -r -p "Pilih [1-2/0/x]: " pil
+    read -r -p "Pilih [1-3/0/x]: " pil
     case "$pil" in
         1) do_backup; read -n 1 -s -r -p "Tekan tombol apa pun..."; echo ;;
         2) do_restore; read -n 1 -s -r -p "Tekan tombol apa pun..."; echo ;;
+        3) do_send_telegram; read -n 1 -s -r -p "Tekan tombol apa pun..."; echo ;;
         0|x|X) exit 0 ;;
         *) echo -e "${RED}Pilihan tidak valid.${RESET}"; sleep 1 ;;
     esac

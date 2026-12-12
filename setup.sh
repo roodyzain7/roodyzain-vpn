@@ -899,6 +899,10 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 0 * * * * root /usr/bin/logclear --auto >/dev/null 2>&1
 # Backup database akun — tiap Minggu jam 03:00.
 0 3 * * 0 root /usr/bin/backup backup >/dev/null 2>&1
+# Kirim backup terbaru ke Telegram — tiap Minggu jam 03:30
+# (setelah backup lokal 03:00). Dilewati bila Telegram belum
+# dikonfigurasi; backup lokal tetap ada.
+30 3 * * 0 root /usr/bin/backup send-telegram >/dev/null 2>&1
 # Perbarui sertifikat acme.sh, gabung ulang .pem, reload HAProxy — tiap hari jam 01:00.
 0 1 * * * root /root/.acme.sh/acme.sh --cron --home /root/.acme.sh >/dev/null 2>&1; cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem 2>/dev/null; systemctl reload haproxy >/dev/null 2>&1 || true
 EOF
@@ -1005,6 +1009,26 @@ if [ -x /usr/local/bin/hysteria ] && [ -f /etc/systemd/system/hysteria2.service 
 fi
 
 ok "Semua service berjalan."
+
+# ------------------------------------------------------------------
+# 15b. SlowDNS 1FTunnel (opsional, best-effort — butuh binary operator)
+# ------------------------------------------------------------------
+judul "SlowDNS 1FTunnel (opsional)"
+
+# Template service disalin ke /usr/share/roodyzain supaya installer
+# bisa dipanggil ulang dari menu (Features [16]) setelah instalasi.
+mkdir -p /usr/share/roodyzain/slowdns-1ftunnel
+cp "${REPO_DIR}/fodder/slowdns-1ftunnel/"*.service /usr/share/roodyzain/slowdns-1ftunnel/ 2>/dev/null || true
+
+# Bila binary dnstt-server belum disalin operator, installer LEWATI
+# SlowDNS dengan peringatan (exit 0) — instalasi utama tetap jalan.
+if [ -x /usr/bin/install-slowdns-1ftunnel ]; then
+    RZ_SLOWDNS_DOMAIN="$DOMAIN_DNSTT" RZ_DOMAIN="$DOMAIN" \
+        /usr/bin/install-slowdns-1ftunnel --auto \
+        || peringatan "SlowDNS 1FTunnel belum aktif — pasang belakangan lewat menu Features [16] (install-slowdns-1ftunnel)."
+else
+    peringatan "install-slowdns-1ftunnel tidak ditemukan di /usr/bin — SlowDNS dilewati."
+fi
 
 # ------------------------------------------------------------------
 # 16. Ringkasan selesai

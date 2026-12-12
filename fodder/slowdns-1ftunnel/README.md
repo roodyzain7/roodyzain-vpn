@@ -1,10 +1,12 @@
-# SlowDNS cara sg1 — template service (installer otomatis BELUM dibangun)
+# SlowDNS cara sg1 — template service + installer otomatis
 
 Desain ini live di VPS 126 sejak 11 Des 2026 (VLESS/VMess/Trojan +
-SSH lewat SlowDNS). Fresh install dari repo **belum** memasang
-komponen ini otomatis — setup.sh belum menyentuh dnstt-server,
-slowdns Go, maupun sslh. Yang ada di sini hanya template service-nya
-supaya desainnya terdokumentasi dan instalasi manual punya acuan.
+SSH lewat SlowDNS). Installer otomatisnya ada di
+`project/install-slowdns-1ftunnel` (FITUR 1, 12 Des 2026) — dipanggil
+setup.sh di akhir instalasi (Section 15b, bila binary sudah disalin
+operator) dan bisa dijalankan ulang dari menu Features [16].
+Fresh install dari repo TANPA binary operator tetap jalan — SlowDNS
+hanya dilewati dengan peringatan, lalu bisa dipasang belakangan.
 
 ## Arsitektur
 
@@ -59,6 +61,10 @@ Xray: vless-slowdns 10086, vmess-slowdns 10087, trojan-slowdns 10088,
 
 ## Yang masih perlu dibangun
 
-- Installer otomatis (Features menu) untuk langkah 1–4 di atas.
-- Setelah installer ada, setup.sh bisa memanggilnya di akhir
-  instalasi bila operator memilih SlowDNS 1FTunnel.
+- (SELESAI 12 Des 2026) Installer otomatis untuk langkah 1–4 di atas:
+  `project/install-slowdns-1ftunnel` (+ menu Features [16]).
+  Snippet integrasi setup.sh (Section 15b) + entri menu ada di laporan
+  FITUR 1 — diterapkan koordinator, bukan di commit ini.
+- Catat SHA-256 binary slowdns Go (HC loopback) di repo — saat ini
+  installer hanya memeriksa binary itu ada + bisa dieksekusi, tidak
+  memverifikasi checksum-nya (SHA-nya tidak tercatat di mana pun).
