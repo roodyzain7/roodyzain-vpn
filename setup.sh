@@ -123,6 +123,28 @@ esac
 # Password instalasi dicek di awal, sebelum ada yang diubah di sistem.
 cek_password_install
 
+# Self-bootstrap: bila setup.sh dijalankan sendirian tanpa folder repo
+# (mis. hanya setup.sh yang diunduh, fodder/ tidak ada), unduh repo
+# lengkap dari GitHub supaya instalasi tetap jalan tanpa halangan.
+# URL repo: https://github.com/roodyzain7/roodyzain-vpn
+# Bila unduhan gagal, lanjut ke pengecekan file biasa yang akan
+# menampilkan pesan error yang jelas.
+if [ ! -f "${REPO_DIR}/fodder/xray/xray.json" ]; then
+    info "Folder fodder/ tidak ditemukan — mengunduh repo lengkap dari GitHub..."
+    _BOOTSTRAP_DIR="$(mktemp -d /tmp/roodyzain-bootstrap.XXXXXX 2>/dev/null)"
+    if [ -n "${_BOOTSTRAP_DIR}" ] \
+        && curl -fsSL -o "${_BOOTSTRAP_DIR}/repo.tar.gz" "https://github.com/roodyzain7/roodyzain-vpn/archive/refs/heads/main.tar.gz" \
+        && tar xzf "${_BOOTSTRAP_DIR}/repo.tar.gz" -C "${_BOOTSTRAP_DIR}" \
+        && [ -f "${_BOOTSTRAP_DIR}/roodyzain-vpn-main/fodder/xray/xray.json" ]; then
+        REPO_DIR="${_BOOTSTRAP_DIR}/roodyzain-vpn-main"
+        ok "Repo lengkap terunduh ke ${REPO_DIR}."
+    else
+        peringatan "Gagal mengunduh repo lengkap — lanjut dengan pengecekan file biasa."
+        [ -n "${_BOOTSTRAP_DIR}" ] && rm -rf "${_BOOTSTRAP_DIR}"
+    fi
+    unset _BOOTSTRAP_DIR
+fi
+
 # ------------------------------------------------------------------
 # 2. Pastikan file repo yang dibutuhkan ada (sebelum mengubah apa pun)
 # ------------------------------------------------------------------
@@ -577,7 +599,14 @@ export EASYRSA_BATCH=1
 export EASYRSA_REQ_CN="ROODYZAIN-CA"
 ./easyrsa init-pki >/dev/null 2>&1
 ./easyrsa build-ca nopass >/dev/null 2>&1
+# build-server-full TIDAK mendukung EASYRSA_REQ_CN eksternal (error:
+# "does not support setting an external commonName") — lepas dulu
+# supaya CN server diambil dari argumen ("server"). Tanpa ini,
+# instalasi gagal diam-diam di Debian 12 (easy-rsa 3.1.0) karena
+# output dibuang ke /dev/null dan set -e menghentikan script.
+unset EASYRSA_REQ_CN
 ./easyrsa build-server-full server nopass >/dev/null 2>&1
+info "Membuat parameter Diffie-Hellman (bisa 1-2 menit, mohon tunggu)..."
 ./easyrsa gen-dh >/dev/null 2>&1
 openvpn --genkey secret /etc/openvpn/ta.key
 cd "$REPO_DIR"
