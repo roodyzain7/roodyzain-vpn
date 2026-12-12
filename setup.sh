@@ -22,6 +22,12 @@
 #
 # Cara pakai:
 #   bash setup.sh            (sebagai root, di dalam folder repo)
+# Saat instalasi, Anda memilih 2 cara:
+#   [1] Install di balik layar (background) — instalasi jalan di
+#       screen/nohup dan terus berjalan meski SSH/internet putus.
+#       Pantau lewat: tail -f /var/log/roodyzain-install.log
+#   [2] Install manual (foreground) — instalasi jalan di terminal
+#       seperti biasa; jangan tutup SSH sampai selesai.
 #
 # Setelah selesai, ketik:  menu
 # Kontak: t.me/Uudhh_bot
@@ -84,6 +90,26 @@ cek_password_install() {
 # Direktori repo = direktori tempat setup.sh ini berada.
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# Mode install di balik layar: setup.sh dijalankan ulang dengan
+# --background-run setelah semua input interaktif (password + domain)
+# dikumpulkan di foreground. Di mode ini prompt dilewati, domain
+# diambil dari env (RZ_DOMAIN / RZ_DOMAIN_DNSTT / RZ_REPO_DIR), dan
+# semua output dicatat ke /var/log/roodyzain-install.log (tetap tampil
+# di screen bila ada). SSH putus / internet mati tidak menghentikan
+# instalasi karena prosesnya terlepas dari terminal (screen/nohup).
+RZ_BG_RUN=0
+LOG_INSTALL="/var/log/roodyzain-install.log"
+if [ "${1:-}" = "--background-run" ]; then
+    RZ_BG_RUN=1
+    DOMAIN="${RZ_DOMAIN:-}"
+    DOMAIN_DNSTT="${RZ_DOMAIN_DNSTT:-}"
+    [ -n "${RZ_REPO_DIR:-}" ] && REPO_DIR="$RZ_REPO_DIR"
+    [ -n "$DOMAIN" ] || gagal "Mode background butuh RZ_DOMAIN — jalankan setup.sh biasa lalu pilih install di balik layar."
+    [ -n "$DOMAIN_DNSTT" ] || DOMAIN_DNSTT="slow.${DOMAIN}"
+    exec > >(tee -a "$LOG_INSTALL") 2>&1
+    info "Mode background: log dicatat ke $LOG_INSTALL"
+fi
+
 # Berhenti bila ada perintah penting yang gagal.
 set -e
 set -o pipefail
@@ -121,7 +147,10 @@ case "${ID:-}-${VERSION_ID:-}" in
 esac
 
 # Password instalasi dicek di awal, sebelum ada yang diubah di sistem.
-cek_password_install
+# Di mode background password sudah dicek di foreground sebelum detach.
+if [ "$RZ_BG_RUN" = "0" ]; then
+    cek_password_install
+fi
 
 # Self-bootstrap: bila setup.sh dijalankan sendirian tanpa folder repo
 # (mis. hanya setup.sh yang diunduh, fodder/ tidak ada), unduh repo
@@ -129,11 +158,11 @@ cek_password_install
 # URL repo: https://github.com/roodyzain7/roodyzain-vpn
 # Bila unduhan gagal, lanjut ke pengecekan file biasa yang akan
 # menampilkan pesan error yang jelas.
-if [ ! -f "${REPO_DIR}/fodder/xray/xray.json" ]; then
+if [ "$RZ_BG_RUN" = "0" ] && [ ! -f "${REPO_DIR}/fodder/xray/xray.json" ]; then
     info "Folder fodder/ tidak ditemukan — mengunduh repo lengkap dari GitHub..."
     _BOOTSTRAP_DIR="$(mktemp -d /tmp/roodyzain-bootstrap.XXXXXX 2>/dev/null)"
     if [ -n "${_BOOTSTRAP_DIR}" ] \
-        && curl -fsSL -o "${_BOOTSTRAP_DIR}/repo.tar.gz" "https://github.com/roodyzain7/roodyzain-vpn/archive/refs/heads/main.tar.gz" \
+        && curl -fsSL --max-time 120 -o "${_BOOTSTRAP_DIR}/repo.tar.gz" "https://github.com/roodyzain7/roodyzain-vpn/archive/refs/heads/main.tar.gz" \
         && tar xzf "${_BOOTSTRAP_DIR}/repo.tar.gz" -C "${_BOOTSTRAP_DIR}" \
         && [ -f "${_BOOTSTRAP_DIR}/roodyzain-vpn-main/fodder/xray/xray.json" ]; then
         REPO_DIR="${_BOOTSTRAP_DIR}/roodyzain-vpn-main"
@@ -178,6 +207,9 @@ ok "Semua file repo yang dibutuhkan tersedia."
 # ------------------------------------------------------------------
 # 3. Minta domain + validasi, lalu domain DNSTT
 # ------------------------------------------------------------------
+# Di mode background bagian ini dilewati — domain sudah dibawa dari
+# env (RZ_DOMAIN / RZ_DOMAIN_DNSTT) yang dikumpulkan di foreground.
+if [ "$RZ_BG_RUN" = "0" ]; then
 IP_VPS="$(curl -fsS --max-time 10 https://ipinfo.io/ip 2>/dev/null || true)"
 if [ -z "$IP_VPS" ]; then
     IP_VPS="$(curl -fsS --max-time 10 https://ifconfig.me 2>/dev/null || true)"
@@ -219,6 +251,53 @@ read -rp "Domain DNSTT untuk SlowDNS (kosongkan = slow.${DOMAIN}): " DOMAIN_DNST
 DOMAIN_DNSTT="$(echo "${DOMAIN_DNSTT:-slow.${DOMAIN}}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
 info "Domain DNSTT: ${DOMAIN_DNSTT}"
 info "Pastikan record NS ${DOMAIN_DNSTT} sudah menunjuk ke VPS ini."
+fi
+
+# ------------------------------------------------------------------
+# 3b. Pilih cara instalasi: di balik layar (background) atau manual
+# ------------------------------------------------------------------
+# Ditanyakan setelah semua input interaktif terkumpul, sebelum
+# instalasi panjang dimulai — jadi mode background tidak pernah
+# berhenti menunggu input di tengah jalan. Di mode background,
+# setup.sh dijalankan ulang dengan --background-run di dalam screen
+# (bila ada) atau nohup+setsid, sehingga SSH/internet putus pun
+# instalasi terus berjalan sampai selesai.
+if [ "$RZ_BG_RUN" = "0" ]; then
+    echo ""
+    echo "  Pilih cara instalasi:"
+    echo "    [1] Di balik layar (background) — jalan terus meski SSH/internet putus"
+    echo "    [2] Manual (foreground) — jalan di terminal ini, jangan tutup SSH"
+    echo ""
+    read -rp "Pilih [1/2] (default 1): " PILIH_MODE
+    case "${PILIH_MODE:-1}" in
+        2)
+            info "Install manual (foreground) — jangan tutup terminal sampai selesai."
+            ;;
+        *)
+            info "Install di balik layar — menyiapkan proses background..."
+            # screen lebih enak (bisa dilihat ulang), nohup+setsid jadi cadangan.
+            if command -v screen >/dev/null 2>&1; then
+                RZ_DOMAIN="$DOMAIN" RZ_DOMAIN_DNSTT="$DOMAIN_DNSTT" RZ_REPO_DIR="$REPO_DIR" \
+                    screen -dmS roodyzain bash "$0" --background-run
+                LAUNCHER="screen"
+            else
+                RZ_DOMAIN="$DOMAIN" RZ_DOMAIN_DNSTT="$DOMAIN_DNSTT" RZ_REPO_DIR="$REPO_DIR" \
+                    setsid nohup bash "$0" --background-run >/dev/null 2>&1 < /dev/null &
+                LAUNCHER="nohup"
+            fi
+            echo ""
+            echo -e "${HIJAU}Instalasi berjalan di balik layar (${LAUNCHER}).${RESET}"
+            echo "  Pantau progres : tail -f ${LOG_INSTALL}"
+            echo "  Cek selesai    : grep -E 'INSTALASI SELESAI|GAGAL' ${LOG_INSTALL}"
+            if [ "$LAUNCHER" = "screen" ]; then
+                echo "  Lihat langsung : screen -r roodyzain   (keluar: Ctrl-A lalu D)"
+            fi
+            echo "  SSH/internet putus tidak masalah — instalasi terus berjalan."
+            echo ""
+            exit 0
+            ;;
+    esac
+fi
 
 # ------------------------------------------------------------------
 # 4. apt: matikan update otomatis, perbaiki dpkg, instal paket
@@ -245,7 +324,7 @@ apt update -y
 
 info "Menginstal paket yang dibutuhkan..."
 apt install -y \
-    curl wget socat cron iptables iptables-persistent netfilter-persistent \
+    curl wget socat cron screen iptables iptables-persistent netfilter-persistent \
     haproxy nginx dropbear openvpn easy-rsa \
     vnstat fail2ban jq uuid-runtime openssl git unzip zip dnsutils \
     lsof psmisc python3 procps iproute2 ca-certificates gnupg
@@ -327,7 +406,7 @@ judul "Menginstal Xray core"
 if [ -x /usr/local/bin/xray ]; then
     info "Xray sudah terinstal — unduhan dilewati."
 else
-    bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
+    bash -c "$(curl -fsSL --max-time 120 https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
 fi
 
 if [ ! -x /usr/local/bin/xray ]; then
@@ -362,7 +441,7 @@ judul "Menerbitkan sertifikat TLS untuk ${DOMAIN}"
 # acme.sh TIDAK dibundel di repo — diambil dari installer resminya.
 if [ ! -x /root/.acme.sh/acme.sh ]; then
     info "Menginstal acme.sh..."
-    curl -fsSL https://get.acme.sh | sh
+    curl -fsSL --max-time 120 https://get.acme.sh | sh
 fi
 
 # Port 80 harus kosong saat mode standalone — hentikan dulu bila ada
@@ -702,7 +781,7 @@ judul "Menyiapkan UDP Custom dan BadVPN (opsional)"
 UDP_CUSTOM_URL="https://raw.githubusercontent.com/http-custom/udp-custom/main/bin/udp-custom-linux-amd64"
 UDP_CUSTOM_SHA256="2a1b5584c7947feb5a02e847e09795751024f63ce7137a353c2b9c2a4282d636"
 if [ ! -x /usr/bin/udp-custom ]; then
-    if curl -fsSL -o /tmp/udp-custom "$UDP_CUSTOM_URL" 2>/dev/null \
+    if curl -fsSL --max-time 60 -o /tmp/udp-custom "$UDP_CUSTOM_URL" 2>/dev/null \
         && [ "$(sha256sum /tmp/udp-custom 2>/dev/null | awk '{print $1}')" = "$UDP_CUSTOM_SHA256" ]; then
         install -m 755 /tmp/udp-custom /usr/bin/udp-custom
         ok "udp-custom terpasang."
@@ -754,7 +833,7 @@ HYSTERIA_SHA256="fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d
 HYSTERIA_SIAP=false
 if [ -f /etc/haproxy/roodyzain.pem ]; then
     if [ ! -x /usr/local/bin/hysteria ]; then
-        if curl -fsSL -o /tmp/hysteria "$HYSTERIA_URL" 2>/dev/null \
+        if curl -fsSL --max-time 60 -o /tmp/hysteria "$HYSTERIA_URL" 2>/dev/null \
             && [ "$(stat -c %s /tmp/hysteria 2>/dev/null)" = "$HYSTERIA_SIZE" ] \
             && [ "$(sha256sum /tmp/hysteria 2>/dev/null | awk '{print $1}')" = "$HYSTERIA_SHA256" ]; then
             install -m 755 /tmp/hysteria /usr/local/bin/hysteria
