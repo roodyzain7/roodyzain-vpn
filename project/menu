@@ -147,19 +147,33 @@ _nx_kv() {
         "$BLUE" "$lcol" "$1" "$RESET" "$col" "$((BW - 18))" "$val" "$RESET" "$BLUE" "$RESET"
 }
 
-# Banner atas: latar merah, teks hijau terang di tengah, bingkai biru.
+# Banner atas (Opsi 2 KOTAK, dipilih pemilik 12 Des 2026): kotak garis
+# ganda teal berisi nama + versi, di dalam kotak biru menu.
 _nx_banner() {
-    local text="ROODYZAIN"
-    local pad=$(( (BW - ${#text}) / 2 ))
-    local padr=$(( BW - ${#text} - pad ))
-    printf '%b│%b' "$BLUE" "$RESET"
-    printf '%b' "$RED_BG"
-    printf '%*s' "$pad" ""
-    printf '%b%s' "$LGREEN" "$text"
-    printf '%b' "$RED_BG"
-    printf '%*s' "$padr" ""
-    printf '%b' "$RESET"
-    printf '%b│%b\n' "$BLUE" "$RESET"
+    local inner=$((BW - 2))
+    local line top bot
+    line=$(printf '═%.0s' $(seq 1 "$inner"))
+    top="╔${line}╗"
+    bot="╚${line}╝"
+    printf '%b│%b%s%b│%b\n' "$BLUE" "$CYAN" "$top" "$RESET" "$RESET"
+    _nx_box_row ""
+    _nx_box_row "R O O D Y Z A I N"
+    _nx_box_row ""
+    _nx_box_row "-  VPN PANEL  |  v1.0.0  -"
+    _nx_box_row ""
+    printf '%b│%b%s%b│%b\n' "$BLUE" "$CYAN" "$bot" "$RESET" "$RESET"
+}
+
+# Satu baris isi kotak banner: sisi ║ teal, teks di tengah.
+_nx_box_row() {
+    local txt="${1:0:$((BW - 2))}"
+    local len=${#txt}
+    local pad=$((BW - 2 - len))
+    [ "$pad" -lt 0 ] && pad=0
+    local pad_l=$((pad / 2))
+    local pad_r=$((pad - pad_l))
+    printf '%b│%b║%*s%b%s%b%*s%b║%b│%b\n' \
+        "$BLUE" "$CYAN" "$pad_l" "" "$CYAN" "$txt" "$RESET" "$pad_r" "" "$CYAN" "$BLUE" "$RESET"
 }
 
 # Baris progres: label : [####----]  9%  teks-kanan.
