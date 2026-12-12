@@ -1,0 +1,395 @@
+#!/bin/bash
+# rz-migrate-ws-proxy — migrasi install ROODYZAIN lama ke inbound *-ws-proxy.
+#
+# Latar: koneksi WS pembeli masuk lewat HAProxy -> nginx -> Xray, sehingga
+# access log Xray hanya berisi 127.0.0.1 (IP asli tidak terlacak).
+# Perbaikannya (PROXY protocol, HAProxy langsung ke Xray):
+#   1. Tambah 4 inbound *-ws-proxy (port 10101-10104) ke
+#      /etc/xray/config.json, dengan "acceptProxyProtocol": true.
+#      Inbound ini KHUSUS untuk HAProxy. Inbound WS lama (10001-10004)
+#      TETAP ADA untuk dnstt-server SlowDNS 1FTunnel yang konek
+#      langsung tanpa PROXY — jadi SlowDNS tidak mati.
+#   2. HAProxy: rute path PERSIS /vmess /vless /trojan /ss-ws langsung
+#      ke backend *-ws-proxy (send-proxy), bypass nginx. Path harus
+#      PERSIS supaya /vmess-httpupgrade dan /vmess-xhttp TIDAK ikut
+#      ke sini (tetap ke nginx 1010). nginx TIDAK BISA kirim PROXY
+#      protocol ke upstream, jadi nginx tidak dipakai untuk WS lagi.
+#   3. Bila nginx sempat diubah (upaya lama) ke port proxy + baris
+#      "proxy_protocol on;", kembalikan lokasi WS-nya ke 10001-10004
+#      dan hapus baris itu (nginx -t gagal bila baris itu ada).
+#   4. Salin klien yang sudah ada dari inbound WS ke mirror proxy-nya.
+#
+# Idempotent: aman dijalankan berulang (langkah yang sudah ada dilewati).
+# TIDAK restart service — setelah migrasi, operator restart haproxy +
+# xray sendiri, lalu tes koneksi WS dan SlowDNS.
+# Backup config dibuat sebelum diubah: *.bak-ws-proxy-YYYYMMDD-HHMMSS.
+
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+XRAY_CFG="${RZ_XRAY_CONFIG:-/etc/xray/config.json}"
+HAPROXY_CFG="${RZ_HAPROXY_CFG:-/etc/haproxy/haproxy.cfg}"
+NGINX_CFG="${RZ_NGINX_XRAY_CONF:-/etc/nginx/conf.d/xray.conf}"
+STAMP="$(date '+%Y%m%d-%H%M%S')"
+
+if ! type _rz_xray_add_one >/dev/null 2>&1 || ! type rz_xray_has_client >/dev/null 2>&1; then
+    echo -e "${RED}rzlib terlalu lama (tidak ada _rz_xray_add_one). Pasang dulu rzlib terbaru, lalu jalankan lagi migrasi ini.${RESET}"
+    exit 1
+fi
+
+# --- 1. Inbound proxy ke config Xray (teks sama persis dengan template) ---
+PROXY_INBOUNDS=$(cat <<'JSONEOF'
+    {
+      "tag": "vmess-ws-proxy",
+      "listen": "127.0.0.1",
+      "port": 10101,
+      "protocol": "vmess",
+      "settings": {
+        "clients": [
+          {
+            "id": "00000000-0000-0000-0000-000000000000",
+            "alterId": 0
+          }
+          // __RZ_CLIENTS__
+        ]
+      },
+      "streamSettings": {
+        "network": "ws",
+        "wsSettings": {
+          "path": "/vmess"
+        },
+        "sockopt": {
+          "acceptProxyProtocol": true
+        }
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ]
+      }
+    },
+    {
+      "tag": "vless-ws-proxy",
+      "listen": "127.0.0.1",
+      "port": 10102,
+      "protocol": "vless",
+      "settings": {
+        "decryption": "none",
+        "clients": [
+          {
+            "id": "00000000-0000-0000-0000-000000000000"
+          }
+          // __RZ_CLIENTS__
+        ]
+      },
+      "streamSettings": {
+        "network": "ws",
+        "wsSettings": {
+          "path": "/vless"
+        },
+        "sockopt": {
+          "acceptProxyProtocol": true
+        }
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ]
+      }
+    },
+    {
+      "tag": "trojan-ws-proxy",
+      "listen": "127.0.0.1",
+      "port": 10103,
+      "protocol": "trojan",
+      "settings": {
+        "clients": [
+          {
+            "password": "00000000-0000-0000-0000-000000000000"
+          }
+          // __RZ_CLIENTS__
+        ],
+        "udp": true
+      },
+      "streamSettings": {
+        "network": "ws",
+        "wsSettings": {
+          "path": "/trojan"
+        },
+        "sockopt": {
+          "acceptProxyProtocol": true
+        }
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ]
+      }
+    },
+    {
+      "tag": "ss-ws-proxy",
+      "listen": "127.0.0.1",
+      "port": 10104,
+      "protocol": "shadowsocks",
+      "settings": {
+        "clients": [
+          {
+            "method": "aes-128-gcm",
+            "password": "00000000-0000-0000-0000-000000000000"
+          }
+          // __RZ_CLIENTS__
+        ],
+        "network": "tcp,udp"
+      },
+      "streamSettings": {
+        "network": "ws",
+        "wsSettings": {
+          "path": "/ss-ws"
+        },
+        "sockopt": {
+          "acceptProxyProtocol": true
+        }
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ]
+      }
+    },
+JSONEOF
+)
+
+migrate_xray() {
+    [ -f "$XRAY_CFG" ] || { echo -e "${RED}Config Xray tidak ditemukan: $XRAY_CFG${RESET}"; return 1; }
+    if grep -q '"vmess-ws-proxy"' "$XRAY_CFG"; then
+        echo -e "${GREEN}Inbound proxy sudah ada di config Xray, lewati.${RESET}"
+        return 0
+    fi
+    cp "$XRAY_CFG" "$XRAY_CFG.bak-ws-proxy-$STAMP"
+    echo "Backup config Xray: $XRAY_CFG.bak-ws-proxy-$STAMP"
+    RZ_XRAY_CONFIG="$XRAY_CFG" RZ_PROXY_TEXT="$PROXY_INBOUNDS" python3 - <<'PYEOF'
+import os, sys, json
+cfg = os.environ["RZ_XRAY_CONFIG"]
+text = open(cfg).read()
+proxy = os.environ["RZ_PROXY_TEXT"]
+# $(cat ...) menghilangkan newline akhir — tambahkan lagi supaya
+# blok terakhir tidak menyatu satu baris dengan inbound berikutnya.
+if not proxy.endswith("\n"):
+    proxy += "\n"
+if '"vmess-ws-proxy"' in text:
+    print("inbound proxy sudah ada, lewati")
+    sys.exit(0)
+lines = text.splitlines(keepends=True)
+idx = None
+for i, ln in enumerate(lines):
+    if '"tag": "vmess-grpc"' in ln:
+        idx = i
+        break
+if idx is None:
+    print("tag vmess-grpc tidak ditemukan", file=sys.stderr)
+    sys.exit(1)
+start = None
+for j in range(idx, -1, -1):
+    if lines[j].rstrip() == "    {":
+        start = j
+        break
+if start is None:
+    print("awal inbound vmess-grpc tidak ditemukan", file=sys.stderr)
+    sys.exit(1)
+lines.insert(start, proxy)
+new_text = "".join(lines)
+stripped = "\n".join(
+    ln for ln in new_text.splitlines()
+    if not ln.strip().startswith("//")
+)
+try:
+    json.loads(stripped)
+except ValueError as e:
+    print("hasil edit bukan JSON valid: %s" % e, file=sys.stderr)
+    sys.exit(1)
+open(cfg, "w").write(new_text)
+print("4 inbound proxy ditambahkan ke config Xray.")
+PYEOF
+}
+
+# --- 2. HAProxy: rute path WS persis langsung ke Xray (send-proxy) ---
+migrate_haproxy() {
+    [ -f "$HAPROXY_CFG" ] || { echo -e "${RED}Config HAProxy tidak ditemukan: $HAPROXY_CFG${RESET}"; return 1; }
+    if grep -q "vmess_ws_proxy" "$HAPROXY_CFG"; then
+        echo -e "${GREEN}Backend WS-proxy sudah ada di HAProxy, lewati.${RESET}"
+        return 0
+    fi
+    cp "$HAPROXY_CFG" "$HAPROXY_CFG.bak-ws-proxy-$STAMP"
+    echo "Backup config HAProxy: $HAPROXY_CFG.bak-ws-proxy-$STAMP"
+    RZ_HAPROXY_CFG="$HAPROXY_CFG" python3 - <<'PYEOF'
+import os, sys
+cfg = os.environ["RZ_HAPROXY_CFG"]
+lines = open(cfg).read().splitlines(keepends=True)
+out = []
+for ln in lines:
+    out.append(ln)
+    # ACL path persis, tepat setelah acl is_ws_path.
+    if ln.strip().startswith("acl is_ws_path"):
+        out.append("    # Path WS PERSIS -> Xray *-ws-proxy langsung (PROXY protocol).\n")
+        out.append("    # Harus path persis (bukan path_beg) supaya /vmess-httpupgrade dan\n")
+        out.append("    # /vmess-xhttp tidak ikut ke sini (tetap ke nginx 1010).\n")
+        out.append("    acl is_vmess_ws    path /vmess\n")
+        out.append("    acl is_vless_ws    path /vless\n")
+        out.append("    acl is_trojan_ws   path /trojan\n")
+        out.append("    acl is_ssws_ws     path /ss-ws\n")
+    # Routing ke backend proxy, tepat sebelum use_backend websocket_backend (ws_upgrade).
+    if ln.strip() == "use_backend websocket_backend if is_ws_upgrade":
+        out.insert(len(out) - 1, "    use_backend vmess_ws_proxy   if is_vmess_ws\n")
+        out.insert(len(out) - 1, "    use_backend vless_ws_proxy   if is_vless_ws\n")
+        out.insert(len(out) - 1, "    use_backend trojan_ws_proxy  if is_trojan_ws\n")
+        out.insert(len(out) - 1, "    use_backend ss_ws_proxy      if is_ssws_ws\n")
+    # 4 backend proxy, tepat sebelum backend websocket_backend.
+    if ln.strip() == "backend websocket_backend":
+        out.insert(len(out) - 1, "backend vmess_ws_proxy\n")
+        out.insert(len(out) - 1, "    mode tcp\n")
+        out.insert(len(out) - 1, "    server rz_vmess_ws_proxy 127.0.0.1:10101 send-proxy check\n")
+        out.insert(len(out) - 1, "\n")
+        out.insert(len(out) - 1, "backend vless_ws_proxy\n")
+        out.insert(len(out) - 1, "    mode tcp\n")
+        out.insert(len(out) - 1, "    server rz_vless_ws_proxy 127.0.0.1:10102 send-proxy check\n")
+        out.insert(len(out) - 1, "\n")
+        out.insert(len(out) - 1, "backend trojan_ws_proxy\n")
+        out.insert(len(out) - 1, "    mode tcp\n")
+        out.insert(len(out) - 1, "    server rz_trojan_ws_proxy 127.0.0.1:10103 send-proxy check\n")
+        out.insert(len(out) - 1, "\n")
+        out.insert(len(out) - 1, "backend ss_ws_proxy\n")
+        out.insert(len(out) - 1, "    mode tcp\n")
+        out.insert(len(out) - 1, "    server rz_ss_ws_proxy 127.0.0.1:10104 send-proxy check\n")
+        out.insert(len(out) - 1, "\n")
+open(cfg, "w").write("".join(out))
+print("HAProxy: 4 ACL + 4 routing + 4 backend WS-proxy ditambahkan.")
+PYEOF
+    if command -v haproxy >/dev/null 2>&1; then
+        if haproxy -c -f "$HAPROXY_CFG" 2>&1 | grep -qi "valid"; then
+            echo -e "${GREEN}haproxy -c: config valid.${RESET}"
+        else
+            echo -e "${RED}haproxy -c GAGAL — kembalikan dari backup dan periksa manual.${RESET}"
+            haproxy -c -f "$HAPROXY_CFG" 2>&1 | tail -5
+            return 1
+        fi
+    fi
+}
+
+# --- 3. Kembalikan lokasi WS nginx bila sempat diubah (upaya lama) ---
+# nginx standar TIDAK BISA "proxy_protocol on;" ke upstream — baris itu
+# membuat nginx -t gagal. Lokasi WS dikembalikan ke 10001-10004.
+revert_nginx_ws() {
+    [ -f "$NGINX_CFG" ] || return 0
+    if ! grep -q "127.0.0.1:1010[1-4]" "$NGINX_CFG" && ! grep -q "^[[:space:]]*proxy_protocol on;" "$NGINX_CFG"; then
+        echo -e "${GREEN}Nginx WS sudah benar (10001-10004), lewati.${RESET}"
+        return 0
+    fi
+    cp "$NGINX_CFG" "$NGINX_CFG.bak-ws-proxy-$STAMP"
+    echo "Backup config nginx: $NGINX_CFG.bak-ws-proxy-$STAMP"
+    RZ_NGINX_CFG="$NGINX_CFG" python3 - <<'PYEOF'
+import os, re
+cfg = os.environ["RZ_NGINX_CFG"]
+text = open(cfg).read()
+for old, new in [
+    ("http://127.0.0.1:10101;", "http://127.0.0.1:10001;"),
+    ("http://127.0.0.1:10102;", "http://127.0.0.1:10002;"),
+    ("http://127.0.0.1:10103;", "http://127.0.0.1:10003;"),
+    ("http://127.0.0.1:10104;", "http://127.0.0.1:10004;"),
+]:
+    text = text.replace(old, new)
+# Hapus HANYA baris "proxy_protocol on;" (bukan listen/real_ip_header).
+lines = [ln for ln in text.splitlines(keepends=True)
+         if ln.strip() != "proxy_protocol on;"]
+open(cfg, "w").write("".join(lines))
+print("Nginx: lokasi WS dikembalikan ke 10001-10004, baris proxy_protocol on dihapus.")
+PYEOF
+    if command -v nginx >/dev/null 2>&1; then
+        if nginx -t 2>&1 | grep -q "successful"; then
+            echo -e "${GREEN}nginx -t: config valid.${RESET}"
+        else
+            echo -e "${RED}nginx -t GAGAL — kembalikan dari backup dan periksa manual.${RESET}"
+            nginx -t 2>&1 | tail -5
+            return 1
+        fi
+    fi
+}
+
+# --- 4. Salin klien WS lama ke mirror proxy ---
+extract_clients() {
+    RZ_XRAY_CONFIG="$XRAY_CFG" RZ_TAG="$1" python3 - <<'PYEOF'
+import os, sys, json
+cfg = os.environ["RZ_XRAY_CONFIG"]
+tag = os.environ["RZ_TAG"]
+text = open(cfg).read()
+stripped = "\n".join(
+    ln for ln in text.splitlines()
+    if not ln.strip().startswith("//")
+)
+c = json.loads(stripped)
+for ib in c.get("inbounds", []):
+    if ib.get("tag") == tag:
+        for cl in ib.get("settings", {}).get("clients", []):
+            print(json.dumps(cl, separators=(",", ":")))
+        sys.exit(0)
+sys.exit(1)
+PYEOF
+}
+
+sync_pair() {
+    local src="$1" dst="$2" count=0 cid cj
+    while IFS= read -r cj; do
+        [ -z "$cj" ] && continue
+        cid="$(_rz_client_id "$cj")"
+        [ -z "$cid" ] && continue
+        [ "$cid" = "00000000-0000-0000-0000-000000000000" ] && continue
+        if rz_xray_has_client "$dst" "$cid" 2>/dev/null; then
+            continue
+        fi
+        if _rz_xray_add_one "$dst" "$cj" 2>/dev/null; then
+            count=$((count + 1))
+        else
+            echo -e "${YELLOW}  Gagal menyalin $cid ke $dst${RESET}" >&2
+        fi
+    done < <(extract_clients "$src" 2>/dev/null)
+    echo "  $src -> $dst: $count klien disalin."
+}
+
+sync_clients() {
+    echo "Menyalin klien WS ke mirror proxy:"
+    sync_pair "vmess-ws" "vmess-ws-proxy"
+    sync_pair "vless-ws" "vless-ws-proxy"
+    sync_pair "trojan-ws" "trojan-ws-proxy"
+    sync_pair "ss-ws" "ss-ws-proxy"
+}
+
+echo "=== Migrasi inbound WS-proxy (PROXY protocol, HAProxy langsung) ==="
+echo
+migrate_xray || exit 1
+migrate_haproxy || exit 1
+revert_nginx_ws || exit 1
+sync_clients
+echo
+echo -e "${GREEN}Migrasi selesai.${RESET}"
+echo "Langkah berikut (manual):"
+echo "  1. systemctl reload haproxy && systemctl restart xray"
+echo "     (reload haproxy cukup — tanpa putus koneksi lama; xray harus restart)"
+echo "  2. Tes koneksi WS (VLESS/VMess) dari HP — harus tetap connect."
+echo "  3. Tes SlowDNS 1FTunnel/HC dari HP — harus tetap connect."
+echo "  4. Tes HTTPUpgrade/XHTTP/gRPC dari HP — harus tetap connect (tetap lewat nginx)."
+echo "  5. Cek log: tail /var/log/xray/access.log — harus ada IP asli (bukan 127.0.0.1)."
+echo "  6. Aktifkan monitor: limitip scan (cron tiap 5 menit di /etc/cron.d/roodyzain)."

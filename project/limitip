@@ -1,12 +1,35 @@
 #!/bin/bash
-# ROODYZAIN — limitip: pantau jumlah IP unik per user Xray.
-# Sumber: /var/log/xray/access.log (baris "from <IP> ... email: <user>").
-# Batas disimpan di /etc/xray/limitip.db, format "<user> <batas>".
-# Bila user melebihi batas, HANYA tulis peringatan ke
-# /var/log/xray/limitip.log — akun TIDAK dihapus otomatis; penghapusan
-# akun hanya lewat `exp`. Jalankan `limitip scan` untuk sekali pindai
-# (mis. dari cron), tanpa argumen tampil menu interaktif.
-# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+# ROODYZAIN — limitip: pantau jumlah IP unik per user Xray, dengan
+# jendela waktu + persistensi (tahan terhadap ganti IP mode pesawat),
+# notifikasi Telegram, dan kunci akun otomatis bila melebihi batas.
+#
+# Cara kerja (penjelasan singkat):
+#   - Sumber: /var/log/xray/access.log. Tiap koneksi tercatat
+#     "from tcp:<IP>:<port> ... email: <user>".
+#   - IP ASLI pembeli baru tercatat di log bila PROXY protocol aktif
+#     (nginx kirim IP asli ke inbound *-ws-proxy). Tanpa itu log hanya
+#     berisi 127.0.0.1 dan pemantauan tidak jalan.
+#   - Dihitung IP berbeda per user dalam WINDOW_MIN menit terakhir.
+#     IP localhost/privat (127.x, 10.x, 192.168.x, 172.16-31.x)
+#     TIDAK dihitung (itu proxy/internal, bukan device pembeli).
+#   - Mode pesawat = IP ganti BERGANTIAN, jadi dalam satu jendela
+#     biasanya tetap 1-2 IP. Supaya tidak salah tuduh, user baru
+#     ditindak bila melebihi batas di PERSIST_CHECKS pindai
+#     berturut-turut (default 2x, jeda 5 menit).
+#   - Bila AUTO_LOCK=1: akun dikunci otomatis (UUID dihapus dari semua
+#     inbound Xray, DB tetap ada supaya bisa dibuka lagi).
+#     Buka kunci: `limitip unlock <user>`.
+#   - Notifikasi Telegram dikirim ke bot milik pemilik (rz_tg_send,
+#     config /etc/xray/telegram.conf, bisa dimatikan TG_ENABLED=0).
+#   - Batas per user di /etc/xray/limitip.db ("<user> <batas>",
+#     0 = tanpa batas). Bila user tidak ada di DB, pakai batas
+#     default IP_LIMIT dari /etc/xray/limitip.conf (default 2).
+#
+# Pemakaian: `limitip scan` (sekali pindai, dari cron tiap 5 menit),
+# `limitip status`, `limitip unlock <user>`, `limitip lock <user>`,
+# `limitip limit <user> <n>`, `limitip autolock on|off`,
+# `limitip set-default <n>`, tanpa argumen = menu interaktif.
+# Tidak ada phone-home, tidak ada cek lisensi.
 
 RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
@@ -23,65 +46,406 @@ if ! type rz_header >/dev/null 2>&1; then
 fi
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
-ACCESS_LOG="/var/log/xray/access.log"
-LIMIT_DB="/etc/xray/limitip.db"
-WARN_LOG="/var/log/xray/limitip.log"
 
-# Hitung IP unik per user dari access.log.
-# Format baris access.log Xray (contoh):
-#   2026/12/06 10:00:00 1.2.3.4:12345 accepted tcp:... [email: user]
-count_ips() {
-    local user="$1"
-    [ -f "$ACCESS_LOG" ] || { echo 0; return; }
-    grep -F "email: $user" "$ACCESS_LOG" 2>/dev/null \
-        | grep -oP 'from \K[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' \
-        | sort -u | wc -l
+# --- Path (RZ_XRAY_DIR dari rzlib bisa di-override saat pengujian) ---
+XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+ACCESS_LOG="${LIMITIP_ACCESS_LOG:-/var/log/xray/access.log}"
+LIMIT_DB="$XRAY_DIR/limitip.db"
+CONF_FILE="$XRAY_DIR/limitip.conf"
+STATE_DIR="$XRAY_DIR/limitip-state"
+LOCK_DIR="$STATE_DIR/locked"
+WARN_LOG="${LIMITIP_WARN_LOG:-/var/log/xray/limitip.log}"
+
+# --- Config default (ditiban CONF_FILE bila ada) ---
+IP_LIMIT=2
+WINDOW_MIN=10
+PERSIST_CHECKS=2
+AUTO_LOCK=1
+NOTIFY_COOLDOWN_H=6
+
+load_conf() {
+    # shellcheck disable=SC1090
+    [ -f "$CONF_FILE" ] && . "$CONF_FILE" 2>/dev/null
+    # Sanitasi: pastikan angka, bila tidak valid pakai default.
+    [[ "$IP_LIMIT" =~ ^[0-9]+$ ]] || IP_LIMIT=2
+    [[ "$WINDOW_MIN" =~ ^[0-9]+$ ]] || WINDOW_MIN=10
+    [ "$WINDOW_MIN" -gt 0 ] || WINDOW_MIN=10
+    [[ "$PERSIST_CHECKS" =~ ^[0-9]+$ ]] || PERSIST_CHECKS=2
+    [ "$PERSIST_CHECKS" -gt 0 ] || PERSIST_CHECKS=2
+    [[ "$AUTO_LOCK" =~ ^[01]$ ]] || AUTO_LOCK=1
+    [[ "$NOTIFY_COOLDOWN_H" =~ ^[0-9]+$ ]] || NOTIFY_COOLDOWN_H=6
 }
 
+save_conf() {
+    mkdir -p "$(dirname "$CONF_FILE")" 2>/dev/null
+    cat > "$CONF_FILE" <<EOF
+# limitip — config monitor IP Xray (dibuat/diubah perintah limitip).
+# IP_LIMIT: batas IP default per user (0 = tanpa batas, bila user
+# tidak ada di limitip.db). WINDOW_MIN: jendela hitung (menit).
+# PERSIST_CHECKS: harus lebih batas di N pindai berturut-turut baru
+# ditindak (tahan mode pesawat). AUTO_LOCK: 1 = kunci otomatis,
+# 0 = notif saja. NOTIFY_COOLDOWN_H: jeda antar notif per user (jam).
+IP_LIMIT=$IP_LIMIT
+WINDOW_MIN=$WINDOW_MIN
+PERSIST_CHECKS=$PERSIST_CHECKS
+AUTO_LOCK=$AUTO_LOCK
+NOTIFY_COOLDOWN_H=$NOTIFY_COOLDOWN_H
+EOF
+}
+
+# --- State per user: <user>.state berisi "over=N" dan "last_notify=epoch" ---
+state_get() {
+    local f="$STATE_DIR/$1.state" key="$2"
+    [ -f "$f" ] || return 1
+    grep -E "^${key}=" "$f" 2>/dev/null | tail -n 1 | cut -d= -f2
+}
+
+state_set() {
+    local user="$1" key="$2" val="$3" f over last
+    mkdir -p "$STATE_DIR" 2>/dev/null
+    f="$STATE_DIR/$user.state"
+    over="$(state_get "$user" over)"; [ -z "$over" ] && over=0
+    last="$(state_get "$user" last_notify)"; [ -z "$last" ] && last=0
+    case "$key" in
+        over) over="$val" ;;
+        last_notify) last="$val" ;;
+    esac
+    printf 'over=%s\nlast_notify=%s\n' "$over" "$last" > "$f"
+}
+
+# Batas IP untuk satu user: dari LIMIT_DB bila ada, kalau tidak pakai default.
+user_limit() {
+    local user="$1" lim
+    lim="$(awk -v u="$user" '$1 == u {print $2; exit}' "$LIMIT_DB" 2>/dev/null)"
+    [ -z "$lim" ] && lim="$IP_LIMIT"
+    printf '%s' "$lim"
+}
+
+# Daftar semua user Xray (akun utama + trial, semua protokol).
 list_users() {
+    local proto db
     for proto in vmess vless trojan shadowsocks; do
-        [ -f "/etc/xray/$proto/.$proto.db" ] \
-            && grep '^### ' "/etc/xray/$proto/.$proto.db" | awk '{print $2}'
+        for db in "$(rz_db_file "$proto" 2>/dev/null)" "$(rz_trial_file "$proto" 2>/dev/null)"; do
+            [ -f "$db" ] && awk '/^### / { print $2 }' "$db" 2>/dev/null
+        done
     done | sort -u
 }
 
+# user_ids <user> — cetak "proto id" untuk SEMUA akun user itu
+# (utama + trial, semua protokol). Dipakai lock/unlock.
+user_ids() {
+    local user="$1" proto db id
+    for proto in vmess vless trojan shadowsocks; do
+        for db in "$(rz_db_file "$proto" 2>/dev/null)" "$(rz_trial_file "$proto" 2>/dev/null)"; do
+            [ -f "$db" ] || continue
+            awk -v u="$user" '$1 == "###" && $2 == u { print $4 }' "$db" 2>/dev/null
+        done | sort -u | while read -r id; do
+            [ -n "$id" ] && printf '%s %s\n' "$proto" "$id"
+        done
+    done
+}
+
+# scan_log — cetak pasangan "user ip" UNIK dalam jendela waktu
+# (satu baris per pasangan). Format log Xray:
+#   2026/12/12 13:51:01.372383 from tcp:1.2.3.4:55916 accepted tcp:... [vless-ws >> direct] email: tg5238244547
+# IP localhost/privat dilewati (itu proxy/internal, bukan device pembeli).
+scan_log() {
+    local ws
+    ws="$(date -d "-${WINDOW_MIN} minutes" '+%Y/%m/%d %H:%M:%S' 2>/dev/null)"
+    [ -f "$ACCESS_LOG" ] || return 1
+    awk -v ws="$ws" '
+    {
+        ts = $1 " " substr($2, 1, 8)
+        if (ts < ws) next
+        if ($3 != "from") next
+        n = split($4, a, ":")
+        if (n < 2) next
+        ip = a[2]
+        if (ip == "") next
+        if (ip ~ /^127\./ || ip ~ /^10\./ || ip ~ /^192\.168\./ || ip ~ /^172\.(1[6-9]|2[0-9]|3[01])\./) next
+        user = ""
+        for (i = 5; i <= NF; i++) if ($i == "email:") { user = $(i+1); break }
+        if (user == "") next
+        key = user SUBSEP ip
+        if (!(key in seen)) { seen[key] = 1; print user, ip }
+    }' "$ACCESS_LOG" 2>/dev/null
+}
+
+# notify_tg <judul> <user> <ips> <limit> <ip_list> <aksi>
+# Kirim notifikasi Telegram (diam-diam bila tidak dikonfigurasi).
+# Kembalikan 0 bila terkirim (atau notif memang mati), 1 bila gagal.
+notify_tg() {
+    local judul="$1" user="$2" ips="$3" limit="$4" iplist="$5" aksi="$6"
+    local msg now ip
+    type rz_tg_send >/dev/null 2>&1 || return 0
+    msg="◇━━━━━━━━━━━━━━━━━◇
+<b>${judul}</b>
+◇━━━━━━━━━━━━━━━━━◇
+User: <code>${user}</code>
+IP terdeteksi: <b>${ips}</b> (batas ${limit})
+IP:"
+    for ip in $iplist; do
+        msg="${msg} <code>${ip}</code>"
+    done
+    msg="${msg}
+Waktu: $(date '+%Y-%m-%d %H:%M') WIB
+${aksi}
+◇━━━━━━━━━━━━━━━━━◇"
+    if rz_tg_send "$msg" 2>/dev/null; then
+        now="$(date +%s)"
+        state_set "$user" last_notify "$now"
+        return 0
+    fi
+    return 1
+}
+
+# notify_due <user> — true (0) bila sudah lewat jeda cooldown notif.
+notify_due() {
+    local user="$1" last now
+    last="$(state_get "$user" last_notify)"; [ -z "$last" ] && last=0
+    now="$(date +%s)"
+    [ $((now - last)) -ge $((NOTIFY_COOLDOWN_H * 3600)) ]
+}
+
+# lock_user <user> <ips> <limit> <ip_list>
+# Kunci akun: hapus UUID dari SEMUA inbound Xray (semua protokol yang
+# dimiliki user), DB tetap ada. Catat lock di LOCK_DIR/<user>.
+# Kembalikan 0 bila ada yang dikunci, 1 bila tidak ada UUID yang dihapus.
+lock_user() {
+    local user="$1" ips="$2" limit="$3" iplist="$4"
+    local proto id tag removed=0 lockfile now
+    mkdir -p "$LOCK_DIR" 2>/dev/null
+    lockfile="$LOCK_DIR/$user"
+    now="$(date '+%Y-%m-%d %H:%M:%S')"
+    {
+        printf '# limitip lock %s — %s IP (batas %s): %s\n' "$now" "$ips" "$limit" "$iplist"
+    } > "$lockfile"
+    while read -r proto id; do
+        [ -z "$proto" ] || [ -z "$id" ] && continue
+        for tag in $(rz_proto_inbounds "$proto" 2>/dev/null); do
+            rz_xray_has_tag "$tag" 2>/dev/null || continue
+            if rz_xray_del "$tag" "$id" >/dev/null 2>&1; then
+                removed=1
+            fi
+        done
+        printf '%s %s\n' "$proto" "$id" >> "$lockfile"
+    done < <(user_ids "$user")
+    if [ "$removed" = "1" ]; then
+        printf '%s LOCK user=%s ips=%s limit=%s ips_list=%s\n' \
+            "$now" "$user" "$ips" "$limit" "$iplist" >> "$WARN_LOG"
+        return 0
+    fi
+    # Tidak ada UUID yang terhapus (mis. user sudah tidak ada di config):
+    # hapus file lock kosong supaya tidak dianggap terkunci.
+    rm -f "$lockfile"
+    return 1
+}
+
+# unlock_user <user> — buka kunci dari file lock: daftarkan lagi UUID
+# ke inbound-inbound protokol itu. Kembalikan 0 bila berhasil.
+unlock_user() {
+    local user="$1" lockfile proto id tag added=0
+    lockfile="$LOCK_DIR/$user"
+    if [ ! -f "$lockfile" ]; then
+        echo -e "${YELLOW}User '$user' tidak sedang dikunci.${RESET}"
+        return 1
+    fi
+    while read -r proto id; do
+        case "$proto" in
+            \#*|"") continue ;;
+        esac
+        for tag in $(rz_proto_inbounds "$proto" 2>/dev/null); do
+            rz_xray_has_tag "$tag" 2>/dev/null || continue
+            if rz_xray_has_client "$tag" "$id" 2>/dev/null; then
+                continue
+            fi
+            if rz_xray_add "$tag" "$(rz_client_json "$proto" "$user" "$id")" >/dev/null 2>&1; then
+                added=1
+            fi
+        done
+    done < "$lockfile"
+    rm -f "$lockfile"
+    state_set "$user" over 0
+    if [ "$added" = "1" ]; then
+        rz_xray_restart
+        printf '%s UNLOCK user=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$user" >> "$WARN_LOG"
+        echo -e "${GREEN}Akun '$user' sudah dibuka kuncinya.${RESET}"
+        type rz_tg_send >/dev/null 2>&1 && rz_tg_send "◇━━━━━━━━━━━━━━━━━◇
+<b>LIMIT IP — AKUN DIBUKA</b>
+◇━━━━━━━━━━━━━━━━━◇
+User: <code>${user}</code>
+Akun sudah dibuka kuncinya oleh admin dan bisa dipakai lagi.
+Waktu: $(date '+%Y-%m-%d %H:%M') WIB
+◇━━━━━━━━━━━━━━━━━◇" 2>/dev/null
+        return 0
+    fi
+    echo -e "${YELLOW}File lock '$user' dihapus, tapi tidak ada UUID yang perlu didaftarkan lagi (mungkin akun sudah dihapus/expired).${RESET}"
+    return 0
+}
+
+# is_locked <user> — true (0) bila ada file lock.
+is_locked() { [ -f "$LOCK_DIR/$1" ]; }
+
+# reconcile_locked — untuk user yang terkunci: bila UUID-nya sudah ada
+# lagi di config (mis. diperpanjang/dibuat ulang), hapus file lock
+# (dianggap sudah dibuka lewat jalur lain).
+reconcile_locked() {
+    local user="$1" proto id found=0
+    is_locked "$user" || return 0
+    while read -r proto id; do
+        case "$proto" in
+            \#*|"") continue ;;
+        esac
+        for tag in $(rz_proto_inbounds "$proto" 2>/dev/null); do
+            if rz_xray_has_client "$tag" "$id" 2>/dev/null; then
+                found=1; break
+            fi
+        done
+        [ "$found" = "1" ] && break
+    done < "$LOCK_DIR/$user"
+    if [ "$found" = "1" ]; then
+        rm -f "$LOCK_DIR/$user"
+        state_set "$user" over 0
+        printf '%s UNLOCK-AUTO user=%s (UUID sudah ada lagi di config)\n' \
+            "$(date '+%Y-%m-%d %H:%M:%S')" "$user" >> "$WARN_LOG"
+    fi
+}
+
+# --- Pindai sekali (dipakai cron tiap 5 menit) ---
 scan_limits() {
-    mkdir -p "$(dirname "$WARN_LOG")"
+    load_conf
+    mkdir -p "$(dirname "$WARN_LOG")" "$STATE_DIR" "$LOCK_DIR" 2>/dev/null
     touch "$LIMIT_DB" 2>/dev/null
     if [ ! -f "$ACCESS_LOG" ]; then
         echo -e "${YELLOW}Log akses tidak ditemukan: $ACCESS_LOG${RESET}"
+        echo -e "${YELLOW}Pastikan PROXY protocol aktif (inbound *-ws-proxy) supaya log berisi IP asli.${RESET}"
         return 1
     fi
-    local over=0
+    local tmp over_count=0 locked_count=0 need_restart=0 recent
+    tmp="$(mktemp)"
+    scan_log > "$tmp" 2>/dev/null
+    # Peringatan bila ada koneksi dalam jendela waktu tapi tidak satu
+    # pun IP publik terlacak (log hanya berisi 127.0.0.1 = PROXY belum aktif).
+    recent="$(awk -v ws="$(date -d "-${WINDOW_MIN} minutes" '+%Y/%m/%d %H:%M:%S' 2>/dev/null)" '{ ts=$1" "substr($2,1,8); if (ts>=ws) c++ } END { print c+0 }' "$ACCESS_LOG" 2>/dev/null)"
+    if [ "${recent:-0}" -gt 0 ] && [ ! -s "$tmp" ]; then
+        echo -e "${YELLOW}Ada $recent koneksi dalam $WINDOW_MIN menit terakhir, tapi tidak ada IP publik terlacak.${RESET}"
+        echo -e "${YELLOW}PROXY protocol mungkin belum aktif — jalankan: rz-migrate-ws-proxy (lalu restart nginx + xray).${RESET}"
+    fi
     while IFS= read -r user; do
         [ -z "$user" ] && continue
-        local limit ips
-        limit="$(awk -v u="$user" '$1 == u {print $2; exit}' "$LIMIT_DB" 2>/dev/null)"
-        [ -z "$limit" ] && limit=0
-        ips="$(count_ips "$user")"
+        reconcile_locked "$user"
+        local limit ips iplist over
+        limit="$(user_limit "$user")"
+        ips="$(awk -v u="$user" '$1 == u { c++ } END { print c+0 }' "$tmp")"
+        iplist="$(awk -v u="$user" '$1 == u { print $2 }' "$tmp" | tr '\n' ' ')"
         if [ "$limit" -gt 0 ] && [ "$ips" -gt "$limit" ]; then
-            printf '%s OVERLIMIT user=%s ips=%s limit=%s\n' \
-                "$(date '+%Y-%m-%d %H:%M:%S')" "$user" "$ips" "$limit" >> "$WARN_LOG"
-            echo -e "${RED}LEBIH: $user — $ips IP (batas $limit)${RESET}"
+            over="$(state_get "$user" over)"; [ -z "$over" ] && over=0
             over=$((over + 1))
+            state_set "$user" over "$over"
+            over_count=$((over_count + 1))
+            if [ "$over" -ge "$PERSIST_CHECKS" ]; then
+                if is_locked "$user"; then
+                    echo -e "${RED}DIKUNCI: $user — $ips IP (batas $limit), sudah dikunci sebelumnya.${RESET}"
+                    locked_count=$((locked_count + 1))
+                elif [ "$AUTO_LOCK" = "1" ]; then
+                    if lock_user "$user" "$ips" "$limit" "$iplist"; then
+                        need_restart=1
+                        locked_count=$((locked_count + 1))
+                        echo -e "${RED}DIKUNCI: $user — $ips IP (batas $limit). Akun dikunci otomatis.${RESET}"
+                        if notify_due "$user"; then
+                            notify_tg "LIMIT IP — AKUN DIKUNCI" "$user" "$ips" "$limit" "$iplist" "Aksi: akun dikunci otomatis. Buka kunci: <code>limitip unlock ${user}</code>" || true
+                        fi
+                    else
+                        echo -e "${RED}LEBIH: $user — $ips IP (batas $limit), gagal mengunci (UUID tidak ditemukan di config).${RESET}"
+                    fi
+                else
+                    echo -e "${RED}LEBIH: $user — $ips IP (batas $limit). Auto-lock mati, akun tidak dikunci.${RESET}"
+                    if notify_due "$user"; then
+                        notify_tg "LIMIT IP — MELEBIHI BATAS" "$user" "$ips" "$limit" "$iplist" "Aksi: hanya notifikasi (auto-lock mati). Kunci manual: <code>limitip lock ${user}</code>" || true
+                    fi
+                fi
+            else
+                echo -e "${YELLOW}PERINGATAN ($over/$PERSIST_CHECKS): $user — $ips IP (batas $limit). Belum ditindak.${RESET}"
+            fi
         else
-            echo "OK: $user — $ips IP (batas ${limit:-tanpa batas})"
+            state_set "$user" over 0
+            if is_locked "$user"; then
+                echo "DIKUNCI: $user — $ips IP (batas ${limit:-tanpa batas}), akun masih terkunci."
+                locked_count=$((locked_count + 1))
+            else
+                echo "OK: $user — $ips IP (batas ${limit:-tanpa batas})"
+            fi
         fi
     done < <(list_users)
+    rm -f "$tmp"
+    [ "$need_restart" = "1" ] && rz_xray_restart
     echo
-    if [ "$over" -gt 0 ]; then
-        echo -e "${YELLOW}$over user melebihi batas. Peringatan ditulis ke $WARN_LOG. Akun tidak dihapus otomatis.${RESET}"
+    if [ "$locked_count" -gt 0 ]; then
+        echo -e "${RED}$locked_count user sedang dikunci.${RESET} Lihat: limitip status — buka kunci: limitip unlock <user>"
+    elif [ "$over_count" -gt 0 ]; then
+        echo -e "${YELLOW}$over_count user melebihi batas (peringatan/persistensi).${RESET}"
     else
         echo -e "${GREEN}Tidak ada user yang melebihi batas.${RESET}"
     fi
 }
 
+# --- Status: IP aktif per user + yang dikunci (non-interaktif juga bisa) ---
+show_status() {
+    load_conf
+    mkdir -p "$STATE_DIR" "$LOCK_DIR" 2>/dev/null
+    rz_header "LIMIT IP — STATUS"
+    echo "  Batas default : $IP_LIMIT IP"
+    echo "  Jendela hitung : $WINDOW_MIN menit terakhir"
+    echo "  Persistensi   : $PERSIST_CHECKS pindai berturut-turut"
+    echo "  Auto-lock     : $([ "$AUTO_LOCK" = "1" ] && echo "AKTIF" || echo "MATI (notif saja)")"
+    echo "  Jeda notif    : $NOTIFY_COOLDOWN_H jam"
+    echo
+    if [ ! -f "$ACCESS_LOG" ]; then
+        echo -e "${YELLOW}Log akses tidak ditemukan: $ACCESS_LOG${RESET}"
+        rz_footer
+        return 1
+    fi
+    local tmp
+    tmp="$(mktemp)"
+    scan_log > "$tmp" 2>/dev/null
+    printf '  %-18s %-6s %-10s %s\n' "Username" "IP" "Batas" "Status"
+    echo "  ------------------------------------------------------"
+    while IFS= read -r user; do
+        [ -z "$user" ] && continue
+        local limit ips st
+        limit="$(user_limit "$user")"
+        ips="$(awk -v u="$user" '$1 == u { c++ } END { print c+0 }' "$tmp")"
+        if is_locked "$user"; then
+            st="${RED}DIKUNCI${RESET}"
+        elif [ "$limit" -gt 0 ] && [ "$ips" -gt "$limit" ]; then
+            st="${RED}LEBIH${RESET}"
+        else
+            st="${GREEN}OK${RESET}"
+        fi
+        printf '  %-18s %-6s %-10s %b\n' "$user" "$ips" "$limit" "$st"
+    done < <(list_users)
+    rm -f "$tmp"
+    echo
+    if ls "$LOCK_DIR" 2>/dev/null | grep -q .; then
+        echo -e "${RED}Akun dikunci:${RESET} $(ls "$LOCK_DIR" | tr '\n' ' ')"
+        echo "Buka kunci: limitip unlock <user>"
+    else
+        echo -e "${GREEN}Tidak ada akun yang dikunci.${RESET}"
+    fi
+    rz_footer
+}
+
 set_limit() {
-    read -r -p "Username: " user
-    [ -z "$user" ] && { echo -e "${RED}Username kosong.${RESET}"; return; }
-    read -r -p "Batas IP (0 = tanpa batas): " limit
-    [[ "$limit" =~ ^[0-9]+$ ]] || { echo -e "${RED}Batas harus angka.${RESET}"; return; }
-    mkdir -p "$(dirname "$LIMIT_DB")"; touch "$LIMIT_DB"
+    local user="$1" limit="$2"
+    if [ -z "$user" ]; then
+        read -r -p "Username: " user
+    fi
+    [ -z "$user" ] && { echo -e "${RED}Username kosong.${RESET}"; return 1; }
+    if [ -z "$limit" ]; then
+        read -r -p "Batas IP (0 = tanpa batas): " limit
+    fi
+    [[ "$limit" =~ ^[0-9]+$ ]] || { echo -e "${RED}Batas harus angka.${RESET}"; return 1; }
+    mkdir -p "$(dirname "$LIMIT_DB")" 2>/dev/null; touch "$LIMIT_DB"
     grep -v "^$user " "$LIMIT_DB" > "$LIMIT_DB.tmp" 2>/dev/null; mv "$LIMIT_DB.tmp" "$LIMIT_DB"
     printf '%s %s\n' "$user" "$limit" >> "$LIMIT_DB"
     echo -e "${GREEN}Batas IP '$user' diset ke $limit.${RESET}"
@@ -89,34 +453,104 @@ set_limit() {
 
 list_limits() {
     rz_header "BATAS IP XRAY"
+    load_conf
+    echo "Batas default: $IP_LIMIT IP (berlaku bila user tidak ada di daftar ini)"
+    echo
     if [ -s "$LIMIT_DB" ]; then
         printf '%-20s %s\n' "Username" "Batas IP"
         echo "------------------------------"
         sort "$LIMIT_DB" | while read -r u l; do printf '%-20s %s\n' "$u" "$l"; done
     else
-        echo "Belum ada batas yang diset."
+        echo "Belum ada batas per user yang diset."
     fi
     rz_footer
 }
 
-if [ "$1" = "scan" ]; then
-    scan_limits
-    exit $?
-fi
+set_default() {
+    local n="$1"
+    [ -z "$n" ] && read -r -p "Batas IP default (0 = tanpa batas): " n
+    [[ "$n" =~ ^[0-9]+$ ]] || { echo -e "${RED}Batas harus angka.${RESET}"; return 1; }
+    load_conf
+    IP_LIMIT="$n"
+    save_conf
+    echo -e "${GREEN}Batas IP default diset ke $n.${RESET}"
+}
+
+set_autolock() {
+    local v="$1"
+    [ -z "$v" ] && read -r -p "Auto-lock on/off: " v
+    case "$v" in
+        on|1) v=1 ;;
+        off|0) v=0 ;;
+        *) echo -e "${RED}Pakai 'on' atau 'off'.${RESET}"; return 1 ;;
+    esac
+    load_conf
+    AUTO_LOCK="$v"
+    save_conf
+    echo -e "${GREEN}Auto-lock $([ "$v" = "1" ] && echo "AKTIF" || echo "MATI").${RESET}"
+}
+
+manual_lock() {
+    local user="$1"
+    [ -z "$user" ] && read -r -p "Username yang dikunci: " user
+    [ -z "$user" ] && { echo -e "${RED}Username kosong.${RESET}"; return 1; }
+    is_locked "$user" && { echo -e "${YELLOW}User '$user' sudah dikunci.${RESET}"; return 0; }
+    load_conf
+    local limit ips iplist tmp
+    limit="$(user_limit "$user")"
+    tmp="$(mktemp)"
+    scan_log > "$tmp" 2>/dev/null
+    ips="$(awk -v u="$user" '$1 == u { c++ } END { print c+0 }' "$tmp")"
+    iplist="$(awk -v u="$user" '$1 == u { print $2 }' "$tmp" | tr '\n' ' ')"
+    rm -f "$tmp"
+    if lock_user "$user" "$ips" "$limit" "$iplist"; then
+        rz_xray_restart
+        echo -e "${RED}Akun '$user' dikunci manual.${RESET}"
+        if notify_due "$user"; then
+            notify_tg "LIMIT IP — AKUN DIKUNCI" "$user" "$ips" "$limit" "$iplist" "Aksi: akun dikunci manual oleh admin. Buka kunci: <code>limitip unlock ${user}</code>" || true
+        fi
+    else
+        echo -e "${RED}Gagal mengunci '$user' (UUID tidak ditemukan di config).${RESET}"
+        return 1
+    fi
+}
+
+# --- CLI ---
+case "$1" in
+    scan) scan_limits; exit $? ;;
+    status) show_status; exit $? ;;
+    unlock) unlock_user "$2"; exit $? ;;
+    lock) manual_lock "$2"; exit $? ;;
+    limit) set_limit "$2" "$3"; exit $? ;;
+    autolock) set_autolock "$2"; exit $? ;;
+    set-default) set_default "$2"; exit $? ;;
+    "" ) : ;;
+    *) echo "Pemakaian: limitip [scan|status|unlock <user>|lock <user>|limit <user> <n>|autolock on|off|set-default <n>]"; exit 1 ;;
+esac
 
 while true; do
     clear
     rz_header "LIMIT IP — XRAY"
     echo "  [1] Pindai sekarang (cek semua user)"
-    echo "  [2] Set batas IP user"
-    echo "  [3] Lihat daftar batas"
+    echo "  [2] Lihat status (IP aktif + yang dikunci)"
+    echo "  [3] Set batas IP user"
+    echo "  [4] Lihat daftar batas"
+    echo "  [5] Buka kunci akun"
+    echo "  [6] Kunci akun manual"
+    echo "  [7] Set batas default"
+    echo "  [8] Auto-lock on/off"
     echo "  [0/x] Kembali"
     echo
-    read -r -p "Pilih [1-3/0/x]: " pil
+    read -r -p "Pilih [1-8/0/x]: " pil
     case "$pil" in
         1) scan_limits; read -n 1 -s -r -p "Tekan tombol apa pun..."; echo ;;
-        2) set_limit; read -n 1 -s -r -p "Tekan tombol apa pun..."; echo ;;
-        3) list_limits; read -n 1 -s -r -p "Tekan tombol apa pun..."; echo ;;
+        2) show_status; read -n 1 -s -r -p "Tekan tombol apa pun..."; echo ;;
+        3) set_limit; read -n 1 -s -r -p "Tekan tombol apa pun..."; echo ;;
+        4) list_limits; read -n 1 -s -r -p "Tekan tombol apa pun..."; echo ;;
+        5) read -r -p "Username yang dibuka: " u; unlock_user "$u"; read -n 1 -s -r -p "Tekan tombol apa pun..."; echo ;;
+        6) manual_lock; read -n 1 -s -r -p "Tekan tombol apa pun..."; echo ;;
+        7) set_default; read -n 1 -s -r -p "Tekan tombol apa pun..."; echo ;;
+        8) set_autolock; read -n 1 -s -r -p "Tekan tombol apa pun..."; echo ;;
         0|x|X) exit 0 ;;
         *) echo -e "${RED}Pilihan tidak valid.${RESET}"; sleep 1 ;;
     esac

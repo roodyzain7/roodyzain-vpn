@@ -808,6 +808,9 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 */5 * * * * root /usr/bin/autokill >/dev/null 2>&1
 # Periksa service, perbaiki yang OFF, notifikasi Telegram bila ada perubahan — tiap 5 menit.
 */5 * * * * root /usr/bin/fix --auto >/dev/null 2>&1
+# Pantau jumlah IP per user Xray (jendela 10 menit, tahan mode pesawat),
+# notifikasi Telegram + kunci otomatis bila lebih batas — tiap 5 menit.
+*/5 * * * * root /usr/bin/limitip scan >/dev/null 2>&1
 # Bersihkan log — tiap hari jam 00:00.
 0 0 * * * root /usr/bin/logclear >/dev/null 2>&1
 # Backup database akun — tiap Minggu jam 03:00.

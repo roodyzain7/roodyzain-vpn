@@ -345,8 +345,9 @@ rz_pick_user() {
 
 # Sisipkan satu client (JSON satu baris) ke inbound bertag <tag>,
 # tepat sebelum marker // __RZ_CLIENTS__. Koma dirapikan otomatis.
-# rz_xray_add <tag> <client-json>
-rz_xray_add() {
+# _rz_xray_add_one <tag> <client-json> — ke SATU inbound saja (internal).
+# rz_xray_add memakai ini + mirror ke inbound *-ws-proxy bila ada.
+_rz_xray_add_one() {
     local tag="$1" client="$2"
     RZ_TAG="$tag" RZ_CLIENT="$client" python3 - <<'PYEOF'
 import os, re, sys, json
@@ -402,9 +403,61 @@ with open(cfg, "w") as f:
 PYEOF
 }
 
+# _rz_ws_mirror <tag> — cetak tag inbound *-ws-proxy pasangan dari
+# inbound WS <tag>, atau kosong bila tidak ada pasangannya.
+# Inbound *-ws-proxy (port 10101-10104, acceptProxyProtocol) menerima
+# koneksi dari nginx (IP asli pembeli), sedangkan inbound WS biasa
+# (10001-10004) menerima koneksi langsung dari dnstt-server SlowDNS
+# (tanpa PROXY). Klien harus ada di keduanya supaya WS dan SlowDNS
+# sama-sama jalan.
+_rz_ws_mirror() {
+    case "$1" in
+        vmess-ws) printf '%s' "vmess-ws-proxy" ;;
+        vless-ws) printf '%s' "vless-ws-proxy" ;;
+        trojan-ws) printf '%s' "trojan-ws-proxy" ;;
+        ss-ws) printf '%s' "ss-ws-proxy" ;;
+        *) printf '%s' "" ;;
+    esac
+}
+
+# _rz_client_id <client-json> — cetak nilai "id" atau "password" dari
+# satu baris JSON client (dipakai rollback bila mirror gagal).
+_rz_client_id() {
+    printf '%s' "$1" | python3 -c "
+import sys, json
+try:
+    c = json.loads(sys.stdin.read())
+    print(c.get('id') or c.get('password') or '')
+except Exception:
+    print('')
+" 2>/dev/null
+}
+
+# rz_xray_add <tag> <client-json> — sisip client ke inbound <tag>,
+# plus mirror otomatis ke inbound *-ws-proxy bila <tag> adalah inbound
+# WS (vmess-ws/vless-ws/trojan-ws/ss-ws). Bila mirror gagal, tambah di
+# inbound utama dibatalkan supaya keduanya tidak timpang.
+rz_xray_add() {
+    local tag="$1" client="$2" mirror cid
+    _rz_xray_add_one "$tag" "$client" || return 1
+    mirror="$(_rz_ws_mirror "$tag")"
+    [ -z "$mirror" ] && return 0
+    # Bila inbound mirror belum ada (install lama, belum migrasi),
+    # lewati mirror — tambah di inbound utama tetap berhasil.
+    rz_xray_has_tag "$mirror" 2>/dev/null || return 0
+    if ! _rz_xray_add_one "$mirror" "$client"; then
+        echo "rz_xray_add: gagal mirror ke '$mirror', membatalkan tambah di '$tag'." >&2
+        cid="$(_rz_client_id "$client")"
+        [ -n "$cid" ] && _rz_xray_del_one "$tag" "$cid" >/dev/null 2>&1
+        return 1
+    fi
+    return 0
+}
+
 # Hapus blok objek client yang mengandung <id> dari inbound bertag <tag>.
-# rz_xray_del <tag> <id>
-rz_xray_del() {
+# _rz_xray_del_one <tag> <id> — dari SATU inbound saja (internal).
+# rz_xray_del memakai ini + mirror ke inbound *-ws-proxy bila ada.
+_rz_xray_del_one() {
     local tag="$1" cid="$2"
     RZ_TAG="$tag" RZ_ID="$cid" python3 - <<'PYEOF'
 import os, re, sys, json
@@ -465,6 +518,36 @@ except ValueError as e:
 with open(cfg, "w") as f:
     f.write(new_text)
 PYEOF
+}
+
+# rz_xray_del <tag> <id> — hapus client dari inbound <tag>, plus mirror
+# dari inbound *-ws-proxy bila <tag> adalah inbound WS. Hapus dari
+# mirror bersifat best-effort: klien lama (dibuat sebelum mirror ada)
+# memang tidak ada di mirror, jadi "tidak ditemukan" di sana bukan
+# kegagalan. Return code mengikuti hapus dari inbound utama.
+rz_xray_del() {
+    local tag="$1" cid="$2" mirror rc
+    _rz_xray_del_one "$tag" "$cid"
+    rc=$?
+    mirror="$(_rz_ws_mirror "$tag")"
+    if [ -n "$mirror" ]; then
+        _rz_xray_del_one "$mirror" "$cid" >/dev/null 2>&1 || true
+    fi
+    return $rc
+}
+
+# rz_proto_inbounds <proto> — cetak daftar tag inbound Xray untuk
+# protokol <proto> (vmess/vless/trojan/shadowsocks), dipisah spasi.
+# Dipakai penghapus/lock akun supaya UUID terhapus dari SEMUA inbound
+# protokol itu (ws, grpc, slowdns, httpupgrade, xhttp).
+rz_proto_inbounds() {
+    case "$1" in
+        vmess) printf '%s' "vmess-ws vmess-grpc vmess-slowdns vmess-httpupgrade vmess-xhttp" ;;
+        vless) printf '%s' "vless-ws vless-grpc vless-slowdns vless-httpupgrade vless-xhttp" ;;
+        trojan) printf '%s' "trojan-ws trojan-grpc trojan-slowdns trojan-httpupgrade trojan-xhttp" ;;
+        shadowsocks|ss) printf '%s' "ss-ws ss-grpc" ;;
+        *) printf '%s' "" ;;
+    esac
 }
 
 # Restart Xray secara defensif: systemctl bila tersedia, bila tidak
