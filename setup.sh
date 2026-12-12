@@ -225,7 +225,9 @@ while [ -z "$DOMAIN" ]; do
         DOMAIN=""
         continue
     fi
-    IP_DOMAIN="$(getent hosts "$DOMAIN" | awk '{print $1}' | head -n 1)"
+    # getent dibungkus timeout 10 detik — DNS lambat/mati tidak boleh
+    # menggantung instalasi (ditemukan saat audit install ulang 12 Des).
+    IP_DOMAIN="$(timeout 10 getent hosts "$DOMAIN" 2>/dev/null | awk '{print $1}' | head -n 1)"
     if [ -n "$IP_DOMAIN" ] && [ -n "$IP_VPS" ] && [ "$IP_DOMAIN" != "$IP_VPS" ]; then
         peringatan "Domain ${DOMAIN} mengarah ke ${IP_DOMAIN}, bukan ke IP VPS ini (${IP_VPS})."
         peringatan "Sertifikat TLS kemungkinan besar akan GAGAL diterbitkan."
