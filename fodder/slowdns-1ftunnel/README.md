@@ -39,9 +39,10 @@ Xray: vless-slowdns 10086, vmess-slowdns 10087, trojan-slowdns 10088,
   (v1.20260501.0+sc-fast28). Verifikasi SHA sebelum memasang.
 - `slowdns` (Go, HC loopback): ke `/root/slowdns/slowdns`.
 - Keypair FRESH per VPS (jangan salin private key dari VPS lain):
-  `dnstt-server -genkey` (atau cara setara) untuk 1FTunnel,
-  dan keypair terpisah untuk slowdns HC. Public key dibaca output
-  akun dari file `.pub` — JANGAN hardcode, JANGAN baca `.key`.
+  `dnstt-server -gen-key -privkey-file server.key -pubkey-file server.pub`
+  untuk 1FTunnel, dan cara yang sama untuk slowdns HC (keypair terpisah).
+  Public key dibaca output akun dari file `.pub` — JANGAN hardcode,
+  JANGAN baca `.key`.
 
 ## Prasyarat manual (sampai installer dibangun)
 

@@ -35,7 +35,8 @@
 # Perilaku bila binary belum ada / SHA tidak cocok: SlowDNS DILEWATI
 # dengan peringatan JELAS, exit 0 — instalasi utama tetap jalan.
 # SlowDNS bisa dipasang belakangan lewat menu Features [16].
-# Keypair FRESH per VPS (dnstt-server -genkey + slowdns -genkey);
+# Keypair FRESH per VPS (dnstt-server -gen-key + slowdns -gen-key,
+# masing-masing dengan -privkey-file server.key -pubkey-file server.pub);
 # keypair yang sudah ada TIDAK dibuat ulang (pasang ulang aman).
 # Public key dibaca dari file .pub — JANGAN hardcode, JANGAN baca .key.
 #
@@ -166,16 +167,16 @@ buat_keypair() {
     fi
     echo "  Membuat keypair fresh $nama ..."
     mkdir -p "$dir"
-    if ! (cd "$dir" && "$bin" -genkey >/dev/null 2>&1); then
-        echo -e "${RED}GAGAL: '$bin -genkey' tidak berhasil di $dir.${RESET}"
-        echo "  Buat manual: cd $dir && $bin -genkey"
+    if ! (cd "$dir" && "$bin" -gen-key -privkey-file server.key -pubkey-file server.pub >/dev/null 2>&1); then
+        echo -e "${RED}GAGAL: '$bin -gen-key' tidak berhasil di $dir.${RESET}"
+        echo "  Buat manual: cd $dir && $bin -gen-key -privkey-file server.key -pubkey-file server.pub"
         echo "  (pastikan server.key + server.pub terbentuk, lalu jalankan"
         echo "   install-slowdns-1ftunnel lagi — keypair tidak dibuat ulang.)"
         return 1
     fi
     if [ ! -s "$dir/server.key" ] || [ ! -s "$dir/server.pub" ]; then
         echo -e "${RED}GAGAL: keypair $nama tidak terbentuk (server.key/server.pub kosong/tidak ada).${RESET}"
-        echo "  Periksa cara -genkey binary ini, lalu jalankan ulang installer."
+        echo "  Periksa cara -gen-key binary ini, lalu jalankan ulang installer."
         return 1
     fi
     echo -e "  Keypair $nama baru dibuat. ${GREEN}Public key:${RESET} $(cat "$dir/server.pub" 2>/dev/null)"

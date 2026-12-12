@@ -182,8 +182,9 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   instalasi utama tetap jalan; (2) apt install sslh (non-interaktif,
   timeout 300); (3) pindah Dropbear internal 127.0.0.1:2222 ->
   127.0.0.1:2223 di /etc/default/dropbear (backup sekali, idempotent)
-  + restart dropbear; (4) keypair FRESH per VPS (dnstt-server -genkey
-  + slowdns -genkey, terpisah; yang sudah ada TIDAK dibuat ulang);
+  + restart dropbear; (4) keypair FRESH per VPS (dnstt-server -gen-key
+  + slowdns -gen-key, masing-masing -privkey-file server.key
+  -pubkey-file server.pub; yang sudah ada TIDAK dibuat ulang);
   (5) salin 2 template service dari fodder/slowdns-1ftunnel/ (atau
   /usr/share/roodyzain/slowdns-1ftunnel/ — disalin setup.sh Section
   15b supaya bisa dipanggil ulang dari menu), ganti placeholder;
@@ -209,12 +210,20 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   0.0.0.0:53 dari systemd-resolved.
 - KEKURANGAN TERBUKA (SlowDNS auto-install): SHA-256 binary slowdns Go
   (HC loopback) TIDAK tercatat di repo — installer hanya cek ada +
-  bisa dieksekusi. Perilaku persis `dnstt-server -genkey` /
-  `slowdns -genkey` (apakah menulis server.key/server.pub di CWD) dan
-  format config sslh (--anyprot di Debian 12) belum teruji di VPS
-  segar — installer memverifikasi hasil (file key terbentuk, service
-  aktif) dan gagal jelas bila tidak, tapi butuh satu kali uji fresh
-  install nyata.
+  bisa dieksekusi. BUG FLAG DITEMUKAN + DIPERBAIKI 12 Des 2026 (uji
+  nyata di host Ubuntu 24.04, bukan mock): binary asli pakai `-gen-key`
+  (bukan `-genkey`), dan tanpa `-privkey-file server.key -pubkey-file
+  server.pub` dia hanya print ke stdout tanpa membuat file — installer
+  lama selalu gagal di langkah keypair di fresh install nyata. Mock test
+  tidak menangkap ini karena binary dummy ditulis mengikuti flag yang
+  salah. PELAJARAN: binary dummy di tes harus meniru perilaku binary
+  asli (termasuk flag + cara tulis file), dan mode tes installer
+  (RZ_TEST_MODE=1) hanya melewati apt/systemctl/ss — tulis file tetap
+  ke path ASLI kecuali di-override env RZ_*_DIR (uji mock saya sempat
+  menulis key dummy + unit file + /etc/default/sslh ke host).
+  Format config sslh (--anyprot di Debian 12) dan konek HP masih butuh
+  uji VPS segar, tapi langkah keypair + service + UDP 53 sudah teruji
+  nyata di host (lihat "Uji nyata" di bawah).
 - Tes mock SlowDNS auto-install 12 Des 2026 (harness
   /tmp/rz-test1-run-tests.sh, semua path di-override ke /tmp,
   RZ_TEST_MODE=1 lewati apt/systemctl/ss): 32/32 lolos — (a) binary
@@ -224,8 +233,28 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   terbentuk, sslh config benar; (c2) jalankan ulang idempotent
   (dropbear + keypair tidak berubah); (d) config Xray tanpa inbound
   slowdns -> verifikasi gagal exit 1 dengan penyebab jelas.
-  BELUM teruji: instalasi di VPS segar (apt sslh, systemctl nyata,
-  -genkey binary asli, UDP 53 nyata, konek HP).
+  BELUM teruji: instalasi di VPS segar (konek HP; format config sslh
+  --anyprot di Debian 12). Langkah apt sslh + systemctl nyata +
+  -gen-key binary asli + UDP 53 nyata SUDAH teruji di host 12 Des 2026
+  (lihat "Uji nyata" di bawah).
+- Uji nyata SlowDNS auto-install 12 Des 2026 (host Ubuntu 24.04,
+  systemd jalan, binary asli, apt + systemctl + gen-key nyata):
+  wadah nspawn/debootstrap TIDAK BISA di VM ini (kernel blokir mount
+  sysfs/proc/bind, bahkan di user namespace) — uji langsung di host.
+  Temuan: (1) apt-get update dingin kena timeout 300 dtk (egress host
+  ~100KB/s + mirror cogentco macet) — installer gagal BERSIH (exit 1,
+  pesan jelas, bisa diulang; setup.sh 15b menangkap dengan peringatan,
+  instalasi utama tetap jalan); hapus cogentco dari ubuntu.sources ->
+  apt 12 dtk. Di VPS Tencent apt biasanya 10-30 dtk, timeout 300 dtk
+  cukup. (2) BUG -genkey (lihat di atas) — setelah diperbaiki installer
+  exit 0 dalam 8,6 dtk. (3) Verifikasi independen: 3 service aktif,
+  UDP 53 dipegang dnstt-server, keypair asli 65 byte (server.key mode
+  400), domain strip-form, 0 placeholder, sslh config benar, jalankan
+  ulang idempotent (exit 0, keypair tidak berubah). (4) Di Ubuntu 24.04
+  apt install sslh ikut menarik apache2 (tidak jalan karena policy-rc.d
+  menolak start); di Debian 12 perlu dicek apakah sslh juga menarik
+  apache2 — kalau apache2 sampai jalan dan pegang port 80 bisa bentrok
+  dengan HAProxy.
 - `selfupdate` (menu Features [17], permintaan pemilik 12 Des 2026):
   update script ROODYZAIN dari tarball main GitHub — aman + backup +
   rollback. Tidak ada penanda versi/commit di VPS, jadi update dideteksi
