@@ -433,3 +433,26 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   alfanumerik) — jangan samakan ke UUID. Trojan pakai password karena
   protokolnya memang begitu (bukan UUID); UUID di sini hanya dipakai
   sebagai nilai password (string).
+
+- `exp` membersihkan trial Xray (12 Des 2026, di-push —): sebelumnya
+  exp HANYA hapus trial SSH + Hysteria2; trial VLESS/VMess/Trojan/SS
+  (epoch di /etc/xray/<proto>/.trial.db) tidak pernah dibersihkan,
+  jadi menumpuk selamanya di config (contoh: trial-t5h7ef VLESS di 182
+  masih ada padahal epoch-nya sudah lewat 8 jam). Fungsi baru
+  `expire_xray_trial_proto` di `exp`: baca .trial.db per protokol,
+  epoch <= sekarang -> rz_xray_del dari ws/grpc + inbound tambahan
+  (slowdns/httpupgrade/xhttp) + hapus dari .trial.db. Teruji mock:
+  trial kedaluwarsa terhapus dari config + DB, trial aktif tetap.
+
+- SlowDNS HC hanya untuk VLESS/SSH (13 Des 2026, 01:00 WIB): mux
+  dokodemo-door 10089 tidak bisa membedakan VLESS/VMess/Trojan —
+  sniffing Xray cuma kenal HTTP/TLS/QUIC/BitTorrent, jadi semua trafik
+  HC jatuh ke inbound VLESS (default) dan VMess/Trojan lewat HC pasti
+  gagal ("invalid request version"). Bukti log sg1: vmess-slowdns 0,
+  trojan-slowdns 0, vless-slowdns 9.188 koneksi. Perbaikan: `rz_show_slowdns`
+  + `rz_tg_slowdns` (rzlib) dan `slowdns_client_block` (vps-manager sg1)
+  + `slowdns_proto_block` (sc-tunneling) tidak lagi menampilkan seksi HC
+  (Type NULL) untuk VMess/Trojan — hanya 1FTunnel (Type 1F). VLESS dan
+  SSH tetap tampil HC + 1FTunnel. Teruji mock + live (VMess aku sg1/182
+  cuma tampil 1FTunnel). Di-push ROODYZAIN 248999f9 + sc-tunneling
+  27b2d76d.
