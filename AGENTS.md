@@ -425,3 +425,11 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   eksplisit dari pemilik repo.
 - Bila menambah unduhan upstream baru, catat URL + checksum di setup.sh
   dan di README.md.
+
+- Password akun Trojan (baru) berupa UUID, sama seperti VLESS/VMess
+  (2026-12-12, permintaan pemilik): `addtrojan`/`trialtrojan` memakai
+  `rz_uuid()`, bukan `rz_random_pass()`. Akun Trojan lama tetap pakai
+  password lamanya. Shadowsocks tetap pakai `rz_random_pass()` (16 karakter
+  alfanumerik) — jangan samakan ke UUID. Trojan pakai password karena
+  protokolnya memang begitu (bukan UUID); UUID di sini hanya dipakai
+  sebagai nilai password (string).
