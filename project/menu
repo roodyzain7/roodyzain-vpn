@@ -75,6 +75,20 @@ RESET='\033[0m'
 RZ_THEME_FILE="${RZ_THEME_FILE:-/etc/xray/theme}"
 RZ_THEME_NAMES="kotak-teal neon gold cyber minimal retro ocean forest mono sunset"
 
+# --- Sistem gaya (layout menu, dipilih pemilik 12 Des 2026) ---
+# Gaya tersimpan di /etc/xray/gaya (satu baris nama gaya).
+# Menu GAYA (item 10) mengganti isinya; menu utama membaca ulang
+# setiap kali dirender supaya pergantian langsung terlihat.
+RZ_GAYA_FILE="${RZ_GAYA_FILE:-/etc/xray/gaya}"
+RZ_GAYA_NAMES="klasik ringkas bar-besar"
+
+# Nama gaya saat ini (default klasik bila file belum ada).
+_rz_gaya_current() {
+    local g=""
+    [ -f "$RZ_GAYA_FILE" ] && g=$(head -n 1 "$RZ_GAYA_FILE" 2>/dev/null | tr -d ' \t\r\n')
+    case " $RZ_GAYA_NAMES " in *" $g "*) printf '%s' "$g" ;; *) printf 'klasik' ;; esac
+}
+
 # Nama tema saat ini (default kotak-teal bila file belum ada).
 _rz_theme_current() {
     local t=""
@@ -323,6 +337,88 @@ _nx_menu_row() {
     fi
 }
 
+# Teks di tengah lebar $2 (ASCII saja, dipotong bila lebih panjang).
+_nx_center_str() {
+    local txt="${1:0:$2}" w="$2"
+    local len=${#txt} pad pad_l pad_r
+    pad=$((w - len)); [ "$pad" -lt 0 ] && pad=0
+    pad_l=$((pad / 2)); pad_r=$((pad - pad_l))
+    printf '%*s%s%*s' "$pad_l" "" "$txt" "$pad_r" ""
+}
+
+# Empat kotak angka sejajar (gaya RINGKAS, gaya 35).
+# $1..$8 = nilai1 label1 nilai2 label2 nilai3 label3 nilai4 label4.
+# Lebar tiap kotak dihitung dari BW; nilai di tengah, label di bawahnya.
+_nx_numboxes() {
+    local vals=("$1" "$3" "$5" "$7")
+    local labs=("$2" "$4" "$6" "$8")
+    local pad=2
+    local avail=$((BW - 2*pad - 3))
+    local cw=$((avail / 4))
+    local rem=$((avail % 4))
+    local widths=($cw $cw $cw $((cw + rem)))
+    local i w dash
+    # baris atas
+    printf '%b│%*s' "$BLUE" "$pad" ""
+    for i in 0 1 2 3; do
+        w=${widths[$i]}
+        dash=$(printf '─%.0s' $(seq 1 $((w-2))))
+        printf '%b┌%s┐' "$CYAN" "$dash"
+        [ "$i" -lt 3 ] && printf ' '
+    done
+    printf '%b%*s│%b\n' "$BLUE" "$pad" "" "$RESET"
+    # baris nilai
+    printf '%b│%*s' "$BLUE" "$pad" ""
+    for i in 0 1 2 3; do
+        w=${widths[$i]}
+        printf '%b│%s│' "$LGREEN" "$(_nx_center_str "${vals[$i]}" $((w-2)))"
+        [ "$i" -lt 3 ] && printf ' '
+    done
+    printf '%b%*s│%b\n' "$BLUE" "$pad" "" "$RESET"
+    # baris label
+    printf '%b│%*s' "$BLUE" "$pad" ""
+    for i in 0 1 2 3; do
+        w=${widths[$i]}
+        printf '%b│%s│' "$DIM" "$(_nx_center_str "${labs[$i]}" $((w-2)))"
+        [ "$i" -lt 3 ] && printf ' '
+    done
+    printf '%b%*s│%b\n' "$BLUE" "$pad" "" "$RESET"
+    # baris bawah
+    printf '%b│%*s' "$BLUE" "$pad" ""
+    for i in 0 1 2 3; do
+        w=${widths[$i]}
+        dash=$(printf '─%.0s' $(seq 1 $((w-2))))
+        printf '%b└%s┘' "$CYAN" "$dash"
+        [ "$i" -lt 3 ] && printf ' '
+    done
+    printf '%b%*s│%b\n' "$BLUE" "$pad" "" "$RESET"
+}
+
+# Bar progres besar (gaya BAR BESAR, gaya 30): label + persen di baris
+# atas, bar penuh di baris bawah. $1=label, $2=persen, $3=teks kanan.
+_nx_bigbar() {
+    local lab="${1:-}" pct="${2:-0}" extra="$3"
+    local filled empty i bar bar_len right right_w left_w
+    case "$pct" in ''|*[!0-9]*) pct=0 ;; esac
+    [ "$pct" -gt 100 ] && pct=100
+    right="${pct}% | ${extra}"
+    right_w=${#right}
+    left_w=$((BW - 4 - right_w))
+    [ "$left_w" -lt 1 ] && left_w=1
+    lab="${lab:0:$left_w}"
+    printf '%b│  %b%-*s%b %b%*s%b %b│%b\n' \
+        "$BLUE" "$GREEN" "$left_w" "$lab" "$RESET" "$WHITE" "$right_w" "$right" "$RESET" "$BLUE" "$RESET"
+    bar_len=$((BW - 6))
+    [ "$bar_len" -lt 8 ] && bar_len=8
+    filled=$(( pct * bar_len / 100 ))
+    empty=$(( bar_len - filled ))
+    bar=""
+    for ((i = 0; i < filled; i++)); do bar="${bar}#"; done
+    for ((i = 0; i < empty; i++)); do bar="${bar}-"; done
+    printf '%b│  %b[%s]%b%*s%b│%b\n' \
+        "$BLUE" "$LGREEN" "$bar" "$RESET" "$((BW - 4 - bar_len))" "" "$BLUE" "$RESET"
+}
+
 # Jalankan perintah submenu: cari di PATH dulu, lalu di direktori script ini.
 rz_run() {
     local name="$1"
@@ -526,7 +622,34 @@ _all_main_on() {
     return 0
 }
 
-show_status() {
+# Sembilan status service dalam satu baris (dipakai semua gaya):
+# XRAY NGINX SSH-WS DROPBEAR STUNNEL UDPGW SLOWDNS STATUS API.
+_svc_states() {
+    local st_xray st_nginx st_sshws st_drop st_stun st_udpgw st_slow st_stat st_api
+    st_xray="$(_svc_state xray)"
+    st_nginx="$(_svc_state nginx)"
+    st_sshws="$(_svc_state ws-stunnel)"
+    st_drop="$(_svc_state dropbear)"
+    st_stun="$(_svc_state openvpn-server@server)"
+    if _udpgw_on; then st_udpgw="ON"; else st_udpgw="OFF"; fi
+    if _slowdns_on; then st_slow="ON"; else st_slow="OFF"; fi
+    if _all_main_on; then st_stat="OK"; else st_stat="CEK"; fi
+    st_api="$(_svc_state hysteria2)"
+    printf '%s %s %s %s %s %s %s %s %s\n' \
+        "$st_xray" "$st_nginx" "$st_sshws" "$st_drop" "$st_stun" \
+        "$st_udpgw" "$st_slow" "$st_stat" "$st_api"
+}
+
+# Jumlah service yang ON/OK dari 9 service di atas (gaya RINGKAS).
+_svc_on_count() {
+    local n=0 s
+    for s in $(_svc_states); do
+        case "$s" in ON|OK) n=$((n+1)) ;; esac
+    done
+    printf '%s' "$n"
+}
+
+_show_klasik() {
     _nx_set_width
     clear
     local domain ip_addr isp city
@@ -586,15 +709,9 @@ show_status() {
 
     # --- Grid service ---
     local st_xray st_nginx st_sshws st_drop st_stun st_udpgw st_slow st_stat st_api
-    st_xray="$(_svc_state xray)"
-    st_nginx="$(_svc_state nginx)"
-    st_sshws="$(_svc_state ws-stunnel)"
-    st_drop="$(_svc_state dropbear)"
-    st_stun="$(_svc_state openvpn-server@server)"
-    if _udpgw_on; then st_udpgw="ON"; else st_udpgw="OFF"; fi
-    if _slowdns_on; then st_slow="ON"; else st_slow="OFF"; fi
-    if _all_main_on; then st_stat="OK"; else st_stat="CEK"; fi
-    st_api="$(_svc_state hysteria2)"
+    set -- $(_svc_states)
+    st_xray="$1"; st_nginx="$2"; st_sshws="$3"; st_drop="$4"; st_stun="$5"
+    st_udpgw="$6"; st_slow="$7"; st_stat="$8"; st_api="$9"
     _nx_top
     _nx_grid_row "XRAY" "$st_xray" "NGINX" "$st_nginx" "SSH-WS" "$st_sshws"
     _nx_grid_row "DROPBEAR" "$st_drop" "STUNNEL" "$st_stun" "UDPGW" "$st_udpgw"
@@ -617,6 +734,112 @@ show_status() {
     _nx_grid_row "SSH" "$(rz_count ssh)" "VMESS" "$(rz_count vmess)" "VLESS" "$(rz_count vless)"
     _nx_grid_row "TROJAN" "$(rz_count trojan)" "SHADOWSOCKS" "$(rz_count shadowsocks)" "HYSTERIA2" "$(rz_count hysteria2)"
     _nx_bot
+}
+
+# Gaya RINGKAS (gaya 35): empat kotak angka besar + 4 baris kunci saja.
+_show_ringkas() {
+    _nx_set_width
+    clear
+    local domain ip_addr
+    local cpu_pct mem ram_used ram_total
+    local month_total _m total_akun on_count
+
+    domain="$(rz_domain 2>/dev/null || echo "-")"
+    ip_addr="$(_sys_ip)"
+    cpu_pct="$(_cpu_pct)"
+    set -- $(_mem_info); mem="$1"; ram_used="$2"; ram_total="$3"
+    total_akun=$(( $(rz_count ssh) + $(rz_count vmess) + $(rz_count vless) + $(rz_count trojan) + $(rz_count shadowsocks) + $(rz_count hysteria2) ))
+    on_count="$(_svc_on_count)"
+    _m="$(_vnstat_month 2>/dev/null)"
+    if [ -n "$_m" ]; then
+        set -- $_m; month_total="$5 $6"
+    else
+        month_total="-"
+    fi
+
+    _nx_top
+    _nx_banner
+    _nx_mid
+    _nx_numboxes "$cpu_pct%" "CPU" "$mem%" "RAM" "$total_akun" "AKUN" "$on_count/9" "ON"
+    _nx_div
+    _nx_kv "IP" "$ip_addr" "$BLUE"
+    _nx_kv "DOMAIN" "$domain" "$BLUE"
+    _nx_kv "TRAFFIC" "$month_total / bln"
+    _nx_kv "UPTIME" "$(_sys_uptime)"
+    _nx_bot
+}
+
+# Gaya BAR BESAR (gaya 30): bar progres raksasa CPU/RAM/DISK,
+# lalu info kunci, traffic, dan grid service.
+_show_bar_besar() {
+    _nx_set_width
+    clear
+    local domain ip_addr isp city
+    local cpu_pct mem ram_used ram_total disk_pct disk_used disk_total
+    local month_rx month_tx month_total day_rx day_tx day_total rate
+    local mon_name day_name _m _d
+    local st_xray st_nginx st_sshws st_drop st_stun st_udpgw st_slow st_stat st_api
+
+    domain="$(rz_domain 2>/dev/null || echo "-")"
+    ip_addr="$(_sys_ip)"
+    isp="$(rz_isp 2>/dev/null || echo "-")"
+    city="$(rz_city 2>/dev/null || echo "-")"
+    cpu_pct="$(_cpu_pct)"
+    set -- $(_mem_info); mem="$1"; ram_used="$2"; ram_total="$3"
+    set -- $(_disk_info); disk_pct="$1"; disk_used="$2"; disk_total="$3"
+
+    _nx_top
+    _nx_banner
+    _nx_mid
+    _nx_bigbar "CPU" "$cpu_pct" "$(nproc 2>/dev/null || echo 1) core"
+    _nx_bigbar "RAM" "$mem" "$ram_used/$ram_total"
+    _nx_bigbar "DISK" "$disk_pct" "$disk_used/$disk_total"
+    _nx_div
+    _nx_kv "OS" "$(_sys_os)"
+    _nx_kv "CITY" "$city"
+    _nx_kv "ISP" "$isp"
+    _nx_kv "IP" "$ip_addr" "$BLUE"
+    _nx_kv "DOMAIN" "$domain" "$BLUE"
+    _nx_kv "UPTIME" "$(_sys_uptime)"
+    _nx_div
+    mon_name=$(LC_ALL=C date +%B); day_name=$(LC_ALL=C date +%A)
+    _m="$(_vnstat_month 2>/dev/null)"
+    if [ -n "$_m" ]; then
+        set -- $_m; month_rx="$1 $2"; month_tx="$3 $4"; month_total="$5 $6"
+    else
+        month_rx="-"; month_tx="-"; month_total="-"
+    fi
+    _d="$(_vnstat_day 2>/dev/null)"
+    if [ -n "$_d" ]; then
+        set -- $_d; day_rx="$1 $2"; day_tx="$3 $4"; day_total="$5 $6"
+    else
+        day_rx="-"; day_tx="-"; day_total="-"
+    fi
+    rate="$(_traffic_rate)"
+    _nx_kv "MONTH" "$month_total   [$mon_name]"
+    _nx_kv "RX" "$month_rx"
+    _nx_kv "TX" "$month_tx"
+    _nx_kv "DAY" "$day_total   [$day_name]"
+    _nx_kv "RX" "$day_rx"
+    _nx_kv "TX" "$day_tx"
+    _nx_kv "TRAFFIC" "$rate kbit/s"
+    _nx_div
+    set -- $(_svc_states)
+    st_xray="$1"; st_nginx="$2"; st_sshws="$3"; st_drop="$4"; st_stun="$5"
+    st_udpgw="$6"; st_slow="$7"; st_stat="$8"; st_api="$9"
+    _nx_grid_row "XRAY" "$st_xray" "NGINX" "$st_nginx" "SSH-WS" "$st_sshws"
+    _nx_grid_row "DROPBEAR" "$st_drop" "STUNNEL" "$st_stun" "UDPGW" "$st_udpgw"
+    _nx_grid_row "SLOWDNS" "$st_slow" "STATUS" "$st_stat" "API" "$st_api"
+    _nx_bot
+}
+
+# Tampilkan status sesuai gaya aktif (default klasik).
+show_status() {
+    case "$(_rz_gaya_current)" in
+        ringkas)   _show_ringkas ;;
+        bar-besar) _show_bar_besar ;;
+        *)         _show_klasik ;;
+    esac
 }
 
 _menu_item() {
@@ -739,6 +962,55 @@ theme_menu() {
     done
 }
 
+# Menu ganti gaya layout (3 gaya). Menyimpan pilihan ke
+# /etc/xray/gaya; menu utama langsung memakai gaya baru.
+gaya_menu() {
+    local cur g desc
+    while true; do
+        _nx_set_width
+        clear
+        cur="$(_rz_gaya_current)"
+        _nx_top
+        _nx_center "PILIH GAYA MENU" "$BLUE"
+        _nx_mid
+        _nx_kv "Gaya aktif" "$cur"
+        _nx_bot
+        echo
+        for i in 1 2 3; do
+            case "$i" in
+                1) g="klasik"; desc="Kotak biru, info lengkap (bawaan)" ;;
+                2) g="ringkas"; desc="Angka besar, ringkas (gaya 35)" ;;
+                3) g="bar-besar"; desc="Bar progres raksasa (gaya 30)" ;;
+            esac
+            if [ "$g" = "$cur" ]; then
+                _menu_item "$i" "$g  [AKTIF] - $desc"
+            else
+                _menu_item "$i" "$g - $desc"
+            fi
+        done
+        _menu_item "0" "Kembali"
+        echo
+        printf '%bPilih gaya [1-3/0]: %b' "$CYAN" "$RESET"
+        read -r pil
+        case "$pil" in
+            1) g="klasik" ;;
+            2) g="ringkas" ;;
+            3) g="bar-besar" ;;
+            0|x|X) return ;;
+            *) echo -e "${RED}Pilihan tidak valid.${RESET}"; sleep 1; continue ;;
+        esac
+        if mkdir -p "$(dirname "$RZ_GAYA_FILE")" 2>/dev/null && printf '%s\n' "$g" > "$RZ_GAYA_FILE" 2>/dev/null; then
+            echo
+            echo -e "${GREEN}Gaya diganti ke: $g${RESET}"
+            echo "Menu utama langsung memakai gaya baru."
+        else
+            echo -e "${RED}Gagal menyimpan gaya (perlu akses tulis ke $RZ_GAYA_FILE).${RESET}"
+        fi
+        read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+        echo
+    done
+}
+
 main_menu() {
     while true; do
         show_status
@@ -748,7 +1020,8 @@ main_menu() {
         _nx_menu_row "02" "VMESS" "06" "FEATURES"
         _nx_menu_row "03" "VLESS" "07" "STATUS & RESTART"
         _nx_menu_row "04" "TROJAN" "08" "HYSTERIA2"
-        _nx_menu_row "09" "TEMA TAMPILAN" "00" "EXIT"
+        _nx_menu_row "09" "TEMA TAMPILAN" "10" "GAYA MENU"
+        _nx_menu_row "00" "EXIT" "" ""
         _nx_bot
         echo
         printf '%bROODYZAIN  •  t.me/Uudhh_bot%b\n' "$DIM" "$RESET"
@@ -765,6 +1038,7 @@ main_menu() {
             7|07) service_menu ;;
             8|08) rz_run menuhysteria2 ;;
             9|09) theme_menu ;;
+            10) gaya_menu ;;
             0|00|x|X)
                 echo
                 echo -e "${GREEN}Terima kasih. Ketik 'menu' untuk membuka panel lagi.${RESET}"
