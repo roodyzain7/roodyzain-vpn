@@ -524,3 +524,35 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   xray bila config ADA port 53; restart slowdns bila unit ada)
   tidak berubah. Teruji mock 10/10: fresh VPS, legacy DNSTT rusak,
   unit ada tapi service mati.
+
+- `fix` bisa install binary SlowDNS bila belum terpasang (14 Des 2026,
+  permintaan pemilik "kasih fix yang bisa install binary itu"): tidak
+  ada rilis publik dnstt-server 1FTunnel (hanya aplikasi Android) —
+  binary harus dari salinan pemilik sendiri. Solusi: kedua binary
+  di-host di sg1 lewat nginx mengikuti pola `/vps-manager.sh`
+  (location `alias` di /etc/nginx/conf.d/vps-manager.conf, path acak
+  `dl-<24 hex>`), dan `fix` mengunduhnya bila SlowDNS "belum
+  terpasang" (mode interaktif saja): URL default SUDAH di dalam
+  script (keputusan pemilik 14 Des 2026 — install langsung tanpa
+  tempel URL / hafal apa pun; konsekuensinya siapa pun yang baca
+  repo publik bisa unduh binary-nya dari sg1), bisa di-override env
+  `RZ_SLOWDNS_DL_URL` / file simpanan `/etc/xray/slowdns-dl-url`
+  (mode 600, ditulis setelah sekali unduh berhasil). Bila unduhan
+  default gagal, `fix` tanya sekali URL lain (EOF = batal, pola
+  `read ... || var=""`). Unduhan ke
+  /tmp pakai `curl --max-time 120`, SHA-256 dnstt-server HARUS cocok
+  (f23b4453..., konstanta `DNSTT_SHA256` di fix) — tidak cocok =
+  ditolak, tidak ada yang dipasang. Sukses -> salin ke
+  /root/slowdns-1ftunnel/dnstt-server + /root/slowdns/slowdns,
+  jalankan `install-slowdns-1ftunnel --auto` dengan output ditangkap
+  ke /tmp/rz-slowdns-install.log (supaya `clear` di akhir installer
+  tidak menghapus laporan fix), tampilkan public key bila FIXED.
+  Mode `--auto` (cron) JANGAN PERNAH unduh/pasang diam-diam — hanya
+  laporkan BELUM TERPASANG. Teruji mock 30/30 (10 lama + 20 baru:
+  URL default otomatis -> FIXED + public key + URL diingat; default
+  gagal + URL lain ditempel -> FIXED; default gagal + EOF -> batal
+  tanpa pasang; SHA salah -> ditolak + installer tidak jalan;
+  --auto -> tidak unduh).
+  PELAJARAN mock: harness harus tutup stdin (`</dev/null`) untuk
+  skenario tanpa input — stdin runtime yang terbuka bikin `read`
+  menggantung selamanya; hanya skenario D2 yang kirim URL lewat pipe.
