@@ -1,12 +1,13 @@
-# SlowDNS cara sg1 — template service + installer otomatis
+# SlowDNS cara sg1 — template service + binary bundel + installer otomatis
 
 Desain ini live di VPS 126 sejak 11 Des 2026 (VLESS/VMess/Trojan +
 SSH lewat SlowDNS). Installer otomatisnya ada di
 `project/install-slowdns-1ftunnel` (FITUR 1, 12 Des 2026) — dipanggil
-setup.sh di akhir instalasi (Section 15b, bila binary sudah disalin
-operator) dan bisa dijalankan ulang dari menu Features [16].
-Fresh install dari repo TANPA binary operator tetap jalan — SlowDNS
-hanya dilewati dengan peringatan, lalu bisa dipasang belakangan.
+setup.sh di akhir instalasi (Section 15b) dan bisa dijalankan ulang
+dari menu Features [16]. Sejak 14 Des 2026 binary-nya dibundel di
+repo (lihat di bawah), jadi fresh install dari repo langsung memasang
+SlowDNS tanpa salin manual / tanpa bergantung ke VPS lain. `fix` juga
+memakai installer ini bila SlowDNS belum terpasang.
 
 ## Arsitektur
 
@@ -30,27 +31,38 @@ Xray: vless-slowdns 10086, vmess-slowdns 10087, trojan-slowdns 10088,
 - `__RZ_DOMAIN__` — domain utama VPS, mis. `id.roodyzain.web.id`.
   Domain 1FTunnel diturunkan darinya: `x1ft.<domain>`, `ns1ft.<domain>`.
 
-## Binary — TIDAK dibundel di repo (lisensi NEXUS)
+## Binary — dibundel di repo sebagai base64 (keputusan pemilik 14 Des 2026)
 
-- `dnstt-server` (1FTunnel): operator menyalin sendiri dari VPS
-  NEXUS-nya ke `/root/slowdns-1ftunnel/dnstt-server`.
-  SHA-256 yang dipakai 11 Des 2026:
-  `f23b4453a07c128f130e3a01ad01bf63b172897ffa72f9df9a951f930c331b24`
-  (v1.20260501.0+sc-fast28). Verifikasi SHA sebelum memasang.
-- `slowdns` (Go, HC loopback): ke `/root/slowdns/slowdns`.
+Mengikuti pola binary Xray custom (`fodder/xray/xray-dnstt.b64.part*`):
+kedua binary dipecah jadi bagian base64 di folder ini, installer
+merangkainya bila binary belum ada dan memverifikasi SHA-256 sebelum
+memakai. setup.sh Section 15b menyalin template + bagian bundel ke
+`/usr/share/roodyzain/slowdns-1ftunnel/` supaya `fix` / menu
+Features [16] bisa memasang ulang tanpa repo lokal.
+
+- `dnstt-server` (1FTunnel v1.20260501.0+sc-fast28):
+  `dnstt-server.b64.part00`–`part02` -> `/root/slowdns-1ftunnel/dnstt-server`.
+  SHA-256: `f23b4453a07c128f130e3a01ad01bf63b172897ffa72f9df9a951f930c331b24`.
+- `slowdns` (Go, HC loopback):
+  `slowdns.b64.part00` -> `/root/slowdns/slowdns`.
+  SHA-256: `4a455c89e219cc7d045beaf425f3870a023056bbe593aeb9be55f2f2948f98b7`.
+- Salin manual kedua binary ke path tujuan tetap bisa (cadangan bila
+  bagian bundel tidak ada) — SHA-256 keduanya tetap diverifikasi,
+  binary yang tidak cocok ditolak.
 - Keypair FRESH per VPS (jangan salin private key dari VPS lain):
   `dnstt-server -gen-key -privkey-file server.key -pubkey-file server.pub`
   untuk 1FTunnel, dan cara yang sama untuk slowdns HC (keypair terpisah).
   Public key dibaca output akun dari file `.pub` — JANGAN hardcode,
   JANGAN baca `.key`.
 
-## Prasyarat manual (sampai installer dibangun)
+## Prasyarat manual (bila tidak pakai installer)
 
 1. `apt install sslh`; pindah Dropbear internal 127.0.0.1:2222 ->
    127.0.0.1:2223 (di `/etc/default/dropbear`, `DROPBEAR_EXTRA_ARGS`).
 2. sslh listen 127.0.0.1:2222: SSH -> 127.0.0.1:2223,
    selain SSH -> 127.0.0.1:10089.
-3. Salin kedua binary + buat keypair fresh (lihat di atas).
+3. Rangkai kedua binary dari bagian bundel + buat keypair fresh
+   (lihat di atas).
 4. Salin kedua service dari folder ini ke
    `/etc/systemd/system/`, ganti placeholder, `daemon-reload`,
    `enable --now` keduanya.
@@ -60,12 +72,12 @@ Xray: vless-slowdns 10086, vmess-slowdns 10087, trojan-slowdns 10088,
 6. `setslowdns` mengganti domain HC di kedua service (bukan di
    config Xray lagi).
 
-## Yang masih perlu dibangun
+## Yang sudah selesai
 
-- (SELESAI 12 Des 2026) Installer otomatis untuk langkah 1–4 di atas:
-  `project/install-slowdns-1ftunnel` (+ menu Features [16]).
-  Snippet integrasi setup.sh (Section 15b) + entri menu ada di laporan
-  FITUR 1 — diterapkan koordinator, bukan di commit ini.
-- Catat SHA-256 binary slowdns Go (HC loopback) di repo — saat ini
-  installer hanya memeriksa binary itu ada + bisa dieksekusi, tidak
-  memverifikasi checksum-nya (SHA-nya tidak tercatat di mana pun).
+- (12 Des 2026) Installer otomatis langkah 1–4:
+  `project/install-slowdns-1ftunnel` (+ menu Features [16] +
+  setup.sh Section 15b).
+- (14 Des 2026) Binary dibundel di repo (base64 dipecah bagian,
+  pola Xray) + SHA-256 slowdns Go dicatat dan diverifikasi.
+  `fix` memasang SlowDNS lewat installer ini bila belum terpasang
+  (unduhan sg1 hanya cadangan install lama tanpa bagian bundel).

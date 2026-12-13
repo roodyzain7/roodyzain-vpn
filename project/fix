@@ -104,12 +104,14 @@ _slowdns_never_installed() {
 # cocok DITOLAK, jangan dipakai.
 DNSTT_SHA256="${RZ_DNSTT_SHA256:-f23b4453a07c128f130e3a01ad01bf63b172897ffa72f9df9a951f930c331b24}"
 
-# URL default download binary SlowDNS (di-host di sg1, path acak).
-# Ada di repo publik — siapa pun yang baca repo bisa unduh binary-nya
-# dari sg1 (keputusan pemilik 14 Des 2026: install langsung dari
-# dalam script, tanpa tempel URL / hafal apa pun). Prioritas URL:
-# env RZ_SLOWDNS_DL_URL > file simpanan /etc/xray/slowdns-dl-url
-# (mode 600, ditulis setelah sekali unduh berhasil) > default ini.
+# URL cadangan download binary SlowDNS (di-host di sg1, path acak) —
+# hanya untuk install lama yang belum punya bagian bundel repo.
+# Jalur utama: installer merangkai binary dari bundel repo
+# (fodder/slowdns-1ftunnel/*.b64.part*, keputusan pemilik 14 Des
+# 2026 — install mandiri tanpa salin manual / tempel URL). Prioritas
+# URL: env RZ_SLOWDNS_DL_URL > file simpanan
+# /etc/xray/slowdns-dl-url (mode 600, ditulis setelah sekali unduh
+# berhasil) > default ini.
 SLOWDNS_DL_URL_DEFAULT="${RZ_SLOWDNS_DL_URL_DEFAULT:-https://sg1.roodyzain.web.id/dl-db293f28440255b2b1300384}"
 _slowdns_dl_url() {
     local u="${RZ_SLOWDNS_DL_URL:-}"
@@ -164,15 +166,9 @@ _slowdns_fetch_binaries() {
     return 0
 }
 
-# Unduh binary dari $1 + jalankan installer + verifikasi ON.
-# 0 bila SLOWDNS jadi FIXED (dan baris FIXED sudah ditampilkan).
-_slowdns_install_from_url() {
-    local url="$1"
-    if ! _slowdns_fetch_binaries "$url"; then
-        return 1
-    fi
-    printf '%s\n' "$url" > "$RZ_XRAY_DIR/slowdns-dl-url" 2>/dev/null \
-        && chmod 600 "$RZ_XRAY_DIR/slowdns-dl-url" 2>/dev/null || true
+# Jalankan installer + verifikasi ON (binary dirangkai dari bundel
+# repo di dalam installer). 0 bila SLOWDNS jadi FIXED.
+_slowdns_run_installer() {
     if ! type install-slowdns-1ftunnel >/dev/null 2>&1; then
         echo -e "    ${RED}install-slowdns-1ftunnel tidak ditemukan di VPS ini.${RESET}"
         return 1
@@ -190,9 +186,21 @@ _slowdns_install_from_url() {
         FIXED_LIST="$FIXED_LIST SLOWDNS"
         return 0
     fi
-    echo "    Install SlowDNS gagal — lihat /tmp/rz-slowdns-install.log:"
+    echo "    Install SlowDNS belum berhasil — lihat /tmp/rz-slowdns-install.log:"
     tail -8 /tmp/rz-slowdns-install.log 2>/dev/null | sed 's/^/    /'
     return 1
+}
+
+# Unduh binary dari $1 (cadangan install lama tanpa bundel repo),
+# lalu jalankan installer. 0 bila SLOWDNS jadi FIXED.
+_slowdns_install_from_url() {
+    local url="$1"
+    if ! _slowdns_fetch_binaries "$url"; then
+        return 1
+    fi
+    printf '%s\n' "$url" > "$RZ_XRAY_DIR/slowdns-dl-url" 2>/dev/null \
+        && chmod 600 "$RZ_XRAY_DIR/slowdns-dl-url" 2>/dev/null || true
+    _slowdns_run_installer
 }
 
 # Unit systemd ada atau tidak (berlaku untuk unit biasa maupun
@@ -455,36 +463,41 @@ if [ "$SLOWDNS_BAD" -eq 1 ]; then
             fi
         elif _slowdns_never_installed; then
             # Fresh install: SlowDNS belum pernah terpasang. Mode
-            # interaktif: unduh binary LANGSUNG dari URL default
-            # (sg1, sudah di dalam script — tidak perlu tempel /
-            # hafal apa pun), lalu jalankan installer. Bila unduhan
-            # default gagal, tanya sekali URL lain; bila batal/gagal
-            # juga, tampilkan cara manual. Mode --auto (cron):
-            # JANGAN unduh/pasang diam-diam, hanya laporkan.
+            # interaktif: jalankan installer (binary dirangkai dari
+            # bundel repo — tidak perlu jaringan / salin manual /
+            # tempel URL). Bila itu gagal (install lama tanpa bagian
+            # bundel), unduh binary dari URL cadangan sg1; bila gagal
+            # juga, tanya sekali URL lain; terakhir tampilkan cara
+            # manual. Mode --auto (cron): JANGAN install/unduh
+            # diam-diam, hanya laporkan.
             _slowdns_installed=0
             if [ "$AUTO_MODE" -eq 0 ]; then
-                _dl_url="$(_slowdns_dl_url)"
-                if [ -n "$_dl_url" ] && _slowdns_install_from_url "$_dl_url"; then
+                if _slowdns_run_installer; then
                     _slowdns_installed=1
-                elif [ -n "$_dl_url" ]; then
-                    # Unduhan default gagal — tanya sekali URL lain.
-                    printf '    Unduh dari URL default gagal.\n'
-                    printf '    Tempel URL download binary SlowDNS lain (kosongkan = batal): '
-                    _dl_url=""
-                    read -r _dl_url || _dl_url=""
-                    _dl_url="$(printf '%s' "$_dl_url" | tr -d '[:space:]')"
+                else
+                    _dl_url="$(_slowdns_dl_url)"
                     if [ -n "$_dl_url" ] && _slowdns_install_from_url "$_dl_url"; then
                         _slowdns_installed=1
+                    elif [ -n "$_dl_url" ]; then
+                        # Unduhan cadangan gagal — tanya sekali URL lain.
+                        printf '    Unduh dari URL cadangan gagal.\n'
+                        printf '    Tempel URL download binary SlowDNS lain (kosongkan = batal): '
+                        _dl_url=""
+                        read -r _dl_url || _dl_url=""
+                        _dl_url="$(printf '%s' "$_dl_url" | tr -d '[:space:]')"
+                        if [ -n "$_dl_url" ] && _slowdns_install_from_url "$_dl_url"; then
+                            _slowdns_installed=1
+                        fi
                     fi
                 fi
             fi
             if [ "$_slowdns_installed" -eq 0 ]; then
                 _report_line "SLOWDNS (UDP 53)" "BELUM TERPASANG (bukan rusak)" "$YELLOW"
-                echo "    Binary dnstt-server + slowdns Go belum ada di VPS ini."
-                echo "    Salin dnstt-server ke /root/slowdns-1ftunnel/dnstt-server"
-                echo "    dan slowdns Go ke /root/slowdns/slowdns, lalu jalankan:"
+                echo "    Binary tidak bisa dirangkai dari bundel repo dan unduhan"
+                echo "    cadangan juga gagal. Salin manual dnstt-server ke"
+                echo "    /root/slowdns-1ftunnel/dnstt-server dan slowdns Go ke"
+                echo "    /root/slowdns/slowdns, lalu jalankan:"
                 echo "      install-slowdns-1ftunnel   (atau menu Features [16])"
-                echo "    Atau jalankan fix lagi dan tempel URL download lain saat ditanya."
                 FAILED=$((FAILED + 1))
                 FAILED_LIST="$FAILED_LIST SLOWDNS"
             fi

@@ -19,11 +19,15 @@
 #   dokodemo-door 10089 — SUDAH ada di template fodder/xray/xray.json,
 #   installer ini TIDAK menambah inbound Xray, hanya memverifikasi.
 #
-# Prasyarat (operator, SEBELUM menjalankan script ini / setup.sh):
-#   Salin binary dnstt-server 1FTunnel (lisensi NEXUS, TIDAK dibundel
-#   di repo) ke /root/slowdns-1ftunnel/dnstt-server, dan binary slowdns
-#   Go (HC loopback) ke /root/slowdns/slowdns. SHA-256 dnstt-server
-#   diverifikasi sebelum dipakai (lihat DNSTT_SHA256 di bawah).
+# Binary dnstt-server 1FTunnel + slowdns Go DIBUNDEL di repo sebagai
+# base64 dipecah bagian (fodder/slowdns-1ftunnel/*.b64.part*),
+# mengikuti pola binary Xray custom (keputusan pemilik 14 Des 2026 —
+# install mandiri tanpa salin manual / tanpa bergantung ke VPS lain).
+# Installer merangkai bagian-bagian itu bila binary belum ada,
+# memverifikasi SHA-256 kedua binary sebelum memakai (lihat
+# DNSTT_SHA256 + SLOWDNS_SHA256 di bawah). Salin manual ke
+# /root/slowdns-1ftunnel/dnstt-server + /root/slowdns/slowdns tetap
+# bisa (cadangan bila bagian bundel tidak ada).
 #
 # Mode pakai:
 #   install-slowdns-1ftunnel                 # interaktif (menu/terminal)
@@ -32,8 +36,9 @@
 #     Domain di --auto dari env RZ_SLOWDNS_DOMAIN / RZ_DOMAIN, lalu
 #     fallback ke /etc/xray/slowdns-domain dan /etc/xray/domain.
 #
-# Perilaku bila binary belum ada / SHA tidak cocok: SlowDNS DILEWATI
-# dengan peringatan JELAS, exit 0 — instalasi utama tetap jalan.
+# Perilaku bila binary belum ada DAN bagian bundel tidak ada / SHA
+# tidak cocok: SlowDNS DILEWATI dengan peringatan JELAS, exit 0 —
+# instalasi utama tetap jalan.
 # SlowDNS bisa dipasang belakangan lewat menu Features [16].
 # Keypair FRESH per VPS (dnstt-server -gen-key + slowdns -gen-key,
 # masing-masing dengan -privkey-file server.key -pubkey-file server.pub);
@@ -70,9 +75,9 @@ TEMPLATE_DIR="${RZ_SLOWDNS_TEMPLATE_DIR:-}"
 # (v1.20260501.0+sc-fast28). Bila binary di VPS berbeda versi, SHA di
 # sini HARUS diupdate setelah diverifikasi sumbernya — jangan asal ganti.
 DNSTT_SHA256="${RZ_DNSTT_SHA256:-f23b4453a07c128f130e3a01ad01bf63b172897ffa72f9df9a951f930c331b24}"
-# KEKURANGAN TERBUKA: SHA-256 binary slowdns Go (HC loopback) TIDAK
-# tercatat di repo — installer hanya memeriksa binary itu ada dan bisa
-# dieksekusi, TIDAK memverifikasi checksum-nya.
+# SHA-256 binary slowdns Go (HC loopback) — dicatat 14 Des 2026 saat
+# binary dibundel ke repo (sebelumnya kekurangan terbuka: tidak tercatat).
+SLOWDNS_SHA256="${RZ_SLOWDNS_SHA256:-4a455c89e219cc7d045beaf425f3870a023056bbe593aeb9be55f2f2948f98b7}"
 
 RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
@@ -157,6 +162,43 @@ cari_template_dir() {
     return 1
 }
 
+# Rangkai binary dari bagian base64 bundel repo (pola Xray custom):
+#   $1 = nama dasar bagian (dnstt-server / slowdns)
+#   $2 = SHA-256 yang diharapkan
+#   $3 = path tujuan binary
+# 0 = binary terpasang + SHA cocok; 1 = bagian tidak ada / SHA salah.
+# Bagian bundel ada di folder yang sama dengan template service
+# (fodder/slowdns-1ftunnel/ di repo, /usr/share/roodyzain/
+# slowdns-1ftunnel/ setelah setup.sh menyalinnya).
+rakit_binary_bundle() {
+    local nama="$1" sha="$2" tujuan="$3" dir tmp aktual
+    dir="$(cari_template_dir)" || return 1
+    ls "$dir/$nama.b64.part"* >/dev/null 2>&1 || return 1
+    tmp="$(mktemp /tmp/rz-$nama.XXXXXX 2>/dev/null)" || return 1
+    echo "  Merangkai binary $nama dari bundel repo ($dir) ..."
+    if ! cat "$dir/$nama.b64.part"* | base64 -d > "$tmp" 2>/dev/null; then
+        echo -e "${RED}GAGAL merangkai binary $nama (base64 rusak).${RESET}"
+        rm -f "$tmp"
+        return 1
+    fi
+    aktual="$(sha256sum "$tmp" 2>/dev/null | awk '{print $1}')"
+    if [ "$aktual" != "$sha" ]; then
+        echo -e "${RED}SHA-256 binary $nama hasil rakitan TIDAK COCOK — ditolak.${RESET}"
+        echo "  Diharapkan: $sha"
+        echo "  Ditemukan : ${aktual:-"(gagal hitung)"}"
+        rm -f "$tmp"
+        return 1
+    fi
+    mkdir -p "$(dirname "$tujuan")" || { rm -f "$tmp"; return 1; }
+    if install -m 755 "$tmp" "$tujuan"; then
+        rm -f "$tmp"
+        echo -e "  ${GREEN}Binary $nama terpasang dari bundel repo (SHA-256 cocok).${RESET}"
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
 # Buat keypair fresh bila belum ada (JANGAN timpa yang sudah ada —
 # public key lama sudah dipakai klien). $1=binary $2=dir $3=nama.
 buat_keypair() {
@@ -233,9 +275,9 @@ case "${1:-}" in
         echo "  --auto        : non-interaktif, domain dari env RZ_SLOWDNS_DOMAIN /"
         echo "                  RZ_DOMAIN atau file /etc/xray/slowdns-domain dan"
         echo "                  /etc/xray/domain (dipakai setup.sh)"
-        echo "  Binary dnstt-server + slowdns Go harus sudah disalin operator"
-        echo "  ke /root/slowdns-1ftunnel/dnstt-server dan /root/slowdns/slowdns"
-        echo "  SEBELUM menjalankan installer ini."
+        echo "  Binary dnstt-server + slowdns Go dibundel di repo (base64"
+        echo "  fodder/slowdns-1ftunnel/*.b64.part*) dan dirangkai otomatis"
+        echo "  bila belum ada; SHA-256 keduanya diverifikasi."
         exit 0
         ;;
 esac
@@ -260,9 +302,9 @@ if [ "$AUTO" != "1" ]; then
     echo "  Domain utama saat ini : ${DOMAIN:-"(belum ada)"}"
     echo "  Domain HC saat ini    : ${HC_DOMAIN:-"(belum ada)"}"
     echo
-    echo "  Syarat: kedua binary di atas HARUS sudah disalin operator ke VPS"
-    echo "  ini (lisensi NEXUS, tidak dibundel repo). Bila belum ada,"
-    echo "  installer hanya memberi peringatan dan berhenti (exit 0)."
+    echo "  Binary dibundel di repo — bila belum ada, installer merangkainya"
+    echo "  otomatis dari bagian base64 (SHA-256 diverifikasi). Bila bagian"
+    echo "  bundel tidak ada, installer memberi peringatan dan berhenti (exit 0)."
     echo
     if [ -z "$HC_DOMAIN" ]; then
         read -r -p "Domain SlowDNS HC (mis. slow-id.roodyzain.web.id): " HC_DOMAIN
@@ -316,22 +358,27 @@ X1FT_DOMAIN="$(derive_prefixed x1ft "$DOMAIN")"
 NS1FT_DOMAIN="$(derive_prefixed ns1ft "$DOMAIN")"
 
 # ==================================================================
-# LANGKAH 1 — Cek binary + SHA. Bila tidak lolos: LEWATI (exit 0),
-# instalasi utama tetap jalan; SlowDNS bisa dipasang belakangan.
+# LANGKAH 1 — Cek binary + SHA (rakit dari bundel repo bila belum
+# ada). Bila tidak lolos: LEWATI (exit 0), instalasi utama tetap
+# jalan; SlowDNS bisa dipasang belakangan.
 # ==================================================================
 lewati() {
     echo -e "${YELLOW}============================================================${RESET}"
     echo -e "${YELLOW}SLOWDNS 1FTUNNEL DILEWATI — instalasi utama tetap jalan.${RESET}"
     echo -e "${YELLOW}$1${RESET}"
-    echo -e "${YELLOW}Pasang belakangan lewat menu Features [16] setelah binary disalin.${RESET}"
+    echo -e "${YELLOW}Pasang belakangan lewat menu Features [16].${RESET}"
     echo -e "${YELLOW}============================================================${RESET}"
     exit 0
 }
 
 if [ ! -x "$DNSTT_BIN" ]; then
+    rakit_binary_bundle dnstt-server "$DNSTT_SHA256" "$DNSTT_BIN" || true
+fi
+if [ ! -x "$DNSTT_BIN" ]; then
     lewati "Binary dnstt-server tidak ditemukan / tidak bisa dieksekusi: $DNSTT_BIN
-  Operator harus menyalin sendiri binary dnstt-server 1FTunnel
-  (lisensi NEXUS) ke $DNSTT_BIN sebelum install."
+  Bagian bundel (dnstt-server.b64.part*) juga tidak ditemukan, jadi
+  tidak bisa dirangkai otomatis. Salin manual binary dnstt-server
+  1FTunnel ke $DNSTT_BIN, lalu pasang ulang."
 fi
 
 SHA_AKTUAL="$(sha256sum "$DNSTT_BIN" 2>/dev/null | awk '{print $1}')"
@@ -339,15 +386,29 @@ if [ "$SHA_AKTUAL" != "$DNSTT_SHA256" ]; then
     lewati "SHA-256 dnstt-server TIDAK COCOK — binary ditolak (bukan binary yang diharapkan).
   Diharapkan: $DNSTT_SHA256
   Ditemukan : ${SHA_AKTUAL:-"(gagal hitung)"}
-  Salin binary dnstt-server 1FTunnel v1.20260501.0+sc-fast28 yang benar, lalu pasang ulang."
+  Hapus $DNSTT_BIN lalu pasang ulang (dirangkai dari bundel repo), atau
+  salin binary dnstt-server 1FTunnel v1.20260501.0+sc-fast28 yang benar."
 fi
 echo -e "${GREEN}Binary dnstt-server OK (SHA-256 cocok).${RESET}"
 
 if [ ! -x "$HC_BIN" ]; then
-    lewati "Binary slowdns Go (HC loopback) tidak ditemukan / tidak bisa dieksekusi: $HC_BIN
-  Operator harus menyalin sendiri binary slowdns Go ke $HC_BIN sebelum install."
+    rakit_binary_bundle slowdns "$SLOWDNS_SHA256" "$HC_BIN" || true
 fi
-echo -e "${YELLOW}PERHATIAN: SHA-256 binary slowdns Go tidak tercatat di repo — hanya dicek ada + bisa dieksekusi.${RESET}"
+if [ ! -x "$HC_BIN" ]; then
+    lewati "Binary slowdns Go (HC loopback) tidak ditemukan / tidak bisa dieksekusi: $HC_BIN
+  Bagian bundel (slowdns.b64.part*) juga tidak ditemukan, jadi tidak
+  bisa dirangkai otomatis. Salin manual binary slowdns Go ke
+  $HC_BIN, lalu pasang ulang."
+fi
+SHA_HC="$(sha256sum "$HC_BIN" 2>/dev/null | awk '{print $1}')"
+if [ "$SHA_HC" != "$SLOWDNS_SHA256" ]; then
+    lewati "SHA-256 slowdns Go TIDAK COCOK — binary ditolak (bukan binary yang diharapkan).
+  Diharapkan: $SLOWDNS_SHA256
+  Ditemukan : ${SHA_HC:-"(gagal hitung)"}
+  Hapus $HC_BIN lalu pasang ulang (dirangkai dari bundel repo), atau
+  salin binary slowdns Go yang benar."
+fi
+echo -e "${GREEN}Binary slowdns Go OK (SHA-256 cocok).${RESET}"
 
 # ==================================================================
 # LANGKAH 2 — sslh (apt, non-interaktif).

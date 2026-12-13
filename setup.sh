@@ -1046,17 +1046,20 @@ fi
 ok "Semua service berjalan."
 
 # ------------------------------------------------------------------
-# 15b. SlowDNS 1FTunnel (opsional, best-effort — butuh binary operator)
+# 15b. SlowDNS 1FTunnel (opsional, best-effort — binary dibundel repo)
 # ------------------------------------------------------------------
 judul "SlowDNS 1FTunnel (opsional)"
 
-# Template service disalin ke /usr/share/roodyzain supaya installer
-# bisa dipanggil ulang dari menu (Features [16]) setelah instalasi.
+# Template service + bagian bundel binary (base64) disalin ke
+# /usr/share/roodyzain supaya installer bisa dipanggil ulang dari
+# menu (Features [16]) / fix setelah instalasi, tanpa repo lokal.
 mkdir -p /usr/share/roodyzain/slowdns-1ftunnel
 cp "${REPO_DIR}/fodder/slowdns-1ftunnel/"*.service /usr/share/roodyzain/slowdns-1ftunnel/ 2>/dev/null || true
+cp "${REPO_DIR}/fodder/slowdns-1ftunnel/"*.b64.part* /usr/share/roodyzain/slowdns-1ftunnel/ 2>/dev/null || true
 
-# Bila binary dnstt-server belum disalin operator, installer LEWATI
-# SlowDNS dengan peringatan (exit 0) — instalasi utama tetap jalan.
+# Binary dirangkai installer dari bundel repo (SHA-256 diverifikasi).
+# Bila bagian bundel tidak ada, installer LEWATI SlowDNS dengan
+# peringatan (exit 0) — instalasi utama tetap jalan.
 if [ -x /usr/bin/install-slowdns-1ftunnel ]; then
     RZ_SLOWDNS_DOMAIN="$DOMAIN_DNSTT" RZ_DOMAIN="$DOMAIN" \
         /usr/bin/install-slowdns-1ftunnel --auto \

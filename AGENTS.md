@@ -39,11 +39,17 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   Go 127.0.0.1:5301, sslh 127.0.0.1:2222 (SSH -> Dropbear 2223,
   lain -> mux 10089), Xray inbound `vless/vmess/trojan-slowdns`
   (10086/10087/10088) + `slowdns-mux` dokodemo-door (10089, sniffing).
-  Binary dnstt-server + slowdns Go TIDAK dibundel ke repo (lisensi
-  NEXUS); operator menyalin sendiri dari VPS NEXUS-nya, installer
-  memverifikasi SHA-256. Template service ada di
-  `fodder/slowdns-1ftunnel/`; installer otomatisnya BELUM dibangun
-  (fresh install dari repo belum memasang dnstt-server/sslh).
+  Binary dnstt-server + slowdns Go DIBUNDEL ke repo sebagai base64
+  dipecah bagian (`fodder/slowdns-1ftunnel/*.b64.part*`, pola Xray
+  custom; keputusan pemilik 14 Des 2026 — menggantikan keputusan lama
+  "tidak dibundel (lisensi NEXUS), operator menyalin sendiri").
+  Installer merangkainya bila binary belum ada dan memverifikasi
+  SHA-256 KEDUA binary (dnstt f23b4453..., slowdns 4a455c89...);
+  setup.sh Section 15b menyalin template + bagian bundel ke
+  /usr/share/roodyzain/slowdns-1ftunnel/ supaya `fix` / Features [16]
+  bisa pasang ulang tanpa repo lokal. Template service ada di
+  `fodder/slowdns-1ftunnel/`; installer otomatisnya
+  `project/install-slowdns-1ftunnel` (12 Des 2026).
   `setslowdns` mengganti domain HC di kedua service systemd (bukan
   lagi di config Xray). `setnameserver` (Features [13], 12 Des 2026)
   mengganti ketiga nameserver sekaligus (HC + x1ft + ns1ft) — untuk
@@ -208,9 +214,9 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   0.0.0.0:53 mengikat semua interface termasuk alamat internal NAT,
   jadi jalan di VPS NAT maupun non-NAT. setup.sh sudah membebaskan
   0.0.0.0:53 dari systemd-resolved.
-- KEKURANGAN TERBUKA (SlowDNS auto-install): SHA-256 binary slowdns Go
-  (HC loopback) TIDAK tercatat di repo — installer hanya cek ada +
-  bisa dieksekusi. BUG FLAG DITEMUKAN + DIPERBAIKI 12 Des 2026 (uji
+- SHA-256 binary slowdns Go (HC loopback) SUDAH tercatat + diverifikasi
+  sejak 14 Des 2026 (4a455c89..., dicatat saat binary dibundel ke repo;
+  sebelumnya kekurangan terbuka: tidak tercatat). BUG FLAG DITEMUKAN + DIPERBAIKI 12 Des 2026 (uji
   nyata di host Ubuntu 24.04, bukan mock): binary asli pakai `-gen-key`
   (bukan `-genkey`), dan tanpa `-privkey-file server.key -pubkey-file
   server.pub` dia hanya print ke stdout tanpa membuat file — installer
@@ -528,31 +534,28 @@ Aturan kerja repo ini. Baca sebelum mengedit.
 - `fix` bisa install binary SlowDNS bila belum terpasang (14 Des 2026,
   permintaan pemilik "kasih fix yang bisa install binary itu"): tidak
   ada rilis publik dnstt-server 1FTunnel (hanya aplikasi Android) —
-  binary harus dari salinan pemilik sendiri. Solusi: kedua binary
-  di-host di sg1 lewat nginx mengikuti pola `/vps-manager.sh`
-  (location `alias` di /etc/nginx/conf.d/vps-manager.conf, path acak
-  `dl-<24 hex>`), dan `fix` mengunduhnya bila SlowDNS "belum
-  terpasang" (mode interaktif saja): URL default SUDAH di dalam
-  script (keputusan pemilik 14 Des 2026 — install langsung tanpa
-  tempel URL / hafal apa pun; konsekuensinya siapa pun yang baca
-  repo publik bisa unduh binary-nya dari sg1), bisa di-override env
-  `RZ_SLOWDNS_DL_URL` / file simpanan `/etc/xray/slowdns-dl-url`
-  (mode 600, ditulis setelah sekali unduh berhasil). Bila unduhan
-  default gagal, `fix` tanya sekali URL lain (EOF = batal, pola
-  `read ... || var=""`). Unduhan ke
-  /tmp pakai `curl --max-time 120`, SHA-256 dnstt-server HARUS cocok
-  (f23b4453..., konstanta `DNSTT_SHA256` di fix) — tidak cocok =
-  ditolak, tidak ada yang dipasang. Sukses -> salin ke
-  /root/slowdns-1ftunnel/dnstt-server + /root/slowdns/slowdns,
-  jalankan `install-slowdns-1ftunnel --auto` dengan output ditangkap
-  ke /tmp/rz-slowdns-install.log (supaya `clear` di akhir installer
-  tidak menghapus laporan fix), tampilkan public key bila FIXED.
-  Mode `--auto` (cron) JANGAN PERNAH unduh/pasang diam-diam — hanya
-  laporkan BELUM TERPASANG. Teruji mock 30/30 (10 lama + 20 baru:
-  URL default otomatis -> FIXED + public key + URL diingat; default
-  gagal + URL lain ditempel -> FIXED; default gagal + EOF -> batal
-  tanpa pasang; SHA salah -> ditolak + installer tidak jalan;
-  --auto -> tidak unduh).
+  binary harus dari salinan pemilik sendiri. Jalur utama sekarang:
+  binary DIBUNDEL di repo (base64 dipecah bagian, pola Xray;
+  keputusan pemilik 14 Des 2026 "Bundel ke repo seperti Xray"),
+  installer merangkainya + verifikasi SHA-256 kedua binary, `fix`
+  cukup menjalankan `install-slowdns-1ftunnel --auto` (output
+  ditangkap ke /tmp/rz-slowdns-install.log supaya `clear` di akhir
+  installer tidak menghapus laporan fix), tampilkan public key bila
+  FIXED. Cadangan install lama tanpa bagian bundel: unduh binary
+  dari sg1 (hosting nginx pola `/vps-manager.sh`, path acak
+  `dl-<24 hex>`, URL default di dalam fix, bisa di-override env
+  `RZ_SLOWDNS_DL_URL` / file `/etc/xray/slowdns-dl-url` mode 600);
+  unduhan ke /tmp pakai `curl --max-time 120`, SHA-256 dnstt-server
+  HARUS cocok (f23b4453...) — tidak cocok = ditolak. Bila unduhan
+  cadangan gagal, `fix` tanya sekali URL lain (EOF = batal, pola
+  `read ... || var=""`); terakhir cara manual. Mode `--auto` (cron)
+  JANGAN PERNAH install/unduh diam-diam — hanya laporkan BELUM
+  TERPASANG. Teruji mock 33/33 (10 lama + 23 baru: bundel jalan ->
+  FIXED tanpa unduh; bundel tidak ada -> unduh cadangan -> FIXED;
+  cadangan gagal + URL lain -> FIXED; cadangan gagal + EOF -> batal;
+  SHA salah -> ditolak; --auto -> tidak install/unduh) + rakitan
+  bundel asli teruji di installer (RZ_TEST_MODE, SHA cocok, keypair
+  fresh terbentuk).
   PELAJARAN mock: harness harus tutup stdin (`</dev/null`) untuk
   skenario tanpa input — stdin runtime yang terbuka bikin `read`
-  menggantung selamanya; hanya skenario D2 yang kirim URL lewat pipe.
+  menggantung selamanya; hanya skenario D3 yang kirim URL lewat pipe.
