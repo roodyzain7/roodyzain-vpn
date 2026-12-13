@@ -190,7 +190,7 @@ rz_header "BUAT AKUN HYSTERIA2"
 
 # --- Nama pengguna: huruf kecil, angka, _ dan -, 1-32 karakter ---
 while true; do
-    read -r -p "Nama pengguna: " user
+    read -r -p "Nama pengguna: " user || exit 0
     if [[ -z "$user" ]]; then
         echo -e "${RED}Nama tidak boleh kosong.${RESET}"
     elif [[ ! "$user" =~ ^[a-z0-9_-]{1,32}$ ]]; then
@@ -204,7 +204,7 @@ done
 
 # --- Password: 1-32 karakter; kosong = acak ---
 while true; do
-    read -r -s -p "Password (1-32 karakter, kosong = acak): " passwd
+    read -r -s -p "Password (1-32 karakter, kosong = acak): " passwd || exit 0
     echo
     if [[ -z "$passwd" ]]; then
         passwd="$(rz_random_pass)"
@@ -219,7 +219,7 @@ done
 
 # --- Masa aktif (hari) ---
 while true; do
-    read -r -p "Masa aktif (hari): " days
+    read -r -p "Masa aktif (hari): " days || exit 0
     if [[ ! "$days" =~ ^[0-9]+$ ]] || [[ "$days" -lt 1 ]]; then
         echo -e "${RED}Masa aktif harus angka >= 1.${RESET}"
     else

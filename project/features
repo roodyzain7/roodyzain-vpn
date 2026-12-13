@@ -105,7 +105,7 @@ while true; do
     echo "  [17] Update Script dari GitHub"
     echo "  [0/x] Kembali ke Menu Utama"
     echo
-    read -r -p "Pilih menu [1-17/0/x]: " pil
+    read -r -p "Pilih menu [1-17/0/x]: " pil || exit 0
     case "$pil" in
         1) rz_run limitip ;;
         2) rz_run limitipssh ;;

@@ -226,7 +226,12 @@ fi
 
 DOMAIN=""
 while [ -z "$DOMAIN" ]; do
-    read -rp "Masukkan domain utama (contoh: sg.contoh.com): " DOMAIN
+    # Berhenti bila stdin habis/tertutup (EOF) — tanpa ini, read gagal
+    # terus dan loop muter 100% CPU selamanya (bug yang sama seperti
+    # rz_prompt_user/rz_prompt_days di rzlib, 13 Des 2026).
+    if ! read -rp "Masukkan domain utama (contoh: sg.contoh.com): " DOMAIN; then
+        gagal "Input dibatalkan (stdin tertutup). Jalankan setup.sh di terminal interaktif."
+    fi
     DOMAIN="$(echo "$DOMAIN" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
     if ! [[ "$DOMAIN" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]]; then
         peringatan "Format domain tidak valid: '${DOMAIN}'. Coba lagi."

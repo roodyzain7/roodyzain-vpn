@@ -139,7 +139,7 @@ while true; do
     echo "  [2] Atur buffer custom"
     echo "  [0/x] Kembali"
     echo
-    read -r -p "Pilih [1-2/0/x]: " pil
+    read -r -p "Pilih [    /0/x]: " pil || exit 0
     case "$pil" in
         1) perbaiki_rekomendasi ;;
         2) atur_custom ;;

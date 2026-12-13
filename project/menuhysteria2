@@ -89,7 +89,7 @@ while true; do
     printf '%bROODYZAIN  •  t.me/Uudhh_bot%b\n' "$DIM" "$RESET"
     echo
     printf '%bPilih menu [1-5/0/x]: %b' "$CYAN" "$RESET"
-    read -r pil
+    read -r pil || exit 0
     case "$pil" in
         1) rz_run addhysteria2 ;;
         2) rz_run trialhysteria2 ;;

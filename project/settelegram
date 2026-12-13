@@ -123,7 +123,7 @@ while true; do
     echo "  [4] Tes Kirim Pesan"
     echo "  [0/x] Kembali"
     echo
-    read -r -p "Pilih [1-4/0/x]: " pil
+    read -r -p "Pilih [    /0/x]: " pil || exit 0
     case "$pil" in
         1)
             printf "  Token bot (input tersembunyi): "

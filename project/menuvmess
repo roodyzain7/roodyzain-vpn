@@ -20,7 +20,7 @@ while true; do
     echo "  0) Kembali"
     echo "════════════════════════════════════════════════════════════════"
     printf "  Pilih [0-5]: "
-    read -r pil
+    read -r pil || exit 0
     case "$pil" in
         1) "$DIR/addvmess" ;;
         2) "$DIR/trialvmess" ;;
@@ -34,5 +34,5 @@ while true; do
             echo "Pilihan tidak valid."
             ;;
     esac
-    read -r -p "Tekan Enter untuk kembali ke menu..." _
+    read -r -p "Tekan Enter untuk kembali ke menu..." _ || exit 0
 done

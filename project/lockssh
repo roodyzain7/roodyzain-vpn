@@ -141,7 +141,7 @@ while true; do
     echo "  [2] Unlock Akun"
     echo "  [0] Kembali"
     echo
-    read -r -p "Pilih [1-2/0]: " pil
+    read -r -p "Pilih [1-2/0]: " pil || exit 0
     case "$pil" in
         1) do_lock ;;
         2) do_unlock ;;

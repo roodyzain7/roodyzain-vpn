@@ -79,7 +79,7 @@ done
 echo
 
 while true; do
-    read -r -p "Pilih nomor akun [1-$total] atau x untuk batal: " pil
+    read -r -p "Pilih nomor akun [1-$total] atau x untuk batal: " pil || exit 0
     if [[ "$pil" =~ ^[xX]$ ]]; then
         echo "Dibatalkan."
         exit 0
@@ -99,7 +99,7 @@ echo "Akun        : $user"
 echo "Expired lama: $old_exp (sisa $days_left hari)"
 
 while true; do
-    read -r -p "Tambah masa aktif (hari): " add_days
+    read -r -p "Tambah masa aktif (hari): " add_days || exit 0
     if [[ "$add_days" =~ ^[0-9]+$ ]] && [ "$add_days" -ge 1 ]; then
         break
     fi

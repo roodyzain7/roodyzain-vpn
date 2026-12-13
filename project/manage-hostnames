@@ -36,7 +36,7 @@ echo "Domain saat ini: $old_domain"
 echo
 
 while true; do
-    read -r -p "Domain baru (atau x untuk batal): " new_domain
+    read -r -p "Domain baru (atau x untuk batal): " new_domain || exit 0
     new_domain="$(echo "$new_domain" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
     if [[ "$new_domain" =~ ^[xX]$ ]]; then
         echo "Dibatalkan."
@@ -47,7 +47,7 @@ while true; do
         echo -e "${RED}Format domain tidak valid (contoh: vpn.contoh.com).${RESET}"
     elif [ "$new_domain" = "$old_domain" ]; then
         echo -e "${YELLOW}Domain baru sama dengan domain lama.${RESET}"
-        read -r -p "Terbitkan ulang sertifikat untuk domain ini? [y/N]: " again
+        read -r -p "Terbitkan ulang sertifikat untuk domain ini? [y/N]: " again || exit 0
         if [[ "$again" =~ ^[yY]$ ]]; then
             break
         fi

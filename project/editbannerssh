@@ -170,7 +170,7 @@ while true; do
     echo "  [2] Hapus banner"
     echo "  [0] Kembali"
     echo
-    read -r -p "Pilih [1-2/0]: " pil
+    read -r -p "Pilih [1-2/0]: " pil || exit 0
     case "$pil" in
         1) do_set; read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."; echo ;;
         2) do_clear; read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."; echo ;;

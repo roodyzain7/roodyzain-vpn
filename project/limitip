@@ -541,7 +541,7 @@ while true; do
     echo "  [8] Auto-lock on/off"
     echo "  [0/x] Kembali"
     echo
-    read -r -p "Pilih [1-8/0/x]: " pil
+    read -r -p "Pilih [    /0/x]: " pil || exit 0
     case "$pil" in
         1) scan_limits; read -n 1 -s -r -p "Tekan tombol apa pun..."; echo ;;
         2) show_status; read -n 1 -s -r -p "Tekan tombol apa pun..."; echo ;;

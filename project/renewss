@@ -20,7 +20,7 @@ echo "   Exp lama    : $old_exp"
 
 while true; do
     printf "   Tambah hari : "
-    read -r days
+    read -r days || exit 0
     if [[ "$days" =~ ^[0-9]+$ ]] && [ "$days" -gt 0 ]; then
         break
     fi

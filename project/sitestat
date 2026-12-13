@@ -229,7 +229,7 @@ case "${1:-}" in
             echo "  [4] Timeline — jam + durasi per domain (lebih konkret)"
             echo "  [0/x] Kembali"
             echo
-            read -r -p "Pilih [1-4/0/x]: " pil
+            read -r -p "Pilih [            /0/x]: " pil || exit 0
             case "$pil" in
                 1)
                     show_top "" "15 SITUS TERATAS (SEMUA USER)"
