@@ -79,6 +79,26 @@ _slowdns_on() {
     ss -uln 2>/dev/null | awk 'NR>1 && $4 ~ /:53$/ {f=1} END{exit !f}'
 }
 
+# SlowDNS belum pernah terpasang (bukan rusak): unit slowdns-1ftunnel
+# tidak ada, kedua binary tidak ada, dan config Xray tidak punya
+# inbound port 53 (jadi Xray bukan yang pegang DNS — instalasi lama
+# DNSTT Xray dikecualikan lewat cek port 53 ini). Kasus ini butuh
+# INSTALL (salin binary + jalankan install-slowdns-1ftunnel), bukan
+# restart — `fix` sebelumnya malah restart xray lalu menyarankan cek
+# config Xray, padahal config-nya tidak salah (kejadian di VPS fresh
+# 233, 13 Des 2026). Path binary bisa di-override (RZ_DNSTT_BIN /
+# RZ_HC_BIN) untuk tes.
+_slowdns_never_installed() {
+    local dnstt_bin="${RZ_DNSTT_BIN:-/root/slowdns-1ftunnel/dnstt-server}"
+    local hc_bin="${RZ_HC_BIN:-/root/slowdns/slowdns}"
+    _unit_exists slowdns-1ftunnel && return 1
+    [ -x "$dnstt_bin" ] && return 1
+    [ -x "$hc_bin" ] && return 1
+    grep -q '"port"[[:space:]]*:[[:space:]]*53' \
+        "$RZ_XRAY_DIR/config.json" 2>/dev/null && return 1
+    return 0
+}
+
 # Unit systemd ada atau tidak (berlaku untuk unit biasa maupun
 # instance template seperti badvpn-udpgw@7100).
 # (Jangan pakai `systemctl list-unit-files <nama>`: polanya glob, jadi
@@ -209,7 +229,11 @@ if _slowdns_on; then
     _report_line "SLOWDNS (UDP 53)" "ON" "$GREEN"
     ON_COUNT=$((ON_COUNT + 1))
 else
-    _report_line "SLOWDNS (UDP 53)" "OFF" "$RED"
+    if _slowdns_never_installed; then
+        _report_line "SLOWDNS (UDP 53)" "BELUM TERPASANG" "$YELLOW"
+    else
+        _report_line "SLOWDNS (UDP 53)" "OFF" "$RED"
+    fi
     SLOWDNS_BAD=1
 fi
 
@@ -311,7 +335,10 @@ done
 # SLOWDNS diperbaiki dengan restart service SlowDNS (dnstt-server +
 # loopback HC). Bila tadi sudah ON lagi setelah restart service lain,
 # cukup cek ulang. Instalasi lama tanpa service 1FTunnel tetap pakai
-# jalur lama (restart xray).
+# jalur lama (restart xray) — KECUALI SlowDNS belum pernah terpasang
+# sama sekali (fresh install, binary belum disalin): itu dilaporkan
+# jelas + cara pasangnya, jangan restart xray dan jangan sarankan cek
+# config Xray (13 Des 2026, VPS fresh 233).
 if [ "$SLOWDNS_BAD" -eq 1 ]; then
     if _slowdns_on; then
         _report_line "SLOWDNS (UDP 53)" "FIXED (ON)" "$GREEN"
@@ -330,6 +357,18 @@ if [ "$SLOWDNS_BAD" -eq 1 ]; then
                 FAILED=$((FAILED + 1))
                 FAILED_LIST="$FAILED_LIST SLOWDNS"
             fi
+        elif _slowdns_never_installed; then
+            # Fresh install: SlowDNS belum pernah terpasang (binary
+            # belum disalin, unit belum ada). Restart xray tidak akan
+            # membantu — tidak ada yang listen UDP 53. Laporkan jelas
+            # + cara pasang, jangan sarankan cek config Xray.
+            _report_line "SLOWDNS (UDP 53)" "BELUM TERPASANG (bukan rusak)" "$YELLOW"
+            echo "    Binary dnstt-server + slowdns Go belum ada di VPS ini."
+            echo "    Salin dnstt-server ke /root/slowdns-1ftunnel/dnstt-server"
+            echo "    dan slowdns Go ke /root/slowdns/slowdns, lalu jalankan:"
+            echo "      install-slowdns-1ftunnel   (atau menu Features [16])"
+            FAILED=$((FAILED + 1))
+            FAILED_LIST="$FAILED_LIST SLOWDNS"
         elif _svc_on xray; then
             printf '  %-24s : restart xray... ' "SLOWDNS (UDP 53)"
             if systemctl restart xray 2>/dev/null && _wait_on xray && _slowdns_on; then
@@ -362,7 +401,11 @@ else
     echo -e "${YELLOW}Selesai: $FIXED service diperbaiki, $FAILED masih gagal:${RESET}"
     for f in $FAILED_LIST; do
         if [ "$f" = "SLOWDNS" ]; then
-            echo -e "  ${RED}- $f${RESET}  (cek: $(_diag_cmd xray))"
+            if _slowdns_never_installed; then
+                echo -e "  ${RED}- $f${RESET}  (belum terpasang — pasang: install-slowdns-1ftunnel)"
+            else
+                echo -e "  ${RED}- $f${RESET}  (cek: $(_diag_cmd xray))"
+            fi
         else
             echo -e "  ${RED}- $f${RESET}  (cek: $(_diag_cmd "$f"))"
         fi

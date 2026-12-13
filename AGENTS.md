@@ -507,3 +507,20 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   audit instalasi ulang harus mencakup SEMUA prompt `read`, bukan
   cuma apt/curl — `read` tanpa cek EOF adalah titik gantung yang
   sama bahayanya. Di-push 4e6906f5 (30 file) + rzlib 7293f5e9.
+
+- `fix` harus bedakan "SlowDNS BELUM TERPASANG" dari "SlowDNS RUSAK"
+  (13 Des 2026, VPS fresh 233): di fresh install, SlowDNS tidak
+  terpasang sama sekali (binary dnstt-server + slowdns Go belum
+  disalin operator, unit slowdns-1ftunnel tidak ada) — tapi `fix`
+  menampilkan OFF lalu restart xray dan menyarankan `xray run -test`,
+  padahal config Xray tidak salah dan restart xray tidak bisa
+  menciptakan pendengar UDP 53. Perbaikan di `project/fix`: helper
+  `_slowdns_never_installed()` (unit tidak ada + kedua binary tidak
+  ada + config Xray tanpa inbound port 53 — cek port 53 ini yang
+  mengecualikan instalasi lama DNSTT Xray); bila benar, tampil
+  "BELUM TERPASANG" (bukan OFF) + cara pasang
+  (`install-slowdns-1ftunnel` / Features [16]) di badan laporan
+  maupun ringkasan akhir, tanpa restart xray. Jalur lama (restart
+  xray bila config ADA port 53; restart slowdns bila unit ada)
+  tidak berubah. Teruji mock 10/10: fresh VPS, legacy DNSTT rusak,
+  unit ada tapi service mati.
