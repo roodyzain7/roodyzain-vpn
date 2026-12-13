@@ -559,3 +559,8 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   PELAJARAN mock: harness harus tutup stdin (`</dev/null`) untuk
   skenario tanpa input — stdin runtime yang terbuka bikin `read`
   menggantung selamanya; hanya skenario D3 yang kirim URL lewat pipe.
+- PELAJARAN blok akun (14 Des 2026): di dalam blok `ssh_block="$(...)"`,
+  fungsi penampil dipanggil LANGSUNG (`rz_show_ssh_slowdns ...`), JANGAN
+  dibungkus `$(...)` — `$(fungsi)` di dalam `$(...)` mengeksekusi OUTPUT
+  fungsi sebagai perintah (bug addssh/trialssh: seksi SlowDNS SSH hilang
+  + error "SSH: command not found"). detailssh sudah benar sejak awal.
