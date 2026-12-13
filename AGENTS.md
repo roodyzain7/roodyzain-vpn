@@ -456,3 +456,33 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   SSH tetap tampil HC + 1FTunnel. Teruji mock + live (VMess aku sg1/182
   cuma tampil 1FTunnel). Di-push ROODYZAIN 248999f9 + sc-tunneling
   27b2d76d.
+
+- Timeout anti-gantung instalasi ulang (13 Des 2026, 01:23 WIB,
+  permintaan pemilik "biar tidak macet-macet"): `apt update` dan
+  `apt install` di setup.sh sebelumnya TANPA timeout — bila mirror
+  macet, instalasi gantung selamanya tanpa kabar. Perbaikan: `apt
+  update` dibungkus `timeout 300`, `apt install` utama `timeout 900`,
+  `apt install rsyslog` (Debian) `timeout 300`, masing-masing gagal
+  jelas + bisa diulang bila timeout. BadVPN opsional: `apt install`
+  `timeout 300` + `git clone` `timeout 120` (setup.sh) dan `git clone`
+  `timeout 120` (project/udpgw, fallback tarball sudah --max-time 180).
+  Sudah dicek: semua curl di setup.sh pakai --max-time, gen-dh sudah
+  ada pesan progres 1-2 menit, domain background gagal jelas bila
+  RZ_DOMAIN kosong, service restart fail-fast (gagal -> berhenti jelas).
+
+- BUG `timeout ... apt` (13 Des 2026, 01:39 WIB, ditemukan saat tes
+  instalasi nyata oleh pemilik): perbaikan anti-gantung sebelumnya
+  menulis `timeout 300 apt update -y` / `timeout 900 apt install -y`.
+  `timeout` adalah perintah eksternal — dia menjalankan /usr/bin/apt,
+  BUKAN fungsi shell `apt()` di setup.sh, sehingga
+  DEBIAN_FRONTEND=noninteractive + opsi Dpkg force-confdef/confold
+  hilang dan dialog iptables-persistent ("Save current IPv4 rules?")
+  muncul lalu menggantung instalasi background. Perbaikan: timeout
+  dipindah KE DALAM fungsi `apt()` (update 300 dtk, install 900 dtk,
+  panggil `apt-get` biner langsung), semua `timeout N apt` di call
+  site dihapus, `export DEBIAN_FRONTEND=noninteractive` di awal
+  setup.sh sebagai sabuk pengaman, dan jawaban iptables-persistent
+  di-pre-seed lewat debconf-set-selections (best-effort) sebelum apt
+  install. PELAJARAN: jangan pernah membungkus fungsi shell dengan
+  perintah eksternal (`timeout`, `nice`, `env`, dsb) — perintah itu
+  hanya melihat PATH, bukan fungsi shell.
