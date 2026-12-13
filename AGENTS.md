@@ -486,3 +486,24 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   install. PELAJARAN: jangan pernah membungkus fungsi shell dengan
   perintah eksternal (`timeout`, `nice`, `env`, dsb) — perintah itu
   hanya melihat PATH, bukan fungsi shell.
+
+- BUG prompt EOF — loop `while true` + `read` tanpa cek EOF muter 100%
+  CPU selamanya (13 Des 2026, 18:35–19:37 WIB): `read` pada stdin yang
+  habis/tertutup langsung gagal tiap kali tanpa blokir, jadi loop yang
+  hanya memvalidasi isi (tanpa cek status `read`) berputar tanpa henti
+  sambil mencetak pesan error. Korban pertama: `addtrojan trojantest 30`
+  di 182 nyangkut 22 jam makan 1 core penuh (12–13 Des). Perbaikan:
+  setiap `read` interaktif di dalam `while true` WAJIB cek status —
+  `read ... || return` (di dalam fungsi) atau `read ... || exit 0`
+  (script top-level). Diterapkan ke 30 file (setup.sh loop domain,
+  rzlib rz_prompt_user/rz_prompt_days, menu + menussh + features +
+  semua submenu + add/renew/del per protokol + edit/lock/manage).
+  Teruji: stdin kosong kini berhenti <50ms di semua script, input
+  normal tetap jalan. Pengecualian yang AMAN dan tidak diubah:
+  `trialssh`/`trialhysteria2` (input kosong = default 60m, parse
+  sukses lalu break), `read -n 1` pause (bukan driver loop — loop
+  berhenti di `read` utama berikutnya), dan `read` di dalam `case`
+  yang kembali ke `read` utama yang sudah diperbaiki. PELAJARAN:
+  audit instalasi ulang harus mencakup SEMUA prompt `read`, bukan
+  cuma apt/curl — `read` tanpa cek EOF adalah titik gantung yang
+  sama bahayanya. Di-push 4e6906f5 (30 file) + rzlib 7293f5e9.
