@@ -287,11 +287,17 @@ rz_users() {
 # ---------------------------------------------------------------------------
 
 # Minta nama user baru; validasi [a-z0-9_-] maks 32, tolak bila sudah ada.
+# Berhenti bila stdin habis/tertutup (EOF) — tanpa ini, read gagal terus
+# dan loop muter 100% CPU selamanya (pernah: addtrojan nyangkut 22 jam
+# di 182, 12 Des 2026, karena stdin SSH kosong).
 rz_prompt_user() {
     local proto="$1"
     while true; do
         printf "   Nama user: "
-        read -r RZ_USER
+        if ! read -r RZ_USER; then
+            echo "   Input dibatalkan (stdin tertutup)."
+            return 1
+        fi
         if [[ ! "$RZ_USER" =~ ^[a-z0-9_-]{1,32}$ ]]; then
             echo "   Nama tidak valid: huruf kecil, angka, _ atau -, maks 32 karakter."
             continue
@@ -305,10 +311,14 @@ rz_prompt_user() {
 }
 
 # Minta masa aktif (hari, angka > 0).
+# Berhenti bila stdin habis/tertutup (EOF) — lihat rz_prompt_user.
 rz_prompt_days() {
     while true; do
         printf "   Masa aktif (hari): "
-        read -r RZ_DAYS
+        if ! read -r RZ_DAYS; then
+            echo "   Input dibatalkan (stdin tertutup)."
+            return 1
+        fi
         if [[ "$RZ_DAYS" =~ ^[0-9]+$ ]] && [ "$RZ_DAYS" -gt 0 ]; then
             return 0
         fi
