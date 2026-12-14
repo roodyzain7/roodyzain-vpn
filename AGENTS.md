@@ -574,3 +574,15 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   `:port` di akhir, sisanya IP. Di 182 bug ini tidak muncul karena
   tesnya lewat jalur yang log-nya berawalan tcp:. Tes parser harus
   mencakup kedua varian.
+
+- Cloudflare WARP outbound (15 Des 2026, permintaan pemilik untuk VPS
+  yang IP-nya kurang bagus mis. Biznet): `project/warp`, Features [18].
+  wgcf (ViRb3/wgcf) diunduh dari rilis upstream saat pertama dipakai,
+  akun WARP gratis didaftarkan per VPS, config akun di
+  /etc/xray/warp (700/600, TIDAK masuk repo). Outbound wireguard +
+  rule routing disisipkan di antara marker // __RZ_WARP_*__ di config
+  Xray, rule SETELAH rule block IP privat (slowdns-mux + block tetap
+  didahulukan); `warp off` melepas bersih termasuk koma sebelum blok
+  bila blok elemen terakhir. Tes config `xray run -test` + rollback
+  dari config.json.bak-warp bila gagal. SSH/SlowDNS tidak lewat WARP.
+  Mock teruji: on/on idempoten/off/off + menu EOF.

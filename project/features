@@ -9,6 +9,7 @@
 # 15 Tuning SlowDNS — lihat/perbaiki buffer UDP (RTO) + restart SlowDNS.
 # 16 Pasang SlowDNS 1FTunnel (auto-install, butuh binary operator).
 # 17 Update Script dari GitHub (aman + backup + rollback).
+# 18 Cloudflare WARP — outbound Xray lewat WARP (buat VPS IP kurang bagus).
 # Notifikasi Telegram opsional (rz_tg_send): hanya ke bot milik pemilik,
 # dikonfigurasi pemilik lewat `settelegram`, bisa dimatikan.
 
@@ -103,9 +104,10 @@ while true; do
     echo "  [15] Tuning SlowDNS (buffer UDP / RTO)"
     echo "  [16] Pasang SlowDNS 1FTunnel"
     echo "  [17] Update Script dari GitHub"
+    echo "  [18] Cloudflare WARP (outbound Xray)"
     echo "  [0/x] Kembali ke Menu Utama"
     echo
-    read -r -p "Pilih menu [1-17/0/x]: " pil || exit 0
+    read -r -p "Pilih menu [1-18/0/x]: " pil || exit 0
     case "$pil" in
         1) rz_run limitip ;;
         2) rz_run limitipssh ;;
@@ -124,6 +126,7 @@ while true; do
         15) rz_run tuneslowdns ;;
         16) rz_run install-slowdns-1ftunnel ;;
         17) rz_run selfupdate ;;
+        18) rz_run warp ;;
         0|x|X)
             if command -v menu >/dev/null 2>&1; then menu;
             elif [ -x "$RZ_SCRIPT_DIR/menu" ]; then "$RZ_SCRIPT_DIR/menu"; fi

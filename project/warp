@@ -1,0 +1,363 @@
+#!/bin/bash
+# ROODYZAIN — warp: Cloudflare WARP sebagai outbound Xray.
+# Untuk VPS yang IP keluarnya kurang bagus (mis. Biznet): trafik
+# pembeli keluar lewat jaringan Cloudflare, bukan IP VPS.
+#   warp            -> menu interaktif
+#   warp on         -> pasang wgcf (bila belum) + daftar akun WARP
+#                      gratis + nyalakan outbound WARP di Xray
+#   warp off        -> matikan WARP, trafik balik lewat IP VPS
+#   warp status     -> tampilkan keadaan WARP
+#   warp reregister -> daftar ulang akun WARP baru lalu nyalakan
+# Akun WARP gratis didaftarkan per VPS dengan wgcf (proyek upstream
+# ViRb3/wgcf, diunduh saat pertama dipakai). Config akun disimpan di
+# $RZ_WARP_DIR (default /etc/xray/warp, mode 700) — TIDAK masuk repo.
+# Outbound + rule routing disisipkan ke config Xray di antara marker
+# komentar // __RZ_WARP_*__ supaya bisa dilepas bersih saat `warp off`.
+# Rule WARP ditaruh SETELAH rule block IP privat dan rule slowdns-mux,
+# jadi SlowDNS dan pemblokiran IP privat tidak berubah.
+
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+
+RZ_WARP_DIR="${RZ_WARP_DIR:-/etc/xray/warp}"
+RZ_XRAY_CONFIG="${RZ_XRAY_CONFIG:-/etc/xray/config.json}"
+WGCF_VERSION="${WGCF_VERSION:-2.2.22}"
+WGCF_BIN="$RZ_WARP_DIR/wgcf"
+
+warp_is_on() {
+    grep -qs '__RZ_WARP_OUTBOUND__' "$RZ_XRAY_CONFIG"
+}
+
+warp_status_text() {
+    if warp_is_on; then
+        echo -e "WARP: ${GREEN}NYALA${RESET} (trafik keluar lewat Cloudflare)"
+    elif [ -f "$RZ_WARP_DIR/wgcf-profile.conf" ]; then
+        echo -e "WARP: ${YELLOW}MATI${RESET} (akun sudah ada, trafik lewat IP VPS)"
+    else
+        echo -e "WARP: ${YELLOW}BELUM TERPASANG${RESET}"
+    fi
+}
+
+# Unduh wgcf dari rilis upstream bila belum ada.
+warp_install_wgcf() {
+    [ -x "$WGCF_BIN" ] && return 0
+    local arch url tmp
+    case "$(uname -m)" in
+        x86_64|amd64) arch="amd64" ;;
+        aarch64|arm64) arch="arm64" ;;
+        *) echo -e "${RED}Arsitektur $(uname -m) tidak didukung wgcf.${RESET}"; return 1 ;;
+    esac
+    mkdir -p "$RZ_WARP_DIR" && chmod 700 "$RZ_WARP_DIR"
+    url="https://github.com/ViRb3/wgcf/releases/download/v${WGCF_VERSION}/wgcf_${WGCF_VERSION}_linux_${arch}"
+    tmp="$(mktemp)"
+    echo "Mengunduh wgcf ${WGCF_VERSION} (${arch})..."
+    if ! curl -fsSL --max-time 120 -o "$tmp" "$url"; then
+        rm -f "$tmp"
+        echo -e "${RED}Gagal mengunduh wgcf dari GitHub.${RESET}"
+        return 1
+    fi
+    chmod +x "$tmp"
+    if ! "$tmp" --help >/dev/null 2>&1; then
+        rm -f "$tmp"
+        echo -e "${RED}Binary wgcf hasil unduhan tidak bisa dijalankan.${RESET}"
+        return 1
+    fi
+    mv "$tmp" "$WGCF_BIN"
+    echo -e "wgcf terpasang: ${GREEN}OK${RESET}"
+}
+
+# Daftar akun WARP gratis + buat profil WireGuard (sekali saja;
+# --force untuk daftar ulang).
+warp_register() {
+    warp_install_wgcf || return 1
+    mkdir -p "$RZ_WARP_DIR" && chmod 700 "$RZ_WARP_DIR"
+    if [ "$1" = "--force" ]; then
+        rm -f "$RZ_WARP_DIR/wgcf-account.toml" "$RZ_WARP_DIR/wgcf-profile.conf"
+    fi
+    if [ ! -f "$RZ_WARP_DIR/wgcf-account.toml" ]; then
+        echo "Mendaftarkan akun WARP gratis..."
+        (cd "$RZ_WARP_DIR" && "$WGCF_BIN" register --accept-tos) || {
+            echo -e "${RED}Pendaftaran WARP gagal.${RESET}"
+            return 1
+        }
+    fi
+    if [ ! -f "$RZ_WARP_DIR/wgcf-profile.conf" ]; then
+        (cd "$RZ_WARP_DIR" && "$WGCF_BIN" generate) || {
+            echo -e "${RED}Gagal membuat profil WireGuard WARP.${RESET}"
+            return 1
+        }
+    fi
+    chmod 600 "$RZ_WARP_DIR/wgcf-account.toml" "$RZ_WARP_DIR/wgcf-profile.conf" 2>/dev/null
+    echo -e "Akun WARP: ${GREEN}OK${RESET}"
+}
+
+# Sisipkan / lepas outbound + rule WARP di config Xray.
+# $1 = on|off. Validasi JSON hasil edit; gagal = config tidak disentuh.
+warp_apply_config() {
+    RZ_WARP_ACTION="$1" RZ_WARP_DIR="$RZ_WARP_DIR" \
+    RZ_XRAY_CONFIG="$RZ_XRAY_CONFIG" python3 - <<'PYEOF'
+import base64, json, os, re, sys
+
+cfg = os.environ["RZ_XRAY_CONFIG"]
+warp_dir = os.environ["RZ_WARP_DIR"]
+action = os.environ["RZ_WARP_ACTION"]
+
+try:
+    with open(cfg) as f:
+        text = f.read()
+except FileNotFoundError:
+    print("warp: config tidak ditemukan: %s" % cfg, file=sys.stderr)
+    sys.exit(1)
+
+def strip_comments(t):
+    return "\n".join(
+        ln for ln in t.splitlines()
+        if not ln.strip().startswith("//") and not ln.strip().startswith("###")
+    )
+
+def validate(t):
+    json.loads(strip_comments(t))
+
+def remove_block(t, marker):
+    # Hapus dari baris marker sampai baris penutup marker. Bila blok
+    # diikuti koma, koma itu ikut dihapus; bila blok adalah elemen
+    # terakhir (tanpa koma akhir), koma SEBELUM blok yang dihapus
+    # supaya tidak tersisa koma menggantung.
+    pat = re.compile(
+        r"[ \t]*// " + marker + r"\n.*?// /" + marker + r"[ \t]*\n([ \t]*,)?",
+        re.S,
+    )
+    m = pat.search(t)
+    if not m:
+        return t
+    start, end = m.start(), m.end()
+    if not m.group(1):
+        # elemen terakhir: cari koma sebelum blok
+        i = start - 1
+        while i >= 0 and t[i] in " \t\r\n":
+            i -= 1
+        if i >= 0 and t[i] == ",":
+            start = i
+    return t[:start] + t[end:]
+
+if action == "off":
+    new_text = remove_block(text, "__RZ_WARP_OUTBOUND__")
+    new_text = remove_block(new_text, "__RZ_WARP_RULE__")
+    if new_text == text:
+        print("warp: WARP memang tidak nyala di config.")
+        sys.exit(0)
+    try:
+        validate(new_text)
+    except ValueError as e:
+        print("warp: hasil edit bukan JSON valid: %s" % e, file=sys.stderr)
+        sys.exit(1)
+    with open(cfg + ".bak-warp", "w") as f:
+        f.write(text)
+    with open(cfg, "w") as f:
+        f.write(new_text)
+    print("warp: outbound WARP dilepas dari config.")
+    sys.exit(0)
+
+# --- action == on: baca profil wgcf ---
+profile_path = os.path.join(warp_dir, "wgcf-profile.conf")
+account_path = os.path.join(warp_dir, "wgcf-account.toml")
+try:
+    with open(profile_path) as f:
+        profile = f.read()
+except FileNotFoundError:
+    print("warp: profil wgcf tidak ditemukan: %s" % profile_path, file=sys.stderr)
+    sys.exit(1)
+
+def field(name):
+    m = re.search(r"(?m)^\s*" + name + r"\s*=\s*(.+?)\s*$", profile)
+    return m.group(1) if m else ""
+
+secret = field("PrivateKey")
+addresses = [a.strip() for a in field("Address").split(",") if a.strip()]
+public = field("PublicKey")
+endpoint = field("Endpoint")
+if not (secret and addresses and public and endpoint):
+    print("warp: profil wgcf tidak lengkap.", file=sys.stderr)
+    sys.exit(1)
+if ":" in endpoint and not endpoint.startswith("["):
+    pass  # endpoint host:port biasa
+reserved = []
+try:
+    with open(account_path) as f:
+        account = f.read()
+    m = re.search(r'client_id\s*=\s*"([^"]+)"', account)
+    if m:
+        raw = base64.b64decode(m.group(1))
+        reserved = list(raw[:3])
+except Exception:
+    reserved = []
+
+settings = {
+    "secretKey": secret,
+    "address": addresses,
+    "peers": [{
+        "publicKey": public,
+        "endpoint": endpoint,
+        "allowedIPs": ["0.0.0.0/0", "::/0"],
+    }],
+    "mtu": 1280,
+}
+if len(reserved) == 3:
+    settings["reserved"] = reserved
+outbound = {"tag": "warp", "protocol": "wireguard", "settings": settings}
+rule = {"type": "field", "network": "tcp,udp", "outboundTag": "warp"}
+
+# Lepas sisa lama dulu supaya idempoten.
+new_text = remove_block(text, "__RZ_WARP_OUTBOUND__")
+new_text = remove_block(new_text, "__RZ_WARP_RULE__")
+
+# Sisipkan outbound tepat setelah "outbounds": [
+m = re.search(r'"outbounds"\s*:\s*\[', new_text)
+if not m:
+    print("warp: array outbounds tidak ditemukan di config.", file=sys.stderr)
+    sys.exit(1)
+out_block = (
+    "\n    // __RZ_WARP_OUTBOUND__\n"
+    + json.dumps(outbound, indent=4).replace("\n", "\n    ")
+    + ",\n    // /__RZ_WARP_OUTBOUND__\n"
+)
+new_text = new_text[:m.end()] + out_block + new_text[m.end():]
+
+# Sisipkan rule SETELAH rule block IP privat (outboundTag block),
+# supaya slowdns-mux + block tetap didahulukan. Bila tidak ada rule
+# block, sisipkan di awal rules.
+rule_block = (
+    "\n      // __RZ_WARP_RULE__\n      "
+    + json.dumps(rule, indent=6).replace("\n", "\n      ")
+    + ",\n      // /__RZ_WARP_RULE__\n"
+)
+mb = re.search(r'"outboundTag"\s*:\s*"block"', new_text)
+inserted = False
+if mb:
+    # cari penutup objek rule block: kurung } pertama sesudahnya
+    close = new_text.find("}", mb.end())
+    if close >= 0:
+        after = close + 1
+        # lewati koma penutup objek bila ada
+        rest = new_text[after:]
+        cm = re.match(r"\s*,", rest)
+        if cm:
+            after += cm.end()
+            new_text = new_text[:after] + rule_block + new_text[after:]
+        else:
+            # rule block adalah rule terakhir: koma + rule tanpa koma akhir
+            rule_last = (
+                "\n      // __RZ_WARP_RULE__\n      "
+                + json.dumps(rule, indent=6).replace("\n", "\n      ")
+                + "\n      // /__RZ_WARP_RULE__\n"
+            )
+            new_text = new_text[:after] + "," + rule_last + new_text[after:]
+        inserted = True
+if not inserted:
+    mr = re.search(r'"rules"\s*:\s*\[', new_text)
+    if not mr:
+        print("warp: array routing rules tidak ditemukan di config.", file=sys.stderr)
+        sys.exit(1)
+    new_text = new_text[:mr.end()] + rule_block + new_text[mr.end():]
+
+try:
+    validate(new_text)
+except ValueError as e:
+    if os.environ.get("RZ_WARP_DEBUG") == "1":
+        with open(cfg + ".warp-debug", "w") as f:
+            f.write(new_text)
+    print("warp: hasil edit bukan JSON valid: %s" % e, file=sys.stderr)
+    sys.exit(1)
+
+with open(cfg + ".bak-warp", "w") as f:
+    f.write(text)
+with open(cfg, "w") as f:
+    f.write(new_text)
+print("warp: outbound WARP disisipkan ke config (endpoint %s)." % endpoint)
+PYEOF
+}
+
+# Tes config + restart Xray; gagal = rollback dari backup.
+warp_restart_xray() {
+    [ "${RZ_WARP_NO_RESTART:-0}" = "1" ] && return 0
+    local xray_bin=""
+    if command -v xray >/dev/null 2>&1; then xray_bin="xray";
+    elif [ -x /usr/local/bin/xray ]; then xray_bin="/usr/local/bin/xray"; fi
+    if [ -n "$xray_bin" ]; then
+        if ! "$xray_bin" run -test -config "$RZ_XRAY_CONFIG" >/dev/null 2>&1; then
+            echo -e "${RED}Config Xray hasil edit tidak lolos tes — dikembalikan.${RESET}"
+            [ -f "$RZ_XRAY_CONFIG.bak-warp" ] && cp "$RZ_XRAY_CONFIG.bak-warp" "$RZ_XRAY_CONFIG"
+            return 1
+        fi
+    fi
+    if systemctl restart xray 2>/dev/null; then
+        sleep 2
+        if systemctl is-active --quiet xray; then
+            echo -e "Xray restart: ${GREEN}OK${RESET}"
+            return 0
+        fi
+    fi
+    echo -e "${RED}Xray gagal restart — config dikembalikan, Xray direstart ulang.${RESET}"
+    [ -f "$RZ_XRAY_CONFIG.bak-warp" ] && cp "$RZ_XRAY_CONFIG.bak-warp" "$RZ_XRAY_CONFIG"
+    systemctl restart xray 2>/dev/null
+    return 1
+}
+
+warp_on() {
+    warp_register "$1" || return 1
+    warp_apply_config on || return 1
+    warp_restart_xray || return 1
+    warp_status_text
+    echo "Catatan: SSH dan SlowDNS tidak lewat WARP; yang lewat WARP"
+    echo "hanya trafik VMess/VLESS/Trojan/SS keluar."
+}
+
+warp_off() {
+    warp_apply_config off || return 1
+    warp_restart_xray || return 1
+    warp_status_text
+}
+
+warp_menu() {
+    while true; do
+        clear
+        rz_header "CLOUDFLARE WARP (OUTBOUND XRAY)"
+        warp_status_text
+        echo
+        echo "  [1] Nyalakan WARP (pasang + daftar otomatis bila belum)"
+        echo "  [2] Matikan WARP (balik lewat IP VPS)"
+        echo "  [3] Daftar ulang akun WARP baru"
+        echo "  [0/x] Kembali"
+        echo
+        read -r -p "Pilih menu [1-3/0/x]: " pil || exit 0
+        case "$pil" in
+            1) warp_on; read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."; echo ;;
+            2) warp_off; read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."; echo ;;
+            3) warp_on --force; read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."; echo ;;
+            0|x|X) exit 0 ;;
+            *) echo -e "${RED}Pilihan tidak valid.${RESET}"; sleep 1 ;;
+        esac
+    done
+}
+
+case "${1:-menu}" in
+    on) warp_on ;;
+    off) warp_off ;;
+    status) warp_status_text ;;
+    reregister) warp_on --force ;;
+    menu) warp_menu ;;
+    *) echo "Pemakaian: warp [on|off|status|reregister]"; exit 1 ;;
+esac
