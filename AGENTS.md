@@ -564,3 +564,13 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   dibungkus `$(...)` — `$(fungsi)` di dalam `$(...)` mengeksekusi OUTPUT
   fungsi sebagai perintah (bug addssh/trialssh: seksi SlowDNS SSH hilang
   + error "SSH: command not found"). detailssh sudah benar sejak awal.
+- PELAJARAN format log Xray (14 Des 2026, VPS 233 fresh install):
+  sumber koneksi di access.log punya DUA varian — `from tcp:<IP>:<port>`
+  dan `from <IP>:<port>` tanpa awalan protokol (jalur PROXY protocol
+  *-ws-proxy). Parser lama limitip mengasumsikan varian pertama
+  (`split($4, a, ":"); ip = a[2]`), sehingga di varian kedua yang
+  terambil nomor PORT: satu HP terbaca 30 "IP" dan akun terkunci
+  palsu. Parser wajib: buang awalan `tcp:`/`udp:` bila ada, buang
+  `:port` di akhir, sisanya IP. Di 182 bug ini tidak muncul karena
+  tesnya lewat jalur yang log-nya berawalan tcp:. Tes parser harus
+  mencakup kedua varian.

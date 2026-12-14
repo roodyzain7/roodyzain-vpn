@@ -5,7 +5,9 @@
 #
 # Cara kerja (penjelasan singkat):
 #   - Sumber: /var/log/xray/access.log. Tiap koneksi tercatat
-#     "from tcp:<IP>:<port> ... email: <user>".
+#     "from tcp:<IP>:<port> ... email: <user>" ATAU tanpa awalan
+#     protokol "from <IP>:<port> ..." (jalur PROXY protocol) —
+#     parser WAJIB paham dua-duanya (lihat scan_log).
 #   - IP ASLI pembeli baru tercatat di log bila PROXY protocol aktif
 #     (nginx kirim IP asli ke inbound *-ws-proxy). Tanpa itu log hanya
 #     berisi 127.0.0.1 dan pemantauan tidak jalan.
@@ -146,8 +148,12 @@ user_ids() {
 }
 
 # scan_log — cetak pasangan "user ip" UNIK dalam jendela waktu
-# (satu baris per pasangan). Format log Xray:
+# (satu baris per pasangan). Format log Xray ada DUA varian sumber:
 #   2026/12/12 13:51:01.372383 from tcp:1.2.3.4:55916 accepted tcp:... [vless-ws >> direct] email: tg5238244547
+#   2026/12/14 12:40:00.123456 from 1.2.3.4:55916 accepted tcp:... [vless-ws-proxy >> direct] email: aku
+# Varian kedua (tanpa awalan tcp:, muncul di jalur PROXY protocol)
+# dulu salah dibaca: yang diambil nomor PORT-nya, sehingga satu HP
+# terbaca puluhan "IP" dan akun terkunci palsu (233, 14 Des 2026).
 # IP localhost/privat dilewati (itu proxy/internal, bukan device pembeli).
 scan_log() {
     local ws
@@ -158,10 +164,13 @@ scan_log() {
         ts = $1 " " substr($2, 1, 8)
         if (ts < ws) next
         if ($3 != "from") next
-        n = split($4, a, ":")
-        if (n < 2) next
-        ip = a[2]
+        src = $4
+        sub(/^(tcp|udp):/, "", src)
+        sub(/:[0-9]+$/, "", src)
+        gsub(/^\[|\]$/, "", src)
+        ip = src
         if (ip == "") next
+        if (ip !~ /[.:]/) next
         if (ip ~ /^127\./ || ip ~ /^10\./ || ip ~ /^192\.168\./ || ip ~ /^172\.(1[6-9]|2[0-9]|3[01])\./) next
         user = ""
         for (i = 5; i <= NF; i++) if ($i == "email:") { user = $(i+1); break }
