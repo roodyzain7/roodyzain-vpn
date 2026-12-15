@@ -1027,6 +1027,24 @@ systemctl restart fail2ban >/dev/null 2>&1 || true
 
 # UDP Custom + BadVPN: nyalakan hanya bila binernya ada (best-effort).
 if [ -x /usr/bin/udp-custom ]; then
+    # Binary membaca ./config.json dari WorkingDirectory service
+    # (/etc/udp-custom). Tanpa file ini dia FATAL dan service restart
+    # loop selamanya (16 Des 2026) — buat config bawaan bila belum ada,
+    # jangan timpa config yang sudah diubah operator.
+    mkdir -p /etc/udp-custom
+    if [ ! -f /etc/udp-custom/config.json ]; then
+        cat > /etc/udp-custom/config.json <<'EOF'
+{
+  "listen": ":36712",
+  "stream_buffer": 33554432,
+  "receive_buffer": 83886080,
+  "auth": {
+    "mode": "passwords"
+  }
+}
+EOF
+    fi
+    systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl enable udp-custom.service >/dev/null 2>&1 || true
     systemctl restart udp-custom.service >/dev/null 2>&1 || peringatan "udp-custom.service gagal start."
 fi

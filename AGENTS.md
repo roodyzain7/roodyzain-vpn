@@ -614,3 +614,15 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   (IP asli pembeli tidak terlihat server) — lebih baik daripada
   terkunci palsu. Teruji mock: 3 IP edge CF + 2 IP asli = tidak
   melebihi batas.
+
+- BUG udp-custom restart loop (16 Des 2026): service udp-custom di
+  182/233 restart 100 ribu kali karena binary membaca ./config.json
+  dari WorkingDirectory dan file itu tidak pernah dibuat setup.sh.
+  Perbaikan: unit fodder/systemd/udp-custom.service memakai
+  WorkingDirectory=/etc/udp-custom; setup.sh membuat
+  /etc/udp-custom/config.json bawaan (listen :36712, auth passwords)
+  bila belum ada, tidak menimpa config operator. Output akun SSH
+  (addssh/trialssh/detailssh + format Telegram rzlib) kini menampilkan
+  baris UDP HC format host:1-65535@user:pass untuk mode UDP Custom
+  di HTTP Custom. Live 182+233 terverifikasi active, listen UDP 36712;
+  tes connect HP belum dilaporkan.

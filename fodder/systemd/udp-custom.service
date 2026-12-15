@@ -1,4 +1,8 @@
-# ROODYZAIN - udp-custom server (tunnel UDP untuk SSH)
+# ROODYZAIN - udp-custom server (tunnel UDP untuk SSH, mode UDP Custom HTTP Custom)
+# Binary membaca ./config.json dari WorkingDirectory — config dibuat
+# setup.sh di /etc/udp-custom/config.json (listen :36712, auth passwords).
+# Tanpa config itu binary langsung FATAL dan service restart loop
+# (ditemukan 16 Des 2026 di 182/233: 100 ribu kali restart).
 [Unit]
 Description=ROODYZAIN udp-custom server
 After=network.target
@@ -6,6 +10,7 @@ After=network.target
 [Service]
 Type=simple
 User=root
+WorkingDirectory=/etc/udp-custom
 ExecStart=/usr/bin/udp-custom server
 Restart=always
 RestartSec=3

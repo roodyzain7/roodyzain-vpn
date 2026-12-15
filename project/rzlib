@@ -1265,6 +1265,7 @@ rz_tg_format_ssh() {
     printf 'Limit IP  : %s\n' "$lip"
     printf 'Limit Kuota : %s\n' "$lq"
     printf 'UDPGW     : 7100-7600\n'
+    printf 'UDP HC    : %s:1-65535@%s:%s\n' "$domain" "$user" "$(rz_tg_code "$passwd")"
     rz_tg_ssh_slowdns "$user" "$passwd" "$domain"
     printf '%s
 ' "$B"
