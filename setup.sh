@@ -359,7 +359,7 @@ apt install -y \
     curl wget socat cron screen iptables iptables-persistent netfilter-persistent \
     haproxy nginx dropbear openvpn easy-rsa \
     vnstat fail2ban jq uuid-runtime openssl git unzip zip dnsutils \
-    lsof psmisc python3 procps iproute2 ca-certificates gnupg \
+    lsof psmisc python3 python3-yaml procps iproute2 ca-certificates gnupg \
     || gagal "apt install gagal/timeout 900 dtk. Periksa jaringan/mirror, lalu ulangi instalasi."
 
 ok "Paket sistem terinstal."
