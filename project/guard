@@ -35,6 +35,7 @@ ENABLED=0
 IP_CONN_MAX=200      # koneksi dari satu IP -> blokir
 TOTAL_CONN_MAX=1500  # total koneksi -> notif serangan
 SSH_FAIL_MAX=20      # login SSH gagal/menit dari satu IP -> blokir
+SCAN_MAX=20          # intip file sensitif/menit dari satu IP -> blokir + lapor
 BLOCK_HOURS=3        # lama blokir IP penyerang
 [ -f "$GUARD_CONF" ] && . "$GUARD_CONF" 2>/dev/null
 
@@ -45,6 +46,7 @@ ENABLED=$ENABLED
 IP_CONN_MAX=$IP_CONN_MAX
 TOTAL_CONN_MAX=$TOTAL_CONN_MAX
 SSH_FAIL_MAX=$SSH_FAIL_MAX
+SCAN_MAX=$SCAN_MAX
 BLOCK_HOURS=$BLOCK_HOURS
 EOF
     chmod 600 "$GUARD_CONF"
@@ -121,7 +123,46 @@ ssh_fails_per_ip() {
         | sort | uniq -c | sort -rn
 }
 
+
+# Scanner: intip file sensitif / halaman admin dari log nginx.
+# Baca hanya baris baru sejak pindai terakhir (offset disimpan).
+NGINX_LOG="${RZ_GUARD_NGINX_LOG:-/var/log/nginx/access.log}"
+SCAN_OFFSET_FILE="$GUARD_DIR/nginx-offset"
+scan_scanners() {
+    [ -f "$NGINX_LOG" ] || return 0
+    mkdir -p "$GUARD_DIR"
+    local size offset=0
+    size=$(stat -c %s "$NGINX_LOG" 2>/dev/null || echo 0)
+    [ -f "$SCAN_OFFSET_FILE" ] && offset=$(cat "$SCAN_OFFSET_FILE" 2>/dev/null || echo 0)
+    case "$offset" in *[!0-9]*|"") offset=0 ;; esac
+    [ "$offset" -gt "$size" ] && offset=0
+    echo "$size" > "$SCAN_OFFSET_FILE"
+    [ "$size" -eq "$offset" ] && return 0
+    local baru
+    baru=$(tail -c +$((offset + 1)) "$NGINX_LOG" 2>/dev/null)
+    [ -n "$baru" ] || return 0
+    # Baris mencurigakan: path file sensitif / admin.
+    local curiga
+    curiga=$(printf '%s\n' "$baru" | grep -iE '"(GET|POST|HEAD) [^"]*(\.git|\.env|\.aws|wp-admin|wp-login|phpmyadmin|/admin|config\.php|\.sql|backup|\.credentials)' || true)
+    [ -n "$curiga" ] || return 0
+    printf '%s\n' "$curiga" | awk '{print $1}' | sort | uniq -c | sort -rn | while read -r n ip; do
+        [ "$n" -ge "$SCAN_MAX" ] || continue
+        local contoh ua jam
+        contoh=$(printf '%s\n' "$curiga" | awk -v ip="$ip" '$1==ip' | grep -oE '"(GET|POST|HEAD) [^" ]+' | awk '{print $2}' | sort -u | head -3 | paste -sd', ' -)
+        ua=$(printf '%s\n' "$curiga" | awk -v ip="$ip" '$1==ip' | tail -1 | sed -E 's/.*"[^"]*" "([^"]*)"$/\1/')
+        jam=$(date '+%H:%M')
+        block_ip "$ip" "scanner $n percobaan"
+        notify "🚨 Ada yang nakal — $ip di $(hostname)
+$jam, $n percobaan intip file sensitif/admin.
+Yang tembus: TIDAK ADA (diblokir Guard).
+Contoh: $contoh
+Alat (User-Agent, bisa dipalsukan): $ua"
+        echo "Scanner: $ip $n percobaan ($contoh)"
+    done
+}
+
 scan() {
+    scan_scanners
     expire_blocks
     local total=0 top_ip="" top_n=0 attack=0 detail=""
     while read -r n ip; do
