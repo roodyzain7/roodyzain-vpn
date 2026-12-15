@@ -12,6 +12,10 @@ Type=simple
 User=root
 WorkingDirectory=/etc/udp-custom
 ExecStart=/usr/bin/udp-custom server
+# Binary memasang DNAT semua UDP 1:65535 -> :36712 saat start, yang
+# membunuh SlowDNS (53) dan Hysteria2 (443). Guard menyisipkan RETURN
+# untuk port-port itu sesudahnya. Lihat project/udp-custom-guard.
+ExecStartPost=/usr/bin/udp-custom-guard
 Restart=always
 RestartSec=3
 

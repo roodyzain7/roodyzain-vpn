@@ -1,0 +1,38 @@
+#!/bin/bash
+# ROODYZAIN — udp-custom-guard: jaga port UDP lain dari DNAT udp-custom.
+#
+# Binary udp-custom saat start memasang sendiri:
+#   iptables -t nat -A PREROUTING -i eth0 -p udp --dport 1:65535 \
+#       -j DNAT --to-destination :36712
+# Artinya SEMUA UDP masuk dibelokkan ke udp-custom — termasuk port 53
+# SlowDNS dan 443 Hysteria2, yang langsung mati (16 Des 2026, 182+233).
+# Aturan itu tidak pernah dicabut binary, restart menambah duplikat.
+#
+# Guard ini (ExecStartPost service udp-custom) menunggu binary selesai
+# memasang aturannya, lalu menyisipkan RETURN di posisi teratas
+# PREROUTING untuk port yang bukan milik udp-custom, dan membuang
+# duplikat DNAT. Idempoten: aman dijalankan berkali-kali.
+
+sleep 2
+
+# Port UDP yang harus tetap ke service aslinya:
+# 53 SlowDNS, 443 Hysteria2, 1194 OpenVPN, 7100:7600 UDPGW.
+for port in 53 443 1194 7100:7600; do
+    if ! iptables -t nat -C PREROUTING -p udp --dport "$port" -j RETURN 2>/dev/null; then
+        iptables -t nat -I PREROUTING 1 -p udp --dport "$port" -j RETURN 2>/dev/null
+    fi
+    if command -v ip6tables >/dev/null 2>&1; then
+        if ! ip6tables -t nat -C PREROUTING -p udp --dport "$port" -j RETURN 2>/dev/null; then
+            ip6tables -t nat -I PREROUTING 1 -p udp --dport "$port" -j RETURN 2>/dev/null
+        fi
+    fi
+done
+
+# Buang duplikat DNAT 1:65535 -> :36712, sisakan satu.
+count=$(iptables -t nat -S PREROUTING 2>/dev/null | grep -c -- '--dport 1:65535 -j DNAT --to-destination :36712')
+while [ "${count:-0}" -gt 1 ]; do
+    iptables -t nat -D PREROUTING -i eth0 -p udp --dport 1:65535 -j DNAT --to-destination :36712 2>/dev/null || break
+    count=$((count - 1))
+done
+
+exit 0

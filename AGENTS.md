@@ -626,3 +626,27 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   baris UDP HC format host:1-65535@user:pass untuk mode UDP Custom
   di HTTP Custom. Live 182+233 terverifikasi active, listen UDP 36712;
   tes connect HP belum dilaporkan.
+  LANJUTAN hari yang sama: begitu udp-custom hidup, SlowDNS 182+233
+  mati — binary udp-custom memasang DNAT PREROUTING semua UDP
+  1:65535 -> :36712 saat start (tidak pernah dicabut, restart menambah
+  duplikat), membelokkan port 53 SlowDNS + 443 Hysteria2. Perbaikan
+  project/udp-custom-guard (ExecStartPost): sisipkan RETURN teratas
+  untuk 53/443/1194/7100:7600 + buang duplikat DNAT, idempoten.
+  Live 182+233 terverifikasi urutan aturan benar, kedua service
+  active; tes HP SlowDNS + UDP HC sesudah guard belum dilaporkan.
+- `fix` ikut memeriksa + memperbaiki UDP HC (16 Des 2026, disiapkan
+  proaktif, BELUM push/live — menunggu persetujuan pemilik + hasil tes
+  HP trial UDP HC): celahnya, server lama yang update lewat selfupdate
+  hanya menerima project/* (fodder/* + setup.sh tidak ikut), jadi
+  config /etc/udp-custom/config.json + WorkingDirectory unit tidak
+  pernah sampai dan udp-custom tetap restart loop di server selain
+  182/233, dan `fix --check` tidak menampilkannya sama sekali.
+  Perbaikan di `project/fix`: UDP HC dicek hanya bila binary/unit ada
+  (tidak terpasang = tidak dilaporkan OFF); bila OFF, buat config
+  bawaan bila hilang (config operator tidak ditimpa), tambal
+  WorkingDirectory unit bila belum ada (backup .bak-udphc +
+  daemon-reload), lalu restart — termasuk mode --auto karena ini
+  perbaikan deterministik tanpa unduhan. Path override tes:
+  RZ_UDP_CUSTOM_BIN/DIR/UNIT. Teruji mock: config hilang+unit lama
+  -> FIXED, config JSON valid, unit tertambal sekali; idempotent
+  semua ON; config operator utuh; tidak terpasang -> --check bersih.

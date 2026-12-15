@@ -3,10 +3,13 @@
 #
 # Memeriksa service inti (xray, haproxy, nginx, ssh, dropbear,
 # ws-stunnel, hysteria2, openvpn-server@server, badvpn-udpgw@7100..
-# 7600) plus SLOWDNS (dnstt-server 1FTunnel, UDP 53). Bila semuanya ON, tidak
+# 7600) plus SLOWDNS (dnstt-server 1FTunnel, UDP 53) dan UDP HC
+# (udp-custom, hanya bila binary/unitnya ada). Bila semuanya ON, tidak
 # melakukan apa-apa. Bila ada yang OFF, restart HANYA service yang
-# OFF itu lalu cek ulang. Tidak mengubah config apa pun — hanya
-# restart dan melaporkan. Aman diulang (idempotent).
+# OFF itu lalu cek ulang. Satu-satunya config yang dibuat: config
+# bawaan udp-custom bila hilang (tanpa itu service restart loop
+# selamanya, 16 Des 2026) — config operator tidak pernah ditimpa.
+# Aman diulang (idempotent).
 #
 # Pakai: fix            (periksa lalu perbaiki yang OFF)
 #        fix --check     (cek saja: tampilkan status + ringkasan
@@ -96,6 +99,58 @@ _slowdns_never_installed() {
     [ -x "$hc_bin" ] && return 1
     grep -q '"port"[[:space:]]*:[[:space:]]*53' \
         "$RZ_XRAY_DIR/config.json" 2>/dev/null && return 1
+    return 0
+}
+
+# UDP HC (udp-custom, mode UDP Custom HTTP Custom): opsional, hanya
+# diperiksa bila binary atau unitnya ada — server yang tidak pernah
+# memasangnya tidak dilaporkan OFF. Install lama yang update script
+# saja (selfupdate hanya mengganti project/*, fodder/* + setup.sh
+# tidak ikut) tidak mendapat /etc/udp-custom/config.json maupun
+# WorkingDirectory di unit, jadi service-nya restart loop terus
+# (16 Des 2026, 182/233). Karena itu `fix` membuat config bawaan
+# bila hilang dan menambal WorkingDirectory unit bila belum ada,
+# baru restart. Path bisa di-override untuk tes.
+RZ_UDP_CUSTOM_BIN="${RZ_UDP_CUSTOM_BIN:-/usr/bin/udp-custom}"
+RZ_UDP_CUSTOM_DIR="${RZ_UDP_CUSTOM_DIR:-/etc/udp-custom}"
+RZ_UDP_CUSTOM_UNIT="${RZ_UDP_CUSTOM_UNIT:-/etc/systemd/system/udp-custom.service}"
+
+_udpcustom_installed() {
+    [ -x "$RZ_UDP_CUSTOM_BIN" ] && return 0
+    _unit_exists udp-custom
+}
+
+_udpcustom_on() {
+    _svc_on udp-custom
+}
+
+# Buat config bawaan bila hilang (tidak menimpa config operator) dan
+# pastikan unit membaca config itu (WorkingDirectory). 0 bila siap
+# di-restart.
+_udpcustom_ensure_config() {
+    mkdir -p "$RZ_UDP_CUSTOM_DIR" 2>/dev/null || return 1
+    if [ ! -f "$RZ_UDP_CUSTOM_DIR/config.json" ]; then
+        cat > "$RZ_UDP_CUSTOM_DIR/config.json" <<'EOF'
+{
+  "listen": ":36712",
+  "stream_buffer": 33554432,
+  "receive_buffer": 83886080,
+  "auth": {
+    "mode": "passwords"
+  }
+}
+EOF
+        echo "    Config udp-custom dibuat: $RZ_UDP_CUSTOM_DIR/config.json"
+    fi
+    if [ -f "$RZ_UDP_CUSTOM_UNIT" ] \
+        && ! grep -q "^WorkingDirectory=$RZ_UDP_CUSTOM_DIR\$" "$RZ_UDP_CUSTOM_UNIT" 2>/dev/null; then
+        [ -f "$RZ_UDP_CUSTOM_UNIT.bak-udphc" ] \
+            || cp "$RZ_UDP_CUSTOM_UNIT" "$RZ_UDP_CUSTOM_UNIT.bak-udphc" 2>/dev/null
+        if sed -i "/^\[Service\]/a WorkingDirectory=$RZ_UDP_CUSTOM_DIR" "$RZ_UDP_CUSTOM_UNIT" 2>/dev/null; then
+            echo "    Unit udp-custom ditambal WorkingDirectory=$RZ_UDP_CUSTOM_DIR"
+            systemctl daemon-reload >/dev/null 2>&1 || true
+        fi
+    fi
     return 0
 }
 
@@ -263,6 +318,7 @@ _autofix_notify() {
     off_line=""
     for s in $OFF_LIST; do off_line="${off_line:+$off_line, }$s"; done
     [ "$SLOWDNS_BAD" -eq 1 ] && off_line="${off_line:+$off_line, }SLOWDNS (UDP 53)"
+    [ "${UDP_CUSTOM_BAD:-0}" -eq 1 ] && off_line="${off_line:+$off_line, }UDP HC (udp-custom)"
     msg="$(printf '%s\n      AUTO-FIX\n%s' "$B" "$B")"
     msg="${msg}
 Waktu   : $(rz_tg_id_date "$(date '+%Y-%m-%d')" 2>/dev/null || date '+%Y-%m-%d'), $(date '+%H:%M') WIB
@@ -341,10 +397,23 @@ else
     SLOWDNS_BAD=1
 fi
 
-# Jumlah OFF = service OFF + SLOWDNS bila bermasalah.
+# UDP HC dicek terpisah dan hanya bila terpasang (opsional).
+UDP_CUSTOM_BAD=0
+if _udpcustom_installed; then
+    if _udpcustom_on; then
+        _report_line "UDP HC (udp-custom)" "ON" "$GREEN"
+        ON_COUNT=$((ON_COUNT + 1))
+    else
+        _report_line "UDP HC (udp-custom)" "OFF" "$RED"
+        UDP_CUSTOM_BAD=1
+    fi
+fi
+
+# Jumlah OFF = service OFF + SLOWDNS/UDP HC bila bermasalah.
 OFF_COUNT=0
 for _s in $OFF_LIST; do OFF_COUNT=$((OFF_COUNT + 1)); done
 [ "$SLOWDNS_BAD" -eq 1 ] && OFF_COUNT=$((OFF_COUNT + 1))
+[ "$UDP_CUSTOM_BAD" -eq 1 ] && OFF_COUNT=$((OFF_COUNT + 1))
 
 # Ringkasan "ON: X | OFF: Y" + daftar yang OFF (bila ada).
 _print_summary_counts() {
@@ -354,6 +423,7 @@ _print_summary_counts() {
         echo -e "${RED}Yang OFF:${RESET}"
         for _s in $OFF_LIST; do echo "  - $_s"; done
         [ "$SLOWDNS_BAD" -eq 1 ] && echo "  - SLOWDNS (UDP 53)"
+        [ "$UDP_CUSTOM_BAD" -eq 1 ] && echo "  - UDP HC (udp-custom)"
     fi
 }
 
@@ -369,7 +439,7 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
 fi
 
 # --- Tahap 2: semua ON -> selesai tanpa restart ---
-if [ -z "$OFF_LIST" ] && [ "$SLOWDNS_BAD" -eq 0 ]; then
+if [ -z "$OFF_LIST" ] && [ "$SLOWDNS_BAD" -eq 0 ] && [ "$UDP_CUSTOM_BAD" -eq 0 ]; then
     echo
     echo -e "${GREEN}Semua service ON — tidak ada yang perlu diperbaiki.${RESET}"
     # Mode --auto: semua sudah ON (pulih sendiri / diperbaiki manual) —
@@ -519,6 +589,32 @@ if [ "$SLOWDNS_BAD" -eq 1 ]; then
             echo "    Cek: $(_diag_cmd xray)"
             FAILED=$((FAILED + 1))
             FAILED_LIST="$FAILED_LIST SLOWDNS"
+        fi
+    fi
+fi
+
+# UDP HC diperbaiki: buat config bawaan bila hilang + tambal
+# WorkingDirectory unit bila belum ada (install lama yang update
+# script saja tidak mendapat keduanya), lalu restart. Ini perbaikan
+# deterministik tanpa unduhan/install, jadi boleh juga di mode
+# --auto — restart loop 100 ribu kali tidak boleh dibiarkan cron.
+if [ "$UDP_CUSTOM_BAD" -eq 1 ]; then
+    if _udpcustom_on; then
+        _report_line "UDP HC (udp-custom)" "FIXED (ON)" "$GREEN"
+        FIXED=$((FIXED + 1))
+        FIXED_LIST="$FIXED_LIST udp-custom"
+    else
+        _udpcustom_ensure_config
+        printf '  %-24s : restart... ' "UDP HC (udp-custom)"
+        if systemctl restart udp-custom 2>/dev/null && _wait_on udp-custom; then
+            echo -e "${GREEN}FIXED (ON)${RESET}"
+            FIXED=$((FIXED + 1))
+            FIXED_LIST="$FIXED_LIST udp-custom"
+        else
+            echo -e "${RED}MASIH GAGAL${RESET}"
+            echo "    Cek: journalctl -u udp-custom -n 30"
+            FAILED=$((FAILED + 1))
+            FAILED_LIST="$FAILED_LIST udp-custom"
         fi
     fi
 fi
