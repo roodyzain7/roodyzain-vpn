@@ -134,6 +134,11 @@ rz_domain() {
     fi
 }
 
+# Domain kedua (Features [19] domain2) — kosong bila belum dipasang.
+rz_domain2() {
+    [ -s "$RZ_XRAY_DIR/domain2" ] && head -n 1 "$RZ_XRAY_DIR/domain2" || echo ""
+}
+
 # Cetak UUID v4 baru.
 rz_uuid() {
     if [ -r /proc/sys/kernel/random/uuid ]; then
@@ -973,6 +978,22 @@ rz_show_account() {
         echo "  Link HTTPUpgrade non-TLS: ${_rz_links[4]}"
         echo "  Link XHTTP TLS          : ${_rz_links[5]}"
         echo "  Link XHTTP non-TLS      : ${_rz_links[6]}"
+    fi
+    # Domain kedua (bila dipasang): akun sama, link TLS + gRPC saja.
+    local domain2
+    domain2="$(rz_domain2)"
+    if [ -n "$domain2" ]; then
+        local -a _rz_links2=()
+        case "$proto" in
+            vmess) mapfile -t _rz_links2 < <(rz_link_vmess "$user" "$id" "$domain2") ;;
+            vless) mapfile -t _rz_links2 < <(rz_link_vless "$user" "$id" "$domain2") ;;
+            trojan) mapfile -t _rz_links2 < <(rz_link_trojan "$user" "$id" "$domain2") ;;
+            shadowsocks) mapfile -t _rz_links2 < <(rz_link_ss "$user" "$id" "$domain2") ;;
+        esac
+        echo "  ────────────────────────────────────────────────────────"
+        echo "  Domain kedua: $domain2"
+        echo "  Link TLS    : ${_rz_links2[0]}"
+        echo "  Link gRPC   : ${_rz_links2[2]}"
     fi
     # SlowDNS (HC + 1FTunnel) — tampil bila akun terdaftar di inbound
     # slowdns yang sesuai (vless/vmess/trojan-slowdns).

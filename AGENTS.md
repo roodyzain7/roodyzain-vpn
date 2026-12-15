@@ -586,3 +586,15 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   bila blok elemen terakhir. Tes config `xray run -test` + rollback
   dari config.json.bak-warp bila gagal. SSH/SlowDNS tidak lewat WARP.
   Mock teruji: on/on idempoten/off/off + menu EOF.
+
+- Domain kedua (15 Des 2026, permintaan pemilik "script ip vps pake 2
+  domain"): `project/domain2`, Features [19]. Routing HAProxy tidak
+  berdasarkan SNI, jadi domain kedua cukup record A ke IP VPS yang
+  sama + sertifikat SAN memuat kedua domain (acme.sh standalone
+  --issue -d utama -d kedua --force, install-cert domain utama,
+  haproxy/nginx stop sebentar). Nama disimpan /etc/xray/domain2;
+  rz_domain2() di rzlib; rz_show_account menampilkan seksi Domain
+  kedua (link TLS + gRPC) bila terpasang. Hapus = terbitkan ulang
+  sertifikat domain utama saja. SlowDNS tidak berubah. CLI:
+  domain2 [status|set <domain>|hapus]. Mock teruji: bash -n, status,
+  menu EOF keluar, output akun domain kedua. Belum dites live/push.

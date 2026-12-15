@@ -105,9 +105,10 @@ while true; do
     echo "  [16] Pasang SlowDNS 1FTunnel"
     echo "  [17] Update Script dari GitHub"
     echo "  [18] Cloudflare WARP (outbound Xray)"
+    echo "  [19] Domain Kedua (satu IP, dua domain)"
     echo "  [0/x] Kembali ke Menu Utama"
     echo
-    read -r -p "Pilih menu [1-18/0/x]: " pil || exit 0
+    read -r -p "Pilih menu [1-19/0/x]: " pil || exit 0
     case "$pil" in
         1) rz_run limitip ;;
         2) rz_run limitipssh ;;
@@ -127,6 +128,7 @@ while true; do
         16) rz_run install-slowdns-1ftunnel ;;
         17) rz_run selfupdate ;;
         18) rz_run warp ;;
+        19) rz_run domain2 ;;
         0|x|X)
             if command -v menu >/dev/null 2>&1; then menu;
             elif [ -x "$RZ_SCRIPT_DIR/menu" ]; then "$RZ_SCRIPT_DIR/menu"; fi
