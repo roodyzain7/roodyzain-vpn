@@ -44,7 +44,29 @@ issue_cert() {
     echo "Menerbitkan sertifikat untuk: $main $* ..."
     systemctl stop haproxy nginx 2>/dev/null
     "$ACME_SH" --set-default-ca --server letsencrypt >/dev/null 2>&1
+    local issued=0
     if "$ACME_SH" --issue "${args[@]}" --standalone -k ec-256 --force; then
+        issued=1
+    else
+        # Let's Encrypt membatasi 50 sertifikat/minggu per registered
+        # domain — suffix bersama seperti .qd.je sering kena. Cadangan:
+        # ZeroSSL (butuh email akun; simpan di /etc/xray/acme-email).
+        echo -e "${YELLOW}Let's Encrypt gagal, mencoba ZeroSSL...${RESET}"
+        local acme_email="${RZ_ACME_EMAIL:-}"
+        [ -z "$acme_email" ] && [ -s /etc/xray/acme-email ] && acme_email="$(head -n 1 /etc/xray/acme-email)"
+        if [ -z "$acme_email" ]; then
+            read -r -p "Email untuk akun ZeroSSL: " acme_email || acme_email=""
+        fi
+        if [ -n "$acme_email" ]; then
+            printf '%s\n' "$acme_email" > /etc/xray/acme-email
+            chmod 600 /etc/xray/acme-email
+            "$ACME_SH" --register-account -m "$acme_email" --server zerossl >/dev/null 2>&1
+            if "$ACME_SH" --issue "${args[@]}" --standalone -k ec-256 --server zerossl --force; then
+                issued=1
+            fi
+        fi
+    fi
+    if [ "$issued" = "1" ]; then
         "$ACME_SH" --install-cert -d "$main" --ecc \
             --fullchain-file /etc/haproxy/roodyzain.crt \
             --key-file /etc/haproxy/roodyzain.key \

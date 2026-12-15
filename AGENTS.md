@@ -598,3 +598,8 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   sertifikat domain utama saja. SlowDNS tidak berubah. CLI:
   domain2 [status|set <domain>|hapus]. Mock teruji: bash -n, status,
   menu EOF keluar, output akun domain kedua. Belum dites live/push.
+  Fallback ZeroSSL (15 Des 2026, live 233): Let's Encrypt menolak
+  roodyzain.qd.je (batas 50 sertifikat/minggu per registered domain
+  qd.je), sertifikat SAN diterbitkan ZeroSSL dan kedua domain teruji
+  WS 101. domain2 kini otomatis mencoba ZeroSSL bila LE gagal
+  (email akun dari RZ_ACME_EMAIL / /etc/xray/acme-email / prompt).
