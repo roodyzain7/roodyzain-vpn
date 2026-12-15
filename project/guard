@@ -1,0 +1,253 @@
+#!/bin/bash
+# ROODYZAIN — guard: pertahanan + notif serangan.
+# Pantau tiap menit (cron): koneksi per IP, total koneksi, banjir UDP,
+# brute-force SSH. IP penyerang diblokir sementara di iptables
+# (chain RZ-GUARD, lepas sendiri), notif Telegram ke pemilik
+# (rz_tg_send, hanya bila settelegram aktif).
+# Batas jujur: menahan serangan kecil-sedang + brute-force.
+# DDoS yang membanjiri jalur internet hanya bisa ditahan provider.
+#
+# Pemakaian: guard [on|off|status|scan|list|unblock <ip>]
+# Tanpa argumen: menu interaktif.
+
+RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
+    # shellcheck disable=SC1091
+    . "$RZ_SCRIPT_DIR/rzlib"
+elif [ -f /usr/bin/rzlib ]; then
+    # shellcheck disable=SC1091
+    . /usr/bin/rzlib
+fi
+if ! type rz_header >/dev/null 2>&1; then
+    rz_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_footer() { printf '\n----------------------------------------\n'; }
+fi
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+GUARD_DIR="${RZ_GUARD_DIR:-/etc/xray/guard}"
+GUARD_CONF="$GUARD_DIR/guard.conf"
+BLOCKED_DIR="$GUARD_DIR/blocked"
+ALERT_FILE="$GUARD_DIR/alert-active"
+CRON_FILE="${RZ_GUARD_CRON:-/etc/cron.d/roodyzain-guard}"
+
+# Ambang default (bisa diubah di guard.conf).
+ENABLED=0
+IP_CONN_MAX=200      # koneksi dari satu IP -> blokir
+TOTAL_CONN_MAX=1500  # total koneksi -> notif serangan
+SSH_FAIL_MAX=20      # login SSH gagal/menit dari satu IP -> blokir
+BLOCK_HOURS=3        # lama blokir IP penyerang
+[ -f "$GUARD_CONF" ] && . "$GUARD_CONF" 2>/dev/null
+
+save_conf() {
+    mkdir -p "$GUARD_DIR"
+    cat > "$GUARD_CONF" <<EOF
+ENABLED=$ENABLED
+IP_CONN_MAX=$IP_CONN_MAX
+TOTAL_CONN_MAX=$TOTAL_CONN_MAX
+SSH_FAIL_MAX=$SSH_FAIL_MAX
+BLOCK_HOURS=$BLOCK_HOURS
+EOF
+    chmod 600 "$GUARD_CONF"
+}
+
+notify() {
+    if type rz_tg_send >/dev/null 2>&1; then
+        rz_tg_send "$1" >/dev/null 2>&1 || true
+    fi
+}
+
+ipt() {
+    [ -n "${RZ_GUARD_NO_IPTABLES:-}" ] && return 0
+    iptables "$@" 2>/dev/null
+}
+
+ensure_chain() {
+    ipt -n -L RZ-GUARD >/dev/null 2>&1 || ipt -N RZ-GUARD
+    ipt -C INPUT -j RZ-GUARD 2>/dev/null || ipt -I INPUT -j RZ-GUARD
+}
+
+is_private() {
+    case "$1" in
+        127.*|10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|::1|fe80:*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+block_ip() {
+    local ip="$1" reason="$2"
+    is_private "$ip" && return 0
+    mkdir -p "$BLOCKED_DIR"
+    if [ ! -f "$BLOCKED_DIR/$ip" ]; then
+        ensure_chain
+        ipt -C RZ-GUARD -s "$ip" -j DROP 2>/dev/null || ipt -A RZ-GUARD -s "$ip" -j DROP
+        echo "$(date +%s) $reason" > "$BLOCKED_DIR/$ip"
+        notify "🛡 ROODYZAIN Guard: IP $ip diblokir $BLOCK_HOURS jam ($reason) di $(hostname)."
+        echo "Diblokir: $ip ($reason)"
+    fi
+}
+
+unblock_ip() {
+    local ip="$1"
+    ipt -D RZ-GUARD -s "$ip" -j DROP
+    rm -f "$BLOCKED_DIR/$ip"
+    echo "Blokir dibuka: $ip"
+}
+
+expire_blocks() {
+    [ -d "$BLOCKED_DIR" ] || return 0
+    local now f ip ts
+    now=$(date +%s)
+    for f in "$BLOCKED_DIR"/*; do
+        [ -f "$f" ] || continue
+        ip=$(basename "$f")
+        ts=$(cut -d' ' -f1 "$f")
+        if [ -n "$ts" ] && [ $((now - ts)) -ge $((BLOCK_HOURS * 3600)) ]; then
+            unblock_ip "$ip" >/dev/null
+        fi
+    done
+}
+
+# Hitung koneksi per IP dari ss (TCP+UDP, bukan LISTEN).
+conn_per_ip() {
+    ss -tun 2>/dev/null | awk 'NR>1 && $1!="LISTEN" {print $6}' \
+        | sed -E 's/^\[?([0-9a-fA-F:.]+)\]?:[0-9]+$/\1/' \
+        | grep -vE '^\*$|^0\.0\.0\.0$|^::$' | sort | uniq -c | sort -rn
+}
+
+ssh_fails_per_ip() {
+    journalctl -u ssh -u sshd --since "1 minute ago" --no-pager 2>/dev/null \
+        | grep -iE "failed password|invalid user" \
+        | grep -oE "from [0-9a-fA-F:.]+" | awk '{print $2}' \
+        | sort | uniq -c | sort -rn
+}
+
+scan() {
+    expire_blocks
+    local total=0 top_ip="" top_n=0 attack=0 detail=""
+    while read -r n ip; do
+        [ -n "$n" ] || continue
+        total=$((total + n))
+        if [ "$n" -gt "$top_n" ]; then top_n=$n; top_ip=$ip; fi
+        if [ "$n" -ge "$IP_CONN_MAX" ]; then
+            attack=1
+            detail="$detail
+$ip: $n koneksi"
+            block_ip "$ip" "$n koneksi"
+        fi
+    done <<EOF
+$(conn_per_ip)
+EOF
+    while read -r n ip; do
+        [ -n "$n" ] || continue
+        if [ "$n" -ge "$SSH_FAIL_MAX" ]; then
+            attack=1
+            detail="$detail
+$ip: $n login SSH gagal/menit"
+            block_ip "$ip" "brute-force SSH $n/menit"
+        fi
+    done <<EOF
+$(ssh_fails_per_ip)
+EOF
+    if [ "$total" -ge "$TOTAL_CONN_MAX" ]; then
+        attack=1
+        detail="$detail
+Total koneksi: $total (terbanyak $top_ip: $top_n)"
+    fi
+    if [ "$attack" -eq 1 ] && [ ! -f "$ALERT_FILE" ]; then
+        mkdir -p "$GUARD_DIR"
+        date +%s > "$ALERT_FILE"
+        notify "🚨 ROODYZAIN Guard: SERANGAN terdeteksi di $(hostname).$detail"
+        echo "Serangan terdeteksi.$detail"
+    elif [ "$attack" -eq 0 ] && [ -f "$ALERT_FILE" ]; then
+        rm -f "$ALERT_FILE"
+        notify "✅ ROODYZAIN Guard: serangan di $(hostname) sudah berhenti. Total koneksi sekarang $total."
+        echo "Serangan berhenti. Total koneksi: $total"
+    else
+        echo "Normal. Total koneksi: $total (terbanyak ${top_ip:-tidak ada}: $top_n)"
+    fi
+}
+
+guard_on() {
+    ENABLED=1
+    save_conf
+    ensure_chain
+    if [ -z "${RZ_GUARD_NO_CRON:-}" ]; then
+        printf '* * * * * root /usr/bin/guard scan >/dev/null 2>&1\n' > "$CRON_FILE"
+        chmod 644 "$CRON_FILE"
+    fi
+    echo -e "Guard: ${GREEN}AKTIF${RESET} (pantau tiap menit, blokir IP > $IP_CONN_MAX koneksi / brute-force SSH, notif Telegram bila settelegram aktif)"
+}
+
+guard_off() {
+    ENABLED=0
+    save_conf
+    rm -f "$CRON_FILE"
+    echo -e "Guard: ${YELLOW}MATI${RESET} (blokir yang sudah ada tetap sampai kedaluwarsa / dibuka manual)"
+}
+
+status() {
+    rz_header "GUARD — PERTAHANAN & NOTIF SERANGAN"
+    if [ "$ENABLED" = "1" ]; then echo -e "Status: ${GREEN}AKTIF${RESET}"; else echo -e "Status: ${YELLOW}MATI${RESET}"; fi
+    echo "Ambang: blokir IP >= $IP_CONN_MAX koneksi, brute-force SSH >= $SSH_FAIL_MAX gagal/menit,"
+    echo "        notif bila total koneksi >= $TOTAL_CONN_MAX, blokir $BLOCK_HOURS jam."
+    echo
+    list_blocked
+    rz_footer
+}
+
+list_blocked() {
+    echo "IP terblokir:"
+    local ada=0 f ip ts reason
+    if [ -d "$BLOCKED_DIR" ]; then
+        for f in "$BLOCKED_DIR"/*; do
+            [ -f "$f" ] || continue
+            ada=1
+            ip=$(basename "$f")
+            ts=$(cut -d' ' -f1 "$f")
+            reason=$(cut -d' ' -f2- "$f")
+            echo "  $ip — $reason (sejak $(date -d "@$ts" '+%F %T' 2>/dev/null || echo "$ts"))"
+        done
+    fi
+    [ "$ada" -eq 0 ] && echo "  (tidak ada)"
+}
+
+menu() {
+    while true; do
+        clear 2>/dev/null
+        status
+        echo "  [1] Nyalakan guard"
+        echo "  [2] Matikan guard"
+        echo "  [3] Pindai sekarang"
+        echo "  [4] Buka blokir IP"
+        echo "  [0/x] Kembali"
+        echo
+        read -r -p "Pilih menu [1-4/0/x]: " pil || return 0
+        case "$pil" in
+            1) guard_on ;;
+            2) guard_off ;;
+            3) scan ;;
+            4)
+                read -r -p "IP yang mau dibuka blokirnya: " ip || return 0
+                [ -n "$ip" ] && unblock_ip "$ip"
+                ;;
+            0|x|X) return 0 ;;
+            *) echo -e "${RED}Pilihan tidak valid.${RESET}" ;;
+        esac
+        read -n 1 -s -r -p "Tekan tombol apa pun untuk lanjut..." || return 0
+        echo
+    done
+}
+
+case "${1:-}" in
+    on) guard_on ;;
+    off) guard_off ;;
+    status) status ;;
+    scan) scan ;;
+    list) list_blocked ;;
+    unblock)
+        [ -n "${2:-}" ] || { echo "Pakai: guard unblock <ip>"; exit 1; }
+        unblock_ip "$2"
+        ;;
+    "") menu ;;
+    *) echo "Pakai: guard [on|off|status|scan|list|unblock <ip>]"; exit 1 ;;
+esac
