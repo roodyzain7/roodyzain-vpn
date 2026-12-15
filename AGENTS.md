@@ -603,3 +603,14 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   qd.je), sertifikat SAN diterbitkan ZeroSSL dan kedua domain teruji
   WS 101. domain2 kini otomatis mencoba ZeroSSL bila LE gagal
   (email akun dari RZ_ACME_EMAIL / /etc/xray/acme-email / prompt).
+
+- BUG limitip x Cloudflare (16 Des 2026, 182): pembeli yang connect
+  lewat proxy oranye CF datang dari IP edge CF yang berganti tiap
+  koneksi (172.64.x, 162.158.x, 104.23.x) — limitip menghitungnya
+  196 IP dalam 10 menit dan mengunci akun ikhsan palsu (UUID dihapus
+  dari semua inbound, DB tetap ada). Perbaikan: `scan_log` melewati
+  range IP resmi Cloudflare (IPv4 + awalan IPv6, fungsi awk `is_cf`).
+  Konsekuensi: akun yang connect via CF tidak dimonitor IP-nya
+  (IP asli pembeli tidak terlihat server) — lebih baik daripada
+  terkunci palsu. Teruji mock: 3 IP edge CF + 2 IP asli = tidak
+  melebihi batas.

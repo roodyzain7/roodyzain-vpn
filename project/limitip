@@ -155,11 +155,36 @@ user_ids() {
 # dulu salah dibaca: yang diambil nomor PORT-nya, sehingga satu HP
 # terbaca puluhan "IP" dan akun terkunci palsu (233, 14 Des 2026).
 # IP localhost/privat dilewati (itu proxy/internal, bukan device pembeli).
+# IP edge Cloudflare JUGA dilewati: pembeli yang connect lewat proxy
+# oranye CF datang dari IP edge yang berganti-ganti tiap koneksi,
+# sehingga satu HP terbaca ratusan "IP" dan akun terkunci palsu
+# (ikhsan di 182, 16 Des 2026: 196 IP edge CF dalam 10 menit).
+# Range resmi Cloudflare (cloudflare.com/ips), IPv4 + awalan IPv6.
 scan_log() {
     local ws
     ws="$(date -d "-${WINDOW_MIN} minutes" '+%Y/%m/%d %H:%M:%S' 2>/dev/null)"
     [ -f "$ACCESS_LOG" ] || return 1
     awk -v ws="$ws" '
+    function is_cf(ip,   n, o) {
+        if (ip ~ /:/) return (ip ~ /^(2400:cb00|2606:4700|2803:f800|2405:b500|2405:8100|2a06:98c0|2c0f:f248):/)
+        n = split(ip, o, ".")
+        if (n != 4) return 0
+        if (o[1] == 173 && o[2] == 245 && o[3] >= 48 && o[3] <= 63) return 1
+        if (o[1] == 103 && o[2] == 21 && o[3] >= 244 && o[3] <= 247) return 1
+        if (o[1] == 103 && o[2] == 22 && o[3] >= 200 && o[3] <= 203) return 1
+        if (o[1] == 103 && o[2] == 31 && o[3] >= 4 && o[3] <= 7) return 1
+        if (o[1] == 141 && o[2] == 101 && o[3] >= 64 && o[3] <= 127) return 1
+        if (o[1] == 108 && o[2] == 162 && o[3] >= 192 && o[3] <= 255) return 1
+        if (o[1] == 190 && o[2] == 93 && o[3] >= 240 && o[3] <= 255) return 1
+        if (o[1] == 188 && o[2] == 114 && o[3] >= 96 && o[3] <= 111) return 1
+        if (o[1] == 197 && o[2] == 234 && o[3] >= 240 && o[3] <= 243) return 1
+        if (o[1] == 198 && o[2] == 41 && o[3] >= 128 && o[3] <= 255) return 1
+        if (o[1] == 162 && (o[2] == 158 || o[2] == 159)) return 1
+        if (o[1] == 104 && o[2] >= 16 && o[2] <= 27) return 1
+        if (o[1] == 172 && o[2] >= 64 && o[2] <= 71) return 1
+        if (o[1] == 131 && o[2] == 0 && o[3] >= 72 && o[3] <= 75) return 1
+        return 0
+    }
     {
         ts = $1 " " substr($2, 1, 8)
         if (ts < ws) next
@@ -172,6 +197,7 @@ scan_log() {
         if (ip == "") next
         if (ip !~ /[.:]/) next
         if (ip ~ /^127\./ || ip ~ /^10\./ || ip ~ /^192\.168\./ || ip ~ /^172\.(1[6-9]|2[0-9]|3[01])\./) next
+        if (is_cf(ip)) next
         user = ""
         for (i = 5; i <= NF; i++) if ($i == "email:") { user = $(i+1); break }
         if (user == "") next
