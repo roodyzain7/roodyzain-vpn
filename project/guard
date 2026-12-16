@@ -75,9 +75,46 @@ is_private() {
     esac
 }
 
+# IP edge Cloudflare (range resmi cloudflare.com/ips, sama seperti
+# limitip). IP ini BUKAN penyerang/pembeli: satu IP edge dipakai
+# bergantian oleh banyak pengunjung lewat proxy oranye, termasuk
+# pembeli. Memblokirnya di iptables ikut memutus pembeli yang
+# kebetulan lewat edge yang sama (scanner 172.69.9.10 di 233,
+# 16 Des 2026). Scanner lewat Cloudflare tetap dilaporkan, tapi
+# tidak diblokir di sini — file sensitifnya memang tidak ada (404),
+# dan blokir yang benar tempatnya di Cloudflare, bukan di VPS.
+is_cloudflare() {
+    local ip="$1" a b c d rest
+    case "$ip" in
+        2400:cb00:*|2606:4700:*|2803:f800:*|2405:b500:*|2405:8100:*|2a06:98c0:*|2c0f:f248:*) return 0 ;;
+        *.*.*.*) ;;
+        *) return 1 ;;
+    esac
+    IFS=. read -r a b c d rest <<< "$ip"
+    case "$a$b$c$d" in *[!0-9]*|"") return 1 ;; esac
+    [ -n "$rest" ] && return 1
+    if [ "$a" -eq 173 ] && [ "$b" -eq 245 ] && [ "$c" -ge 48 ] && [ "$c" -le 63 ]; then return 0; fi
+    if [ "$a" -eq 103 ] && [ "$b" -eq 21 ] && [ "$c" -ge 244 ] && [ "$c" -le 247 ]; then return 0; fi
+    if [ "$a" -eq 103 ] && [ "$b" -eq 22 ] && [ "$c" -ge 200 ] && [ "$c" -le 203 ]; then return 0; fi
+    if [ "$a" -eq 103 ] && [ "$b" -eq 31 ] && [ "$c" -ge 4 ] && [ "$c" -le 7 ]; then return 0; fi
+    if [ "$a" -eq 141 ] && [ "$b" -eq 101 ] && [ "$c" -ge 64 ] && [ "$c" -le 127 ]; then return 0; fi
+    if [ "$a" -eq 108 ] && [ "$b" -eq 162 ] && [ "$c" -ge 192 ]; then return 0; fi
+    if [ "$a" -eq 190 ] && [ "$b" -eq 93 ] && [ "$c" -ge 240 ]; then return 0; fi
+    if [ "$a" -eq 188 ] && [ "$b" -eq 114 ] && [ "$c" -ge 96 ] && [ "$c" -le 111 ]; then return 0; fi
+    if [ "$a" -eq 197 ] && [ "$b" -eq 234 ] && [ "$c" -ge 240 ] && [ "$c" -le 243 ]; then return 0; fi
+    if [ "$a" -eq 198 ] && [ "$b" -eq 41 ] && [ "$c" -ge 128 ]; then return 0; fi
+    if [ "$a" -eq 162 ] && { [ "$b" -eq 158 ] || [ "$b" -eq 159 ]; }; then return 0; fi
+    if [ "$a" -eq 104 ] && [ "$b" -ge 16 ] && [ "$b" -le 27 ]; then return 0; fi
+    if [ "$a" -eq 172 ] && [ "$b" -ge 64 ] && [ "$b" -le 71 ]; then return 0; fi
+    if [ "$a" -eq 131 ] && [ "$b" -eq 0 ] && [ "$c" -ge 72 ] && [ "$c" -le 75 ]; then return 0; fi
+    return 1
+}
+
 block_ip() {
     local ip="$1" reason="$2"
     is_private "$ip" && return 0
+    # Jangan pernah blokir IP edge Cloudflare (lihat is_cloudflare).
+    is_cloudflare "$ip" && return 0
     mkdir -p "$BLOCKED_DIR"
     if [ ! -f "$BLOCKED_DIR/$ip" ]; then
         ensure_chain
@@ -103,7 +140,11 @@ expire_blocks() {
         [ -f "$f" ] || continue
         ip=$(basename "$f")
         ts=$(cut -d' ' -f1 "$f")
-        if [ -n "$ts" ] && [ $((now - ts)) -ge $((BLOCK_HOURS * 3600)) ]; then
+        # Blokir IP edge Cloudflare dari versi lama dibuka langsung,
+        # tidak menunggu kedaluwarsa (pembeli bisa ikut terputus).
+        if is_cloudflare "$ip"; then
+            unblock_ip "$ip" >/dev/null
+        elif [ -n "$ts" ] && [ $((now - ts)) -ge $((BLOCK_HOURS * 3600)) ]; then
             unblock_ip "$ip" >/dev/null
         fi
     done
@@ -152,9 +193,13 @@ scan_scanners() {
         ua=$(printf '%s\n' "$curiga" | awk -v ip="$ip" '$1==ip' | tail -1 | sed -E 's/.*"[^"]*" "([^"]*)"$/\1/')
         jam=$(date '+%H:%M')
         block_ip "$ip" "scanner $n percobaan"
+        local tembus="Yang tembus: TIDAK ADA (diblokir Guard)."
+        if is_cloudflare "$ip"; then
+            tembus="Yang tembus: TIDAK ADA. IP ini edge Cloudflare, tidak diblokir agar pembeli lewat proxy oranye tidak ikut terputus."
+        fi
         notify "🚨 Ada yang nakal — $ip di $(hostname)
 $jam, $n percobaan intip file sensitif/admin.
-Yang tembus: TIDAK ADA (diblokir Guard).
+$tembus
 Contoh: $contoh
 Alat (User-Agent, bisa dipalsukan): $ua"
         echo "Scanner: $ip $n percobaan ($contoh)"
@@ -169,7 +214,9 @@ scan() {
         [ -n "$n" ] || continue
         total=$((total + n))
         if [ "$n" -gt "$top_n" ]; then top_n=$n; top_ip=$ip; fi
-        if [ "$n" -ge "$IP_CONN_MAX" ]; then
+        # IP edge Cloudflare menampung banyak pembeli sekaligus;
+        # jumlah koneksinya bukan tanda serangan dari satu orang.
+        if [ "$n" -ge "$IP_CONN_MAX" ] && ! is_cloudflare "$ip"; then
             attack=1
             detail="$detail
 $ip: $n koneksi"
