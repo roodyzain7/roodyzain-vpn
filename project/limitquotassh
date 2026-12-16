@@ -48,8 +48,8 @@ set_quota() {
     local user="$1" gb="$2"
     mkdir -p "$(dirname "$QUOTA_DB")"
     touch "$QUOTA_DB"
-    grep -v "^${user} " "$QUOTA_DB" > "$QUOTA_DB.tmp" 2>/dev/null || true
-    mv "$QUOTA_DB.tmp" "$QUOTA_DB"
+    grep -v "^${user} " "$QUOTA_DB" > "$QUOTA_DB.tmp.$$" 2>/dev/null || true
+    mv "$QUOTA_DB.tmp.$$" "$QUOTA_DB"
     printf '%s %s\n' "$user" "$gb" >> "$QUOTA_DB"
     if [ "$gb" = "0" ]; then
         echo -e "${GREEN}Limit kuota '$user' diset ke Unlimited (0).${RESET}"

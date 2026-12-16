@@ -689,3 +689,6 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   seumur proses), mode config dipertahankan tulis atomik, tmp DB akun
   unik mktemp, warp lock+atomik, migrasi lock, pgrep acme dipersempit
   ke path, uninstall hapus cron guard.
+  Koreksi audit ketujuh: lock warp dilepas + hormati gagal lock,
+  migrate_xray lock+atomik, rz_db mkdir sebelum mktemp + mode DB
+  dipertahankan, tmp DB penulis lain unik per proses ($$.tmp/mktemp).

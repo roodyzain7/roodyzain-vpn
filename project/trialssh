@@ -33,7 +33,7 @@ if ! type rz_header >/dev/null 2>&1; then
     rz_date_plus() { date -d "+${1:-30} days" +%Y-%m-%d; }
     rz_db_add() {
         local f; f="$(_rz_db_file "$1")"; mkdir -p "$(dirname "$f")"; touch "$f"
-        grep -v "^### $2 " "$f" > "$f.tmp" 2>/dev/null; mv "$f.tmp" "$f"
+        grep -v "^### $2 " "$f" > "$f.tmp.$$" 2>/dev/null; mv "$f.tmp.$$" "$f"
         printf '### %s %s %s\n' "$2" "$3" "$4" >> "$f"
     }
     rz_db_del() {
@@ -147,15 +147,15 @@ rz_db_add ssh "$user" "$exp_date" "$passwd"
 # --- Limit kuota trial = 1 GB ---
 mkdir -p "$(dirname "$QUOTA_DB")"
 touch "$QUOTA_DB"
-grep -v "^${user} " "$QUOTA_DB" > "$QUOTA_DB.tmp" 2>/dev/null || true
-mv "$QUOTA_DB.tmp" "$QUOTA_DB"
+grep -v "^${user} " "$QUOTA_DB" > "$QUOTA_DB.tmp.$$" 2>/dev/null || true
+mv "$QUOTA_DB.tmp.$$" "$QUOTA_DB"
 printf '%s %s\n' "$user" "1" >> "$QUOTA_DB"
 
 # --- Limit IP trial = 1 sesi (ditegakkan autokill) ---
 mkdir -p "$(dirname "$LIMIT_IP_DB")"
 touch "$LIMIT_IP_DB"
-grep -v "^${user} " "$LIMIT_IP_DB" > "$LIMIT_IP_DB.tmp" 2>/dev/null || true
-mv "$LIMIT_IP_DB.tmp" "$LIMIT_IP_DB"
+grep -v "^${user} " "$LIMIT_IP_DB" > "$LIMIT_IP_DB.tmp.$$" 2>/dev/null || true
+mv "$LIMIT_IP_DB.tmp.$$" "$LIMIT_IP_DB"
 printf '%s %s\n' "$user" "1" >> "$LIMIT_IP_DB"
 
 clear

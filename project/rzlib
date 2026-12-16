@@ -197,10 +197,11 @@ rz_db_add() {
     local proto="$1" user="$2" exp="$3" id="$4"
     local db tmp
     db="$(rz_db_file "$proto")"
-    tmp="$(mktemp "${db}.tmp.XXXXXX")"
     mkdir -p "$(rz_proto_dir "$proto")"
     touch "$db"
+    tmp="$(mktemp "${db}.tmp.XXXXXX")"
     grep -v "^### ${user} " "$db" > "$tmp" 2>/dev/null || true
+    chmod --reference="$db" "$tmp" 2>/dev/null || true
     mv "$tmp" "$db"
     echo "### $user $exp $id" >> "$db"
 }
@@ -210,10 +211,11 @@ rz_trial_add() {
     local proto="$1" user="$2" epoch="$3" id="$4"
     local db tmp
     db="$(rz_trial_file "$proto")"
-    tmp="$(mktemp "${db}.tmp.XXXXXX")"
     mkdir -p "$(rz_proto_dir "$proto")"
     touch "$db"
+    tmp="$(mktemp "${db}.tmp.XXXXXX")"
     grep -v "^### ${user} " "$db" > "$tmp" 2>/dev/null || true
+    chmod --reference="$db" "$tmp" 2>/dev/null || true
     mv "$tmp" "$db"
     echo "### $user $epoch $id" >> "$db"
 }
@@ -225,6 +227,7 @@ rz_db_del() {
         if [ -f "$db" ]; then
             tmp="$(mktemp "${db}.tmp.XXXXXX")"
             grep -v "^### ${user} " "$db" > "$tmp" 2>/dev/null || true
+            chmod --reference="$db" "$tmp" 2>/dev/null || true
             mv "$tmp" "$db"
         fi
     done
@@ -261,10 +264,11 @@ rz_db_set_exp() {
     local proto="$1" user="$2" exp="$3"
     local db tmp
     db="$(rz_db_file "$proto")"
-    tmp="$(mktemp "${db}.tmp.XXXXXX")"
     [ -f "$db" ] || return 1
+    tmp="$(mktemp "${db}.tmp.XXXXXX")"
+    chmod --reference="$db" "$tmp" 2>/dev/null || true
     awk -v u="$user" -v e="$exp" '$1 == "###" && $2 == u { $3 = e } { print }' "$db" > "$tmp" \
-        && mv "$tmp" "$db"
+        && mv "$tmp" "$db" || { rm -f "$tmp"; return 1; }
 }
 
 # rz_user_exists <proto> <user> — return 0 bila ada di DB utama atau trial.
@@ -1590,7 +1594,7 @@ rz_ssh_cleanup_user() {
     [ -z "$user" ] && return 0
     for f in "$(rz_ssh_limit_ip_db)" "$(rz_ssh_quota_db)" "$(rz_ssh_lock_db)"; do
         if [ -f "$f" ]; then
-            tmp="${f}.tmp"
+            tmp="${f}.tmp.$$"
             grep -v "^${user}[[:space:]]" "$f" > "$tmp" 2>/dev/null || true
             grep -v "^${user}$" "$tmp" > "${tmp}.2" 2>/dev/null || true
             mv "${tmp}.2" "$f"

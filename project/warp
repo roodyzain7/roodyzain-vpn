@@ -109,7 +109,8 @@ warp_register() {
 warp_apply_config() {
     # Lock penulis config yang sama dengan rzlib (lost update vs exp/limitip).
     if command -v flock >/dev/null 2>&1; then
-        exec 8>"$(dirname "$RZ_XRAY_CONFIG")/.rz-config.lock" 2>/dev/null && flock -w 30 8 || true
+        exec 8>"$(dirname "$RZ_XRAY_CONFIG")/.rz-config.lock" 2>/dev/null || return 1
+        flock -w 30 8 || { exec 8>&-; return 1; }
     fi
     RZ_WARP_ACTION="$1" RZ_WARP_DIR="$RZ_WARP_DIR" \
     RZ_XRAY_CONFIG="$RZ_XRAY_CONFIG" python3 - <<'PYEOF'
@@ -306,6 +307,9 @@ except OSError:
 os.replace(tmp, cfg)
 print("warp: outbound WARP disisipkan ke config (endpoint %s)." % endpoint)
 PYEOF
+    local rc=$?
+    exec 8>&- 2>/dev/null || true
+    return $rc
 }
 
 # Tes config + restart Xray; gagal = rollback dari backup.

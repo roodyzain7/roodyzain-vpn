@@ -54,7 +54,7 @@ set_quota() {
     read -r -p "Kuota (GB, 0 = tanpa batas): " gb
     [[ "$gb" =~ ^[0-9]+$ ]] || { echo -e "${RED}Kuota harus angka.${RESET}"; return; }
     mkdir -p "$(dirname "$QUOTA_DB")"; touch "$QUOTA_DB"
-    grep -v "^$user " "$QUOTA_DB" > "$QUOTA_DB.tmp" 2>/dev/null; mv "$QUOTA_DB.tmp" "$QUOTA_DB"
+    grep -v "^$user " "$QUOTA_DB" > "$QUOTA_DB.tmp.$$" 2>/dev/null; mv "$QUOTA_DB.tmp.$$" "$QUOTA_DB"
     printf '%s %s\n' "$user" "$gb" >> "$QUOTA_DB"
     echo -e "${GREEN}Kuota '$user' diset ke $gb GB (ambang laporan, lihat keterbatasan di header script).${RESET}"
 }

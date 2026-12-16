@@ -481,7 +481,7 @@ set_limit() {
     fi
     [[ "$limit" =~ ^[0-9]+$ ]] || { echo -e "${RED}Batas harus angka.${RESET}"; return 1; }
     mkdir -p "$(dirname "$LIMIT_DB")" 2>/dev/null; touch "$LIMIT_DB"
-    grep -v "^$user " "$LIMIT_DB" > "$LIMIT_DB.tmp" 2>/dev/null; mv "$LIMIT_DB.tmp" "$LIMIT_DB"
+    grep -v "^$user " "$LIMIT_DB" > "$LIMIT_DB.tmp.$$" 2>/dev/null; mv "$LIMIT_DB.tmp.$$" "$LIMIT_DB"
     printf '%s %s\n' "$user" "$limit" >> "$LIMIT_DB"
     echo -e "${GREEN}Batas IP '$user' diset ke $limit.${RESET}"
 }
