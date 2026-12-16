@@ -684,3 +684,8 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   haproxy di tengah validasi standalone), rz_xray_add/del flock
   penulis config + tulis atomik tmp+mv (mock add/del lulus), backup
   tulis .tmp+mv + rotasi 4 terakhir.
+  Koreksi audit keenam: autokill cron_on/off sadar baris flock
+  (regresi putaran kelima), lock config rzlib refcount+unlock (tidak
+  seumur proses), mode config dipertahankan tulis atomik, tmp DB akun
+  unik mktemp, warp lock+atomik, migrasi lock, pgrep acme dipersempit
+  ke path, uninstall hapus cron guard.

@@ -197,7 +197,7 @@ rz_db_add() {
     local proto="$1" user="$2" exp="$3" id="$4"
     local db tmp
     db="$(rz_db_file "$proto")"
-    tmp="${db}.tmp"
+    tmp="$(mktemp "${db}.tmp.XXXXXX")"
     mkdir -p "$(rz_proto_dir "$proto")"
     touch "$db"
     grep -v "^### ${user} " "$db" > "$tmp" 2>/dev/null || true
@@ -210,7 +210,7 @@ rz_trial_add() {
     local proto="$1" user="$2" epoch="$3" id="$4"
     local db tmp
     db="$(rz_trial_file "$proto")"
-    tmp="${db}.tmp"
+    tmp="$(mktemp "${db}.tmp.XXXXXX")"
     mkdir -p "$(rz_proto_dir "$proto")"
     touch "$db"
     grep -v "^### ${user} " "$db" > "$tmp" 2>/dev/null || true
@@ -223,7 +223,7 @@ rz_db_del() {
     local proto="$1" user="$2" db tmp
     for db in "$(rz_db_file "$proto")" "$(rz_trial_file "$proto")"; do
         if [ -f "$db" ]; then
-            tmp="${db}.tmp"
+            tmp="$(mktemp "${db}.tmp.XXXXXX")"
             grep -v "^### ${user} " "$db" > "$tmp" 2>/dev/null || true
             mv "$tmp" "$db"
         fi
@@ -261,7 +261,7 @@ rz_db_set_exp() {
     local proto="$1" user="$2" exp="$3"
     local db tmp
     db="$(rz_db_file "$proto")"
-    tmp="${db}.tmp"
+    tmp="$(mktemp "${db}.tmp.XXXXXX")"
     [ -f "$db" ] || return 1
     awk -v u="$user" -v e="$exp" '$1 == "###" && $2 == u { $3 = e } { print }' "$db" > "$tmp" \
         && mv "$tmp" "$db"
@@ -418,6 +418,10 @@ fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cfg) or ".", prefix=".rz-cfg-")
 try:
     with os.fdopen(fd, "w") as f:
         f.write(new_text)
+    try:
+        os.chmod(tmp, os.stat(cfg).st_mode & 0o7777)
+    except OSError:
+        pass
     os.replace(tmp, cfg)
 except BaseException:
     try:
@@ -466,17 +470,34 @@ except Exception:
 # (lost update). fd 8 + penanda env agar panggilan bersarang tidak
 # deadlock. Lock file di samping config.
 _rz_cfg_lock() {
-    [ -n "${_RZ_CFG_LOCKED:-}" ] && return 0
+    if [ -n "${_RZ_CFG_LOCKED:-}" ]; then
+        _RZ_CFG_LOCKED=$((_RZ_CFG_LOCKED + 1))
+        return 0
+    fi
     command -v flock >/dev/null 2>&1 || return 0
     local cfg="${RZ_XRAY_CONFIG:-/etc/xray/config.json}"
     exec 8>"$(dirname "$cfg")/.rz-config.lock" 2>/dev/null || return 0
-    flock -w 30 8 || return 1
+    flock -w 30 8 || { exec 8>&-; return 1; }
     _RZ_CFG_LOCKED=1
+}
+_rz_cfg_unlock() {
+    [ -n "${_RZ_CFG_LOCKED:-}" ] || return 0
+    _RZ_CFG_LOCKED=$((_RZ_CFG_LOCKED - 1))
+    if [ "$_RZ_CFG_LOCKED" -le 0 ]; then
+        unset _RZ_CFG_LOCKED
+        exec 8>&- 2>/dev/null || true
+    fi
 }
 
 rz_xray_add() {
-    local tag="$1" client="$2" mirror cid
     _rz_cfg_lock || return 1
+    _rz_xray_add_inner "$@"
+    local rc=$?
+    _rz_cfg_unlock
+    return $rc
+}
+_rz_xray_add_inner() {
+    local tag="$1" client="$2" mirror cid
     _rz_xray_add_one "$tag" "$client" || return 1
     mirror="$(_rz_ws_mirror "$tag")"
     [ -z "$mirror" ] && return 0
@@ -558,6 +579,10 @@ fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cfg) or ".", prefix=".rz-cfg-")
 try:
     with os.fdopen(fd, "w") as f:
         f.write(new_text)
+    try:
+        os.chmod(tmp, os.stat(cfg).st_mode & 0o7777)
+    except OSError:
+        pass
     os.replace(tmp, cfg)
 except BaseException:
     try:
@@ -574,8 +599,14 @@ PYEOF
 # memang tidak ada di mirror, jadi "tidak ditemukan" di sana bukan
 # kegagalan. Return code mengikuti hapus dari inbound utama.
 rz_xray_del() {
-    local tag="$1" cid="$2" mirror rc
     _rz_cfg_lock || return 1
+    _rz_xray_del_inner "$@"
+    local rc=$?
+    _rz_cfg_unlock
+    return $rc
+}
+_rz_xray_del_inner() {
+    local tag="$1" cid="$2" mirror rc
     _rz_xray_del_one "$tag" "$cid"
     rc=$?
     mirror="$(_rz_ws_mirror "$tag")"
@@ -1526,7 +1557,7 @@ rz_ssh_lock_account() {
     passwd -l "$user" >/dev/null 2>&1 || return 1
     db="$(rz_ssh_lock_db)"
     mkdir -p "$(dirname "$db")"; touch "$db"
-    tmp="${db}.tmp"
+    tmp="$(mktemp "${db}.tmp.XXXXXX")"
     grep -v "^${user}$" "$db" > "$tmp" 2>/dev/null || true
     mv "$tmp" "$db"
     printf '%s\n' "$user" >> "$db"
@@ -1544,7 +1575,7 @@ rz_ssh_unlock_account() {
     passwd -u "$user" >/dev/null 2>&1 || return 1
     db="$(rz_ssh_lock_db)"
     if [ -f "$db" ]; then
-        tmp="${db}.tmp"
+        tmp="$(mktemp "${db}.tmp.XXXXXX")"
         grep -v "^${user}$" "$db" > "$tmp" 2>/dev/null || true
         mv "$tmp" "$db"
     fi

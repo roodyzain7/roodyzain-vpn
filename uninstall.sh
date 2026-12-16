@@ -128,7 +128,7 @@ systemctl reset-failed 2>/dev/null || true
 rm -rf /etc/xray
 rm -rf /var/log/xray
 rm -f /etc/haproxy/roodyzain.pem /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key
-rm -f /etc/cron.d/roodyzain
+rm -f /etc/cron.d/roodyzain /etc/cron.d/roodyzain-guard
 rm -f /etc/sysctl.d/99-roodyzain.conf
 rm -f /usr/bin/ws-stunnel /usr/bin/ws.py
 rm -f /etc/openvpn/server/server.conf

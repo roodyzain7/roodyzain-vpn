@@ -107,6 +107,10 @@ warp_register() {
 # Sisipkan / lepas outbound + rule WARP di config Xray.
 # $1 = on|off. Validasi JSON hasil edit; gagal = config tidak disentuh.
 warp_apply_config() {
+    # Lock penulis config yang sama dengan rzlib (lost update vs exp/limitip).
+    if command -v flock >/dev/null 2>&1; then
+        exec 8>"$(dirname "$RZ_XRAY_CONFIG")/.rz-config.lock" 2>/dev/null && flock -w 30 8 || true
+    fi
     RZ_WARP_ACTION="$1" RZ_WARP_DIR="$RZ_WARP_DIR" \
     RZ_XRAY_CONFIG="$RZ_XRAY_CONFIG" python3 - <<'PYEOF'
 import base64, json, os, re, sys
@@ -166,8 +170,15 @@ if action == "off":
         sys.exit(1)
     with open(cfg + ".bak-warp", "w") as f:
         f.write(text)
-    with open(cfg, "w") as f:
+    import tempfile
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cfg) or ".", prefix=".rz-cfg-")
+    with os.fdopen(fd, "w") as f:
         f.write(new_text)
+    try:
+        os.chmod(tmp, os.stat(cfg).st_mode & 0o7777)
+    except OSError:
+        pass
+    os.replace(tmp, cfg)
     print("warp: outbound WARP dilepas dari config.")
     sys.exit(0)
 
@@ -284,8 +295,15 @@ except ValueError as e:
 
 with open(cfg + ".bak-warp", "w") as f:
     f.write(text)
-with open(cfg, "w") as f:
+import tempfile
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cfg) or ".", prefix=".rz-cfg-")
+with os.fdopen(fd, "w") as f:
     f.write(new_text)
+try:
+    os.chmod(tmp, os.stat(cfg).st_mode & 0o7777)
+except OSError:
+    pass
+os.replace(tmp, cfg)
 print("warp: outbound WARP disisipkan ke config (endpoint %s)." % endpoint)
 PYEOF
 }

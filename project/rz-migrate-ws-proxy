@@ -360,9 +360,11 @@ sync_pair() {
         if rz_xray_has_client "$dst" "$cid" 2>/dev/null; then
             continue
         fi
-        if _rz_xray_add_one "$dst" "$cj" 2>/dev/null; then
+        if _rz_cfg_lock && _rz_xray_add_one "$dst" "$cj" 2>/dev/null; then
+            _rz_cfg_unlock
             count=$((count + 1))
         else
+            _rz_cfg_unlock
             echo -e "${YELLOW}  Gagal menyalin $cid ke $dst${RESET}" >&2
         fi
     done < <(extract_clients "$src" 2>/dev/null)

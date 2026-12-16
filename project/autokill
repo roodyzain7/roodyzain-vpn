@@ -129,12 +129,12 @@ cron_on() {
             : # Baris aktif sudah ada — tidak duplikasi.
         elif grep -qs '^#.*autokill' "$CRON_FILE"; then
             # Baris ada tapi dikomentari (off) — aktifkan lagi.
-            sed -i 's|^#\s*\(\*/5 \* \* \* \* root /usr/bin/autokill.*\)|\1|' "$CRON_FILE"
+            sed -i -E 's|^#\s*(\*/5 \* \* \* \* root (flock -n [^ ]+ )?/usr/bin/autokill.*)|\1|' "$CRON_FILE"
         else
-            printf '%s\n' '*/5 * * * * root /usr/bin/autokill >/dev/null 2>&1' >> "$CRON_FILE"
+            printf '%s\n' '*/5 * * * * root flock -n /var/lock/rz-autokill.lock /usr/bin/autokill >/dev/null 2>&1' >> "$CRON_FILE"
         fi
     else
-        printf 'SHELL=/bin/bash\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n*/5 * * * * root /usr/bin/autokill >/dev/null 2>&1\n' > "$CRON_FILE"
+        printf 'SHELL=/bin/bash\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n*/5 * * * * root flock -n /var/lock/rz-autokill.lock /usr/bin/autokill >/dev/null 2>&1\n' > "$CRON_FILE"
         chmod 644 "$CRON_FILE"
     fi
     systemctl restart cron 2>/dev/null || service cron restart 2>/dev/null || true
@@ -144,7 +144,7 @@ cron_on() {
 cron_off() {
     rm -f "$LEGACY_CRON"
     if [ -f "$CRON_FILE" ]; then
-        sed -i 's|^\s*\(\*/5 \* \* \* \* root /usr/bin/autokill.*\)|#\1|' "$CRON_FILE"
+        sed -i -E 's|^\s*(\*/5 \* \* \* \* root (flock -n [^ ]+ )?/usr/bin/autokill.*)|#\1|' "$CRON_FILE"
     fi
     systemctl restart cron 2>/dev/null || service cron restart 2>/dev/null || true
     echo -e "${YELLOW}Autokill terjadwal dimatikan (baris cron dikomentari).${RESET}"
