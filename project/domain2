@@ -43,9 +43,9 @@ issue_cert() {
     fi
     echo "Menerbitkan sertifikat untuk: $main $* ..."
     systemctl stop haproxy nginx 2>/dev/null
-    "$ACME_SH" --set-default-ca --server letsencrypt >/dev/null 2>&1
+    timeout 60 "$ACME_SH" --set-default-ca --server letsencrypt >/dev/null 2>&1
     local issued=0
-    if "$ACME_SH" --issue "${args[@]}" --standalone -k ec-256 --force --pre-hook "systemctl stop haproxy nginx" --post-hook "systemctl start haproxy nginx"; then
+    if timeout 300 "$ACME_SH" --issue "${args[@]}" --standalone -k ec-256 --force --pre-hook "systemctl stop haproxy nginx" --post-hook "systemctl start haproxy nginx"; then
         issued=1
     else
         # Let's Encrypt membatasi 50 sertifikat/minggu per registered
@@ -60,8 +60,8 @@ issue_cert() {
         if [ -n "$acme_email" ]; then
             printf '%s\n' "$acme_email" > /etc/xray/acme-email
             chmod 600 /etc/xray/acme-email
-            "$ACME_SH" --register-account -m "$acme_email" --server zerossl >/dev/null 2>&1
-            if "$ACME_SH" --issue "${args[@]}" --standalone -k ec-256 --server zerossl --force --pre-hook "systemctl stop haproxy nginx" --post-hook "systemctl start haproxy nginx"; then
+            timeout 120 "$ACME_SH" --register-account -m "$acme_email" --server zerossl >/dev/null 2>&1
+            if timeout 300 "$ACME_SH" --issue "${args[@]}" --standalone -k ec-256 --server zerossl --force --pre-hook "systemctl stop haproxy nginx" --post-hook "systemctl start haproxy nginx"; then
                 issued=1
             fi
         fi

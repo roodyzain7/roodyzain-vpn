@@ -3,6 +3,7 @@ Description=Hysteria2 Server (ROODYZAIN)
 After=network.target
 
 [Service]
+TimeoutStopSec=15
 Type=simple
 User=root
 ExecStart=/usr/local/bin/hysteria server -c /etc/hysteria2/config.yaml

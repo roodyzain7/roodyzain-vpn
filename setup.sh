@@ -34,6 +34,18 @@
 
 ROODYZAIN_VERSI="1.0.0"
 
+# Lock anti install dobel (16 Des 2026): dua installer bersamaan berebut
+# lock dpkg/config dan tampak macet. Yang kedua langsung gagal jelas.
+# Background mode mewarisi fd ini ke proses anaknya (exec), jadi lock
+# tetap dipegang selama instalasi background berjalan.
+if command -v flock >/dev/null 2>&1; then
+    exec 9>/var/lock/roodyzain-install.lock
+    if ! flock -n 9; then
+        echo "Instalasi ROODYZAIN lain sedang berjalan. Tunggu selesai (tail -f /var/log/roodyzain-install.log), jangan jalankan dua kali." >&2
+        exit 1
+    fi
+fi
+
 # Non-interaktif GLOBAL (13 Des 2026): semua apt/dpkg/debconf di seluruh
 # instalasi tidak boleh menampilkan dialog — dialog menggantung instalasi
 # background yang tidak ada yang menjawabnya (kasus iptables-persistent
@@ -341,7 +353,7 @@ systemctl stop apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
 systemctl disable apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
 
 # Pulihkan paket yang konfigurasinya sempat terpotong.
-dpkg --configure -a 2>/dev/null || true
+timeout 300 dpkg --configure -a 2>/dev/null || true
 
 info "Memperbarui daftar paket..."
 # Timeout sudah di dalam fungsi apt() (update 300 dtk, install 900 dtk).
@@ -439,7 +451,7 @@ judul "Menginstal Xray core"
 if [ -x /usr/local/bin/xray ]; then
     info "Xray sudah terinstal — unduhan dilewati."
 else
-    bash -c "$(curl -fsSL --max-time 120 https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
+    curl -fsSL --max-time 120 -o /tmp/xray-install.sh https://github.com/XTLS/Xray-install/raw/main/install-release.sh && timeout 300 bash /tmp/xray-install.sh @ install
 fi
 
 if [ ! -x /usr/local/bin/xray ]; then
@@ -474,7 +486,7 @@ judul "Menerbitkan sertifikat TLS untuk ${DOMAIN}"
 # acme.sh TIDAK dibundel di repo — diambil dari installer resminya.
 if [ ! -x /root/.acme.sh/acme.sh ]; then
     info "Menginstal acme.sh..."
-    curl -fsSL --max-time 120 https://get.acme.sh | sh
+    curl -fsSL --max-time 120 https://get.acme.sh | timeout 180 sh
 fi
 
 # Port 80 harus kosong saat mode standalone — hentikan dulu bila ada
@@ -494,7 +506,7 @@ fi
 
 if [ "$LEWATI_TERBIT" = false ]; then
     info "Menerbitkan sertifikat (mode standalone, ECC)..."
-    /root/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --server letsencrypt --force --pre-hook "systemctl stop haproxy nginx" --post-hook "systemctl start haproxy nginx" \
+    timeout 300 /root/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --server letsencrypt --force --pre-hook "systemctl stop haproxy nginx" --post-hook "systemctl start haproxy nginx" \
         || gagal "Gagal menerbitkan sertifikat untuk ${DOMAIN}. Periksa: (1) domain sudah mengarah ke IP VPS ini, (2) port 80 tidak dipakai service lain, (3) firewall VPS membuka port 80."
 fi
 
@@ -719,7 +731,7 @@ export EASYRSA_REQ_CN="ROODYZAIN-CA"
 unset EASYRSA_REQ_CN
 ./easyrsa build-server-full server nopass >/dev/null 2>&1
 info "Membuat parameter Diffie-Hellman (bisa 1-2 menit, mohon tunggu)..."
-./easyrsa gen-dh >/dev/null 2>&1
+timeout 600 ./easyrsa gen-dh >/dev/null 2>&1
 openvpn --genkey secret /etc/openvpn/ta.key
 cd "$REPO_DIR"
 
@@ -800,7 +812,7 @@ tambah_aturan udp 53
 tambah_aturan udp 1194
 for p in 7100 7200 7300; do tambah_aturan udp "$p"; done
 # Port 7100/7200/7300 untuk UDP Custom / BadVPN (dipasang di langkah 12b).
-netfilter-persistent save >/dev/null 2>&1 || true
+timeout 60 netfilter-persistent save >/dev/null 2>&1 || true
 ok "Sysctl dan firewall siap."
 
 # ------------------------------------------------------------------
@@ -842,8 +854,8 @@ if [ "${RZ_INSTALL_BADVPN:-0}" = "1" ] && [ ! -x /usr/bin/badvpn-udpgw ]; then
         && rm -rf /tmp/badvpn-src \
         && timeout 120 git clone --depth 1 https://github.com/ambrop72/badvpn /tmp/badvpn-src >/dev/null 2>&1 \
         && mkdir -p /tmp/badvpn-src/build && cd /tmp/badvpn-src/build \
-        && cmake .. -DBUILD_NOTHING_BY_DEFAULT=1 -DBUILD_UDPGW=1 >/dev/null 2>&1 \
-        && make -j"$(nproc)" badvpn-udpgw >/dev/null 2>&1 \
+        && timeout 300 cmake .. -DBUILD_NOTHING_BY_DEFAULT=1 -DBUILD_UDPGW=1 >/dev/null 2>&1 \
+        && timeout 600 make -j"$(nproc)" badvpn-udpgw >/dev/null 2>&1 \
         && install -m 755 "$(find . -name badvpn-udpgw -type f | head -1)" /usr/bin/badvpn-udpgw; then
         ok "badvpn-udpgw terpasang (build dari source)."
     else
@@ -895,7 +907,7 @@ if [ -f /etc/haproxy/roodyzain.pem ]; then
                 cp "${REPO_DIR}/fodder/hysteria2/hysteria2.service" /etc/systemd/system/hysteria2.service
             fi
             tambah_aturan udp 443
-            netfilter-persistent save >/dev/null 2>&1 || true
+            timeout 60 netfilter-persistent save >/dev/null 2>&1 || true
             systemctl daemon-reload >/dev/null 2>&1 || true
             if systemctl enable hysteria2 >/dev/null 2>&1 && systemctl restart hysteria2 >/dev/null 2>&1; then
                 HYSTERIA_SIAP=true
@@ -1008,7 +1020,7 @@ for svc in "${LAYANAN[@]}"; do
     if ! systemctl enable "$svc" >/dev/null 2>&1; then
         gagal "systemctl enable ${svc} gagal. Periksa: journalctl -u ${svc} -n 50"
     fi
-    if ! systemctl restart "$svc" >/dev/null 2>&1; then
+    if ! timeout 120 systemctl restart "$svc" >/dev/null 2>&1; then
         gagal "systemctl restart ${svc} gagal. Periksa: systemctl status ${svc} --no-pager ; journalctl -u ${svc} -n 50"
     fi
 done

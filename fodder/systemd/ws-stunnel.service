@@ -6,6 +6,7 @@ Description=ROODYZAIN SSH WebSocket tunnel (ws-stunnel)
 After=network.target
 
 [Service]
+TimeoutStopSec=15
 Type=simple
 User=root
 ExecStart=/usr/bin/python3 /usr/bin/ws-stunnel

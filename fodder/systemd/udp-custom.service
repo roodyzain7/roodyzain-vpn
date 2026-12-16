@@ -8,6 +8,7 @@ Description=ROODYZAIN udp-custom server
 After=network.target
 
 [Service]
+TimeoutStopSec=15
 Type=simple
 User=root
 WorkingDirectory=/etc/udp-custom

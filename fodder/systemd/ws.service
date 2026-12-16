@@ -4,6 +4,7 @@ Description=ROODYZAIN WebSocket to SSH proxy
 After=network.target
 
 [Service]
+TimeoutStopSec=15
 Type=simple
 User=root
 ExecStart=/usr/bin/ws.py 10015

@@ -4,6 +4,7 @@ Description=ROODYZAIN BadVPN UDP gateway 7300
 After=network.target
 
 [Service]
+TimeoutStopSec=15
 Type=simple
 User=root
 ExecStart=/usr/bin/badvpn-udpgw --listen-addr 127.0.0.1:7300 --max-clients 1000

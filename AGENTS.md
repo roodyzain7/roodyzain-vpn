@@ -650,3 +650,15 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   RZ_UDP_CUSTOM_BIN/DIR/UNIT. Teruji mock: config hilang+unit lama
   -> FIXED, config JSON valid, unit tertambal sekali; idempotent
   semua ON; config operator utuh; tidak terpasang -> --check bersih.
+
+- AUDIT ANTI-MACET install (16 Des 2026, perintah Saitama "Cek sc
+  install ulang nya biar tidak macet macet, dan perbaiki"): 11 temuan
+  diperbaiki — timeout acme.sh --issue 300 dtk (setup/domain2/
+  manage-hostnames) + register/set-default-ca, lock flock anti install
+  dobel di setup.sh, script Xray upstream diunduh ke file + timeout 300,
+  get.acme.sh timeout 180, build BadVPN cmake 300/make 600 (setup +
+  udpgw), apt udpgw timeout + opsi Dpkg, wgcf timeout 60, restart
+  service inti timeout 120, dpkg --configure timeout 300, gen-dh
+  timeout 600, netfilter-persistent timeout 60, TimeoutStopSec=15 di
+  semua unit fodder. Yang sudah bersih: read/EOF, apt() setup,
+  semua curl --max-time, menu.sh.

@@ -154,7 +154,7 @@ ensure_deps() {
     fi
     echo "Memasang dependency build:$missing (log: $UDPGW_LOG)..."
     export DEBIAN_FRONTEND=noninteractive
-    { apt-get update -y; apt-get install -y --no-install-recommends build-essential cmake git ca-certificates; } \
+    { timeout 300 apt-get update -y; timeout 600 apt-get install -y --no-install-recommends -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" build-essential cmake git ca-certificates; } \
         >>"$UDPGW_LOG" 2>&1
     for c in cmake make cc; do
         command -v "$c" >/dev/null 2>&1 || {
@@ -214,8 +214,8 @@ build_bin() {
     printf '%s' "$flags" > "$mark"
     echo "Meng-compile badvpn-udpgw (beberapa menit, log: $UDPGW_LOG)..."
     if ( mkdir -p "${UDPGW_SRC}/build" && cd "${UDPGW_SRC}/build" \
-            && cmake .. $flags >>"$UDPGW_LOG" 2>&1 \
-            && make -j"$(nproc 2>/dev/null || echo 2)" badvpn-udpgw >>"$UDPGW_LOG" 2>&1 ); then
+            && timeout 300 cmake .. $flags >>"$UDPGW_LOG" 2>&1 \
+            && timeout 600 make -j"$(nproc 2>/dev/null || echo 2)" badvpn-udpgw >>"$UDPGW_LOG" 2>&1 ); then
         install -m 0755 "${UDPGW_SRC}/build/udpgw/badvpn-udpgw" "$UDPGW_BIN" \
             && echo "badvpn-udpgw terpasang: $UDPGW_BIN"
         rm -rf "${UDPGW_SRC}/build"

@@ -89,13 +89,13 @@ warp_register() {
     fi
     if [ ! -f "$RZ_WARP_DIR/wgcf-account.toml" ]; then
         echo "Mendaftarkan akun WARP gratis..."
-        (cd "$RZ_WARP_DIR" && "$WGCF_BIN" register --accept-tos) || {
+        (cd "$RZ_WARP_DIR" && timeout 60 "$WGCF_BIN" register --accept-tos) || {
             echo -e "${RED}Pendaftaran WARP gagal.${RESET}"
             return 1
         }
     fi
     if [ ! -f "$RZ_WARP_DIR/wgcf-profile.conf" ]; then
-        (cd "$RZ_WARP_DIR" && "$WGCF_BIN" generate) || {
+        (cd "$RZ_WARP_DIR" && timeout 60 "$WGCF_BIN" generate) || {
             echo -e "${RED}Gagal membuat profil WireGuard WARP.${RESET}"
             return 1
         }
