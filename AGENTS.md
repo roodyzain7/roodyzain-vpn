@@ -668,3 +668,7 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   menyalakan lagi HAProxy+Nginx sebelum gagal (post-hook bisa terlewat);
   TimeoutStopSec unit SlowDNS; getent domain2 timeout 10; semua
   systemctl restart setup.sh timeout 120.
+  Koreksi audit ketiga: anak background mengambil lock sendiri
+  (flock -w 30) menggantikan lewati-total RZ_LOCK_HELD, agar lock
+  terpegang selama install background jalur screen; mock lulus
+  (anak menunggu induk, dobel ditolak).

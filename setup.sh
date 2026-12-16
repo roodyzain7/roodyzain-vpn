@@ -36,14 +36,18 @@ ROODYZAIN_VERSI="1.0.0"
 
 # Lock anti install dobel (16 Des 2026): dua installer bersamaan berebut
 # lock dpkg/config dan tampak macet. Yang kedua langsung gagal jelas.
-# Anak background (--background-run) melewati lock ini lewat penanda
-# RZ_LOCK_HELD: jalur screen tidak mewarisi fd 9 (sesi dibuat server
-# screen), jadi tanpa penanda anak akan gagal lock dan mati diam-diam.
+# Anak background (--background-run, penanda RZ_LOCK_HELD) mengambil
+# lock sendiri dengan menunggu induk exit (maks 30 dtk): jalur screen
+# tidak mewarisi fd 9 (sesi dibuat server screen), jalur nohup mewarisi
+# fd yang sama jadi langsung berhasil. Tanpa ini lock terlepas begitu
+# induk exit dan install dobel selama background jalan tidak ditolak.
 # Lock hanya untuk root — non-root ditolak cek root di bawah dengan
 # pesan yang benar, bukan pesan lock menyesatkan.
-if [ -z "${RZ_LOCK_HELD:-}" ] && [ "$(id -u)" -eq 0 ] && command -v flock >/dev/null 2>&1; then
+if [ "$(id -u)" -eq 0 ] && command -v flock >/dev/null 2>&1; then
     exec 9>/var/lock/roodyzain-install.lock
-    if ! flock -n 9; then
+    if [ -n "${RZ_LOCK_HELD:-}" ]; then
+        flock -w 30 9 || { echo "Instalasi ROODYZAIN lain sedang berjalan." >&2; exit 1; }
+    elif ! flock -n 9; then
         echo "Instalasi ROODYZAIN lain sedang berjalan. Tunggu selesai (tail -f /var/log/roodyzain-install.log), jangan jalankan dua kali." >&2
         exit 1
     fi
