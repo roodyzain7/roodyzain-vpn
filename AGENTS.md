@@ -672,3 +672,9 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   (flock -w 30) menggantikan lewati-total RZ_LOCK_HELD, agar lock
   terpegang selama install background jalur screen; mock lulus
   (anak menunggu induk, dobel ditolak).
+  Koreksi audit keempat: cron renew acme.sh timeout 600 + start
+  haproxy/nginx sebelum reload (timeout bisa melewatkan post-hook,
+  TLS tertinggal mati) — ditambal juga live cron 182+233; gagal lock
+  anak background ditulis ke log install; getent manage-hostnames +
+  rzlib timeout 10; systemctl stop/start setup.sh timeout 120;
+  komentar lock nohup diluruskan.

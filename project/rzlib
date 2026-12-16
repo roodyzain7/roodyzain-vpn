@@ -58,7 +58,7 @@ rz_slowdns_ip() {
     local d ip
     d="$(cat /etc/xray/domain 2>/dev/null | head -1)"
     if [ -n "$d" ]; then
-        ip="$(getent hosts "$d" 2>/dev/null | awk '{print $1}' | head -1)"
+        ip="$(timeout 10 getent hosts "$d" 2>/dev/null | awk '{print $1}' | head -1)"
         [ -n "$ip" ] && { printf '%s' "$ip"; return; }
     fi
     hostname -I 2>/dev/null | awk '{print $1}'

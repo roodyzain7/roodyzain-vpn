@@ -58,7 +58,7 @@ done
 
 # Peringatan bila DNS belum mengarah ke server ini (acme.sh butuh itu).
 server_ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
-domain_ip="$(getent ahosts "$new_domain" 2>/dev/null | awk '{print $1}' | head -n 1)"
+domain_ip="$(timeout 10 getent ahosts "$new_domain" 2>/dev/null | awk '{print $1}' | head -n 1)"
 if [ -n "$domain_ip" ] && [ -n "$server_ip" ] && [ "$domain_ip" != "$server_ip" ]; then
     echo -e "${YELLOW}Peringatan: $new_domain mengarah ke $domain_ip, sedangkan IP server ini $server_ip.${RESET}"
     echo -e "${YELLOW}Penerbitan sertifikat kemungkinan gagal sampai DNS diperbaiki.${RESET}"

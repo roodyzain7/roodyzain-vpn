@@ -38,15 +38,15 @@ ROODYZAIN_VERSI="1.0.0"
 # lock dpkg/config dan tampak macet. Yang kedua langsung gagal jelas.
 # Anak background (--background-run, penanda RZ_LOCK_HELD) mengambil
 # lock sendiri dengan menunggu induk exit (maks 30 dtk): jalur screen
-# tidak mewarisi fd 9 (sesi dibuat server screen), jalur nohup mewarisi
-# fd yang sama jadi langsung berhasil. Tanpa ini lock terlepas begitu
+# tidak mewarisi fd 9 (sesi dibuat server screen); anak nohup membuka
+# ulang fd 9 jadi sama-sama menunggu induk exit. Tanpa ini lock terlepas begitu
 # induk exit dan install dobel selama background jalan tidak ditolak.
 # Lock hanya untuk root — non-root ditolak cek root di bawah dengan
 # pesan yang benar, bukan pesan lock menyesatkan.
 if [ "$(id -u)" -eq 0 ] && command -v flock >/dev/null 2>&1; then
     exec 9>/var/lock/roodyzain-install.lock
     if [ -n "${RZ_LOCK_HELD:-}" ]; then
-        flock -w 30 9 || { echo "Instalasi ROODYZAIN lain sedang berjalan." >&2; exit 1; }
+        flock -w 30 9 || { echo "Instalasi ROODYZAIN lain sedang berjalan." | tee -a /var/log/roodyzain-install.log >&2; exit 1; }
     elif ! flock -n 9; then
         echo "Instalasi ROODYZAIN lain sedang berjalan. Tunggu selesai (tail -f /var/log/roodyzain-install.log), jangan jalankan dua kali." >&2
         exit 1
@@ -356,7 +356,7 @@ apt() {
 
 # Matikan dulu timer update otomatis Ubuntu — sering memegang kunci
 # dpkg sehingga apt installer menunggu lalu mati di tengah jalan.
-systemctl stop apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+timeout 120 systemctl stop apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
 systemctl disable apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
 
 # Pulihkan paket yang konfigurasinya sempat terpotong.
@@ -498,7 +498,7 @@ fi
 
 # Port 80 harus kosong saat mode standalone — hentikan dulu bila ada
 # service yang sudah memakainya.
-systemctl stop haproxy nginx 2>/dev/null || true
+timeout 120 systemctl stop haproxy nginx 2>/dev/null || true
 
 LEWATI_TERBIT=false
 if [ -f /etc/haproxy/roodyzain.pem ]; then
@@ -516,7 +516,7 @@ if [ "$LEWATI_TERBIT" = false ]; then
     # timeout membunuh acme.sh bisa melewatkan post-hook — nyalakan lagi
     # HAProxy+Nginx sebelum gagal agar TLS pembeli tidak tertinggal mati.
     timeout 300 /root/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --server letsencrypt --force --pre-hook "systemctl stop haproxy nginx" --post-hook "systemctl start haproxy nginx" \
-        || { systemctl start haproxy nginx 2>/dev/null || true; gagal "Gagal menerbitkan sertifikat untuk ${DOMAIN}. Periksa: (1) domain sudah mengarah ke IP VPS ini, (2) port 80 tidak dipakai service lain, (3) firewall VPS membuka port 80."; }
+        || { timeout 120 systemctl start haproxy nginx 2>/dev/null || true; gagal "Gagal menerbitkan sertifikat untuk ${DOMAIN}. Periksa: (1) domain sudah mengarah ke IP VPS ini, (2) port 80 tidak dipakai service lain, (3) firewall VPS membuka port 80."; }
 fi
 
 # Pasang sertifikat + perintah reload yang dipakai acme.sh tiap renew:
@@ -626,7 +626,7 @@ fi
 # Matikan service ws lama (ws.py) bila masih ada — hanya ws-stunnel yang
 # boleh jalan di port 10015 supaya tidak bentrok.
 if systemctl is-enabled ws.service >/dev/null 2>&1 || [ -f /etc/systemd/system/ws.service ]; then
-    systemctl stop ws.service >/dev/null 2>&1 || true
+    timeout 120 systemctl stop ws.service >/dev/null 2>&1 || true
     systemctl disable ws.service >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/ws.service
 fi
@@ -960,7 +960,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # dikonfigurasi; backup lokal tetap ada.
 30 3 * * 0 root /usr/bin/backup send-telegram >/dev/null 2>&1
 # Perbarui sertifikat acme.sh, gabung ulang .pem, reload HAProxy — tiap hari jam 01:00.
-0 1 * * * root /root/.acme.sh/acme.sh --cron --home /root/.acme.sh >/dev/null 2>&1; cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem 2>/dev/null; systemctl reload haproxy >/dev/null 2>&1 || true
+0 1 * * * root timeout 600 /root/.acme.sh/acme.sh --cron --home /root/.acme.sh >/dev/null 2>&1; systemctl start haproxy nginx >/dev/null 2>&1; cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem 2>/dev/null; systemctl reload haproxy >/dev/null 2>&1 || true
 EOF
 chmod 644 /etc/cron.d/roodyzain
 systemctl enable cron >/dev/null 2>&1 || true
