@@ -86,8 +86,10 @@ do_lock() {
     if passwd -l "$user" >/dev/null 2>&1; then
         mkdir -p "$(dirname "$LOCK_DB")"
         touch "$LOCK_DB"
-        grep -v "^${user}$" "$LOCK_DB" > "$LOCK_DB.tmp.$$" 2>/dev/null || true
-        mv "$LOCK_DB.tmp.$$" "$LOCK_DB"
+        _rz_tmp="$(mktemp "$LOCK_DB.tmp.XXXXXX")"
+        grep -v "^${user}$" "$LOCK_DB" > "$_rz_tmp" 2>/dev/null || true
+        chmod --reference="$LOCK_DB" "$_rz_tmp" 2>/dev/null || true
+        mv "$_rz_tmp" "$LOCK_DB"
         printf '%s\n' "$user" >> "$LOCK_DB"
         # Putuskan semua sesi: Dropbear (proses sesi jalan sebagai root,
         # jadi pkill -u saja tidak cukup) + OpenSSH + proses user lain.
@@ -121,8 +123,10 @@ do_unlock() {
     local user="$RZ_USER"
     confirm "   Buka kunci akun '$user'?" || { echo "Dibatalkan."; return; }
     if passwd -u "$user" >/dev/null 2>&1; then
-        grep -v "^${user}$" "$LOCK_DB" > "$LOCK_DB.tmp.$$" 2>/dev/null || true
-        mv "$LOCK_DB.tmp.$$" "$LOCK_DB"
+        _rz_tmp="$(mktemp "$LOCK_DB.tmp.XXXXXX")"
+        grep -v "^${user}$" "$LOCK_DB" > "$_rz_tmp" 2>/dev/null || true
+        chmod --reference="$LOCK_DB" "$_rz_tmp" 2>/dev/null || true
+        mv "$_rz_tmp" "$LOCK_DB"
         echo -e "${GREEN}Akun '$user' DIBUKA (passwd -u, dihapus dari .lock.db).${RESET}"
     else
         echo -e "${RED}Gagal membuka '$user' (passwd -u gagal).${RESET}"

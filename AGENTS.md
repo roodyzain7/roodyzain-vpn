@@ -692,3 +692,5 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   Koreksi audit ketujuh: lock warp dilepas + hormati gagal lock,
   migrate_xray lock+atomik, rz_db mkdir sebelum mktemp + mode DB
   dipertahankan, tmp DB penulis lain unik per proses ($$.tmp/mktemp).
+  Koreksi audit kedelapan: tmp.$$ diganti mktemp unik + chmod
+  --reference mode DB lama di semua penulis DB.

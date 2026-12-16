@@ -33,8 +33,9 @@ hy2_db_add() {
     local user="$1" exp="$2" pass="$3" tmp
     mkdir -p "$HY2_DIR"
     touch "$HY2_DB"
-    tmp="${HY2_DB}.tmp.$$"
+    tmp="$(mktemp "${HY2_DB}.tmp.XXXXXX")"
     grep -v "^### ${user} " "$HY2_DB" > "$tmp" 2>/dev/null || true
+    chmod --reference="$HY2_DB" "$tmp" 2>/dev/null || true
     mv "$tmp" "$HY2_DB"
     printf '### %s %s %s\n' "$user" "$exp" "$pass" >> "$HY2_DB"
 }
@@ -44,8 +45,9 @@ hy2_db_del() {
     local user="$1" db tmp
     for db in "$HY2_DB" "$HY2_TRIAL_DB"; do
         if [ -f "$db" ]; then
-            tmp="${db}.tmp.$$"
+            tmp="$(mktemp "${db}.tmp.XXXXXX")"
             grep -v "^### ${user} " "$db" > "$tmp" 2>/dev/null || true
+            chmod --reference="$db" "$tmp" 2>/dev/null || true
             mv "$tmp" "$db"
         fi
     done

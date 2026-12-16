@@ -89,8 +89,9 @@ hy2_db_add() {
     local user="$1" exp="$2" pass="$3" tmp
     mkdir -p "$HY2_DIR"
     touch "$HY2_DB"
-    tmp="${HY2_DB}.tmp.$$"
+    tmp="$(mktemp "${HY2_DB}.tmp.XXXXXX")"
     grep -v "^### ${user} " "$HY2_DB" > "$tmp" 2>/dev/null || true
+    chmod --reference="$HY2_DB" "$tmp" 2>/dev/null || true
     mv "$tmp" "$HY2_DB"
     printf '### %s %s %s\n' "$user" "$exp" "$pass" >> "$HY2_DB"
 }
@@ -99,8 +100,9 @@ hy2_trial_add() {
     local user="$1" epoch="$2" pass="$3" tmp
     mkdir -p "$HY2_DIR"
     touch "$HY2_TRIAL_DB"
-    tmp="${HY2_TRIAL_DB}.tmp.$$"
+    tmp="$(mktemp "${HY2_TRIAL_DB}.tmp.XXXXXX")"
     grep -v "^### ${user} " "$HY2_TRIAL_DB" > "$tmp" 2>/dev/null || true
+    chmod --reference="$HY2_TRIAL_DB" "$tmp" 2>/dev/null || true
     mv "$tmp" "$HY2_TRIAL_DB"
     printf '### %s %s %s\n' "$user" "$epoch" "$pass" >> "$HY2_TRIAL_DB"
 }

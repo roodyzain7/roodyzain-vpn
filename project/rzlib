@@ -202,6 +202,7 @@ rz_db_add() {
     tmp="$(mktemp "${db}.tmp.XXXXXX")"
     grep -v "^### ${user} " "$db" > "$tmp" 2>/dev/null || true
     chmod --reference="$db" "$tmp" 2>/dev/null || true
+    chmod --reference="$db" "$tmp" 2>/dev/null || true
     mv "$tmp" "$db"
     echo "### $user $exp $id" >> "$db"
 }
@@ -216,6 +217,7 @@ rz_trial_add() {
     tmp="$(mktemp "${db}.tmp.XXXXXX")"
     grep -v "^### ${user} " "$db" > "$tmp" 2>/dev/null || true
     chmod --reference="$db" "$tmp" 2>/dev/null || true
+    chmod --reference="$db" "$tmp" 2>/dev/null || true
     mv "$tmp" "$db"
     echo "### $user $epoch $id" >> "$db"
 }
@@ -227,6 +229,7 @@ rz_db_del() {
         if [ -f "$db" ]; then
             tmp="$(mktemp "${db}.tmp.XXXXXX")"
             grep -v "^### ${user} " "$db" > "$tmp" 2>/dev/null || true
+            chmod --reference="$db" "$tmp" 2>/dev/null || true
             chmod --reference="$db" "$tmp" 2>/dev/null || true
             mv "$tmp" "$db"
         fi
@@ -1563,6 +1566,7 @@ rz_ssh_lock_account() {
     mkdir -p "$(dirname "$db")"; touch "$db"
     tmp="$(mktemp "${db}.tmp.XXXXXX")"
     grep -v "^${user}$" "$db" > "$tmp" 2>/dev/null || true
+    chmod --reference="$db" "$tmp" 2>/dev/null || true
     mv "$tmp" "$db"
     printf '%s\n' "$user" >> "$db"
     rz_ssh_kill_sessions "$user" >/dev/null 2>&1 || true
@@ -1581,6 +1585,7 @@ rz_ssh_unlock_account() {
     if [ -f "$db" ]; then
         tmp="$(mktemp "${db}.tmp.XXXXXX")"
         grep -v "^${user}$" "$db" > "$tmp" 2>/dev/null || true
+        chmod --reference="$db" "$tmp" 2>/dev/null || true
         mv "$tmp" "$db"
     fi
     return 0
@@ -1594,9 +1599,10 @@ rz_ssh_cleanup_user() {
     [ -z "$user" ] && return 0
     for f in "$(rz_ssh_limit_ip_db)" "$(rz_ssh_quota_db)" "$(rz_ssh_lock_db)"; do
         if [ -f "$f" ]; then
-            tmp="${f}.tmp.$$"
+            tmp="$(mktemp "${f}.tmp.XXXXXX")"
             grep -v "^${user}[[:space:]]" "$f" > "$tmp" 2>/dev/null || true
             grep -v "^${user}$" "$tmp" > "${tmp}.2" 2>/dev/null || true
+            chmod --reference="$f" "${tmp}.2" 2>/dev/null || true
             mv "${tmp}.2" "$f"
             rm -f "$tmp"
         fi

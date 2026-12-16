@@ -88,8 +88,9 @@ hy2_db_del() {
     local user="$1" db tmp
     for db in "$HY2_DB" "$HY2_TRIAL_DB"; do
         if [ -f "$db" ]; then
-            tmp="${db}.tmp.$$"
+            tmp="$(mktemp "${db}.tmp.XXXXXX")"
             grep -v "^### ${user} " "$db" > "$tmp" 2>/dev/null || true
+            chmod --reference="$db" "$tmp" 2>/dev/null || true
             mv "$tmp" "$db"
         fi
     done
