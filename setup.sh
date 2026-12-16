@@ -494,7 +494,7 @@ fi
 
 if [ "$LEWATI_TERBIT" = false ]; then
     info "Menerbitkan sertifikat (mode standalone, ECC)..."
-    /root/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --server letsencrypt --force \
+    /root/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --server letsencrypt --force --pre-hook "systemctl stop haproxy nginx" --post-hook "systemctl start haproxy nginx" \
         || gagal "Gagal menerbitkan sertifikat untuk ${DOMAIN}. Periksa: (1) domain sudah mengarah ke IP VPS ini, (2) port 80 tidak dipakai service lain, (3) firewall VPS membuka port 80."
 fi
 

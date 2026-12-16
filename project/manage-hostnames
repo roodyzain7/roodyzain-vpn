@@ -77,7 +77,7 @@ if [ -x "$ACME_SH" ]; then
     echo "Menerbitkan ulang sertifikat untuk $new_domain ..."
     systemctl stop haproxy nginx 2>/dev/null
     "$ACME_SH" --set-default-ca --server letsencrypt >/dev/null 2>&1
-    if "$ACME_SH" --issue -d "$new_domain" --standalone -k ec-256 >/dev/null 2>&1; then
+    if "$ACME_SH" --issue -d "$new_domain" --standalone -k ec-256 --pre-hook "systemctl stop haproxy nginx" --post-hook "systemctl start haproxy nginx" >/dev/null 2>&1; then
         "$ACME_SH" --installcert -d "$new_domain" \
             --fullchainpath /etc/xray/xray.crt \
             --keypath /etc/xray/xray.key --ecc >/dev/null 2>&1
