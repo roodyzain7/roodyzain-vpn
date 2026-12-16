@@ -662,3 +662,9 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   timeout 600, netfilter-persistent timeout 60, TimeoutStopSec=15 di
   semua unit fodder. Yang sudah bersih: read/EOF, apt() setup,
   semua curl --max-time, menu.sh.
+  Koreksi audit ulang hari yang sama: flock vs screen (anak background
+  lewat screen tidak mewarisi fd lock, bisa mati diam-diam) diperbaiki
+  penanda RZ_LOCK_HELD + lock hanya root; timeout acme di setup.sh
+  menyalakan lagi HAProxy+Nginx sebelum gagal (post-hook bisa terlewat);
+  TimeoutStopSec unit SlowDNS; getent domain2 timeout 10; semua
+  systemctl restart setup.sh timeout 120.

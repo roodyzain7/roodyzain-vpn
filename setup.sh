@@ -36,9 +36,12 @@ ROODYZAIN_VERSI="1.0.0"
 
 # Lock anti install dobel (16 Des 2026): dua installer bersamaan berebut
 # lock dpkg/config dan tampak macet. Yang kedua langsung gagal jelas.
-# Background mode mewarisi fd ini ke proses anaknya (exec), jadi lock
-# tetap dipegang selama instalasi background berjalan.
-if command -v flock >/dev/null 2>&1; then
+# Anak background (--background-run) melewati lock ini lewat penanda
+# RZ_LOCK_HELD: jalur screen tidak mewarisi fd 9 (sesi dibuat server
+# screen), jadi tanpa penanda anak akan gagal lock dan mati diam-diam.
+# Lock hanya untuk root — non-root ditolak cek root di bawah dengan
+# pesan yang benar, bukan pesan lock menyesatkan.
+if [ -z "${RZ_LOCK_HELD:-}" ] && [ "$(id -u)" -eq 0 ] && command -v flock >/dev/null 2>&1; then
     exec 9>/var/lock/roodyzain-install.lock
     if ! flock -n 9; then
         echo "Instalasi ROODYZAIN lain sedang berjalan. Tunggu selesai (tail -f /var/log/roodyzain-install.log), jangan jalankan dua kali." >&2
@@ -304,11 +307,11 @@ if [ "$RZ_BG_RUN" = "0" ]; then
             info "Install di balik layar — menyiapkan proses background..."
             # screen lebih enak (bisa dilihat ulang), nohup+setsid jadi cadangan.
             if command -v screen >/dev/null 2>&1; then
-                RZ_DOMAIN="$DOMAIN" RZ_DOMAIN_DNSTT="$DOMAIN_DNSTT" RZ_REPO_DIR="$REPO_DIR" \
+                RZ_LOCK_HELD=1 RZ_DOMAIN="$DOMAIN" RZ_DOMAIN_DNSTT="$DOMAIN_DNSTT" RZ_REPO_DIR="$REPO_DIR" \
                     screen -dmS roodyzain bash "$0" --background-run
                 LAUNCHER="screen"
             else
-                RZ_DOMAIN="$DOMAIN" RZ_DOMAIN_DNSTT="$DOMAIN_DNSTT" RZ_REPO_DIR="$REPO_DIR" \
+                RZ_LOCK_HELD=1 RZ_DOMAIN="$DOMAIN" RZ_DOMAIN_DNSTT="$DOMAIN_DNSTT" RZ_REPO_DIR="$REPO_DIR" \
                     setsid nohup bash "$0" --background-run >/dev/null 2>&1 < /dev/null &
                 LAUNCHER="nohup"
             fi
@@ -383,7 +386,7 @@ if [ "${ID:-}" = "debian" ]; then
     info "Debian terdeteksi — memasang rsyslog untuk fail2ban..."
     apt install -y rsyslog || gagal "apt install rsyslog gagal/timeout 900 dtk. Periksa jaringan/mirror, lalu ulangi instalasi."
     systemctl enable --now rsyslog >/dev/null 2>&1 || true
-    systemctl restart ssh >/dev/null 2>&1 || true
+    timeout 120 systemctl restart ssh >/dev/null 2>&1 || true
     ok "rsyslog terpasang (fail2ban sshd bisa log ke /var/log/auth.log)."
 fi
 
@@ -506,8 +509,10 @@ fi
 
 if [ "$LEWATI_TERBIT" = false ]; then
     info "Menerbitkan sertifikat (mode standalone, ECC)..."
+    # timeout membunuh acme.sh bisa melewatkan post-hook — nyalakan lagi
+    # HAProxy+Nginx sebelum gagal agar TLS pembeli tidak tertinggal mati.
     timeout 300 /root/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --server letsencrypt --force --pre-hook "systemctl stop haproxy nginx" --post-hook "systemctl start haproxy nginx" \
-        || gagal "Gagal menerbitkan sertifikat untuk ${DOMAIN}. Periksa: (1) domain sudah mengarah ke IP VPS ini, (2) port 80 tidak dipakai service lain, (3) firewall VPS membuka port 80."
+        || { systemctl start haproxy nginx 2>/dev/null || true; gagal "Gagal menerbitkan sertifikat untuk ${DOMAIN}. Periksa: (1) domain sudah mengarah ke IP VPS ini, (2) port 80 tidak dipakai service lain, (3) firewall VPS membuka port 80."; }
 fi
 
 # Pasang sertifikat + perintah reload yang dipakai acme.sh tiap renew:
@@ -559,7 +564,7 @@ if systemctl is-active --quiet systemd-resolved 2>/dev/null; then
     fi
     rm -f /etc/resolv.conf
     ln -s /run/systemd/resolve/resolv.conf /etc/resolv.conf
-    systemctl restart systemd-resolved || echo "[PERINGATAN] Gagal restart systemd-resolved."
+    timeout 120 systemctl restart systemd-resolved || echo "[PERINGATAN] Gagal restart systemd-resolved."
     ok "Stub DNS systemd-resolved dimatikan (port 53 bebas untuk DNSTT)."
 fi
 
@@ -909,7 +914,7 @@ if [ -f /etc/haproxy/roodyzain.pem ]; then
             tambah_aturan udp 443
             timeout 60 netfilter-persistent save >/dev/null 2>&1 || true
             systemctl daemon-reload >/dev/null 2>&1 || true
-            if systemctl enable hysteria2 >/dev/null 2>&1 && systemctl restart hysteria2 >/dev/null 2>&1; then
+            if systemctl enable hysteria2 >/dev/null 2>&1 && timeout 120 systemctl restart hysteria2 >/dev/null 2>&1; then
                 HYSTERIA_SIAP=true
                 ok "Hysteria2 jalan (UDP 443)."
             else
@@ -955,7 +960,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 EOF
 chmod 644 /etc/cron.d/roodyzain
 systemctl enable cron >/dev/null 2>&1 || true
-systemctl restart cron >/dev/null 2>&1 || true
+timeout 120 systemctl restart cron >/dev/null 2>&1 || true
 ok "Cron /etc/cron.d/roodyzain terpasang."
 
 # ------------------------------------------------------------------
@@ -1035,7 +1040,7 @@ if [ -f "${REPO_DIR}/fodder/fail2ban/jail.local" ]; then
     ok "Aturan fail2ban (sshd + dropbear) terpasang."
 fi
 systemctl enable fail2ban >/dev/null 2>&1 || true
-systemctl restart fail2ban >/dev/null 2>&1 || true
+timeout 120 systemctl restart fail2ban >/dev/null 2>&1 || true
 
 # UDP Custom + BadVPN: nyalakan hanya bila binernya ada (best-effort).
 if [ -x /usr/bin/udp-custom ]; then
@@ -1058,19 +1063,19 @@ EOF
     fi
     systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl enable udp-custom.service >/dev/null 2>&1 || true
-    systemctl restart udp-custom.service >/dev/null 2>&1 || peringatan "udp-custom.service gagal start."
+    timeout 120 systemctl restart udp-custom.service >/dev/null 2>&1 || peringatan "udp-custom.service gagal start."
 fi
 if [ -x /usr/bin/badvpn-udpgw ]; then
     for p in 7100 7200 7300; do
         systemctl enable "badvpn-${p}.service" >/dev/null 2>&1 || true
-        systemctl restart "badvpn-${p}.service" >/dev/null 2>&1 || peringatan "badvpn-${p}.service gagal start."
+        timeout 120 systemctl restart "badvpn-${p}.service" >/dev/null 2>&1 || peringatan "badvpn-${p}.service gagal start."
     done
 fi
 
 # Hysteria2: nyalakan hanya bila binernya ada (best-effort).
 if [ -x /usr/local/bin/hysteria ] && [ -f /etc/systemd/system/hysteria2.service ]; then
     systemctl enable hysteria2.service >/dev/null 2>&1 || true
-    systemctl restart hysteria2.service >/dev/null 2>&1 || peringatan "hysteria2.service gagal start."
+    timeout 120 systemctl restart hysteria2.service >/dev/null 2>&1 || peringatan "hysteria2.service gagal start."
 fi
 
 ok "Semua service berjalan."

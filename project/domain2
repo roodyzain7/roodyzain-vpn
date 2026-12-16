@@ -95,7 +95,7 @@ set_domain2() {
     fi
     # Peringatan DNS: A record harus ke IP publik VPS ini.
     local domain_ip
-    domain_ip="$(getent ahosts "$new_domain" 2>/dev/null | awk '{print $1}' | head -n 1)"
+    domain_ip="$(timeout 10 getent ahosts "$new_domain" 2>/dev/null | awk '{print $1}' | head -n 1)"
     if [ -z "$domain_ip" ]; then
         echo -e "${YELLOW}Peringatan: $new_domain belum resolve. Buat record A ke IP VPS ini dulu, sertifikat akan gagal tanpa itu.${RESET}"
     else
