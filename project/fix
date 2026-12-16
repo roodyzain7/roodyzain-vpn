@@ -56,6 +56,18 @@ case "${1:-}" in
     --auto|auto) AUTO_MODE=1 ;;
 esac
 
+# Mode auto jangan menyalakan haproxy/nginx di tengah penerbitan
+# sertifikat acme standalone (pre-hook sengaja mengosongkan port 80)
+# atau di tengah instalasi — itu menggagalkan validasi CA.
+if [ "$AUTO_MODE" -eq 1 ]; then
+    if command -v flock >/dev/null 2>&1 && ! flock -n /var/lock/roodyzain-install.lock true 2>/dev/null; then
+        exit 0
+    fi
+    if pgrep -f 'acme\.sh' >/dev/null 2>&1; then
+        exit 0
+    fi
+fi
+
 # State anti-spam mode --auto: daftar service yang masih gagal pada
 # notifikasi terakhir (satu nama per baris, terurut). Di /etc/xray
 # supaya tidak ikut ter-truncate logclear (/var/log/xray/*.log).

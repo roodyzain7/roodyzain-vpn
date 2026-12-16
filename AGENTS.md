@@ -678,3 +678,9 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   anak background ditulis ke log install; getent manage-hostnames +
   rzlib timeout 10; systemctl stop/start setup.sh timeout 120;
   komentar lock nohup diluruskan.
+  Koreksi audit kelima (cron): semua job cron flock -n (exp/autokill/
+  fix/limitip/logclear menit 7/backup/guard), fix --auto lewati run
+  saat lock installer terpegang atau acme.sh jalan (jangan nyalakan
+  haproxy di tengah validasi standalone), rz_xray_add/del flock
+  penulis config + tulis atomik tmp+mv (mock add/del lulus), backup
+  tulis .tmp+mv + rotasi 4 terakhir.

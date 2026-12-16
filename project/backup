@@ -90,11 +90,16 @@ do_backup() {
         echo -e "${RED}Tidak ada file untuk di-backup.${RESET}"
         return 1
     fi
-    if tar czf "$file" "${targets[@]}" 2>/dev/null; then
+    # Tulis ke .tmp lalu mv: send-telegram tidak pernah memilih
+    # tarball setengah jadi.
+    if tar czf "$file.tmp" "${targets[@]}" 2>/dev/null && mv "$file.tmp" "$file"; then
         echo -e "${GREEN}Backup tersimpan: $file${RESET}"
         ls -lh "$file"
+        # Rotasi: simpan 4 backup terakhir, sisanya hapus.
+        ls -1t "$RZ_BACKUP_DIR"/roodyzain-backup-*.tar.gz 2>/dev/null | tail -n +5 | while read -r lama; do rm -f "$lama"; done
         return 0
     else
+        rm -f "$file.tmp"
         echo -e "${RED}Backup gagal.${RESET}"
         return 1
     fi

@@ -413,8 +413,18 @@ except ValueError as e:
     print("rz_xray_add: hasil edit bukan JSON valid: %s" % e, file=sys.stderr)
     sys.exit(1)
 
-with open(cfg, "w") as f:
-    f.write(new_text)
+import tempfile
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cfg) or ".", prefix=".rz-cfg-")
+try:
+    with os.fdopen(fd, "w") as f:
+        f.write(new_text)
+    os.replace(tmp, cfg)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
 PYEOF
 }
 
@@ -452,8 +462,21 @@ except Exception:
 # plus mirror otomatis ke inbound *-ws-proxy bila <tag> adalah inbound
 # WS (vmess-ws/vless-ws/trojan-ws/ss-ws). Bila mirror gagal, tambah di
 # inbound utama dibatalkan supaya keduanya tidak timpang.
+# Lock penulis config Xray: exp/limitip/menu bisa menulis bersamaan
+# (lost update). fd 8 + penanda env agar panggilan bersarang tidak
+# deadlock. Lock file di samping config.
+_rz_cfg_lock() {
+    [ -n "${_RZ_CFG_LOCKED:-}" ] && return 0
+    command -v flock >/dev/null 2>&1 || return 0
+    local cfg="${RZ_XRAY_CONFIG:-/etc/xray/config.json}"
+    exec 8>"$(dirname "$cfg")/.rz-config.lock" 2>/dev/null || return 0
+    flock -w 30 8 || return 1
+    _RZ_CFG_LOCKED=1
+}
+
 rz_xray_add() {
     local tag="$1" client="$2" mirror cid
+    _rz_cfg_lock || return 1
     _rz_xray_add_one "$tag" "$client" || return 1
     mirror="$(_rz_ws_mirror "$tag")"
     [ -z "$mirror" ] && return 0
@@ -530,8 +553,18 @@ except ValueError as e:
     print("rz_xray_del: hasil edit bukan JSON valid: %s" % e, file=sys.stderr)
     sys.exit(1)
 
-with open(cfg, "w") as f:
-    f.write(new_text)
+import tempfile
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cfg) or ".", prefix=".rz-cfg-")
+try:
+    with os.fdopen(fd, "w") as f:
+        f.write(new_text)
+    os.replace(tmp, cfg)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
 PYEOF
 }
 
@@ -542,6 +575,7 @@ PYEOF
 # kegagalan. Return code mengikuti hapus dari inbound utama.
 rz_xray_del() {
     local tag="$1" cid="$2" mirror rc
+    _rz_cfg_lock || return 1
     _rz_xray_del_one "$tag" "$cid"
     rc=$?
     mirror="$(_rz_ws_mirror "$tag")"

@@ -213,7 +213,7 @@ guard_on() {
     save_conf
     ensure_chain
     if [ -z "${RZ_GUARD_NO_CRON:-}" ]; then
-        printf '* * * * * root /usr/bin/guard scan >/dev/null 2>&1\n' > "$CRON_FILE"
+        printf '* * * * * root flock -n /var/lock/rz-guard.lock /usr/bin/guard scan >/dev/null 2>&1\n' > "$CRON_FILE"
         chmod 644 "$CRON_FILE"
     fi
     echo -e "Guard: ${GREEN}AKTIF${RESET} (pantau tiap menit, blokir IP > $IP_CONN_MAX koneksi / brute-force SSH, notif Telegram bila settelegram aktif)"

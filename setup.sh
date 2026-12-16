@@ -941,24 +941,24 @@ cat > /etc/cron.d/roodyzain <<'EOF'
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # Hapus akun yang sudah expired — tiap 5 menit.
-*/5 * * * * root /usr/bin/exp >/dev/null 2>&1
+*/5 * * * * root flock -n /var/lock/rz-exp.lock /usr/bin/exp >/dev/null 2>&1
 # Tegakkan batas sesi SSH per user (limitipssh.db) + putuskan sesi akun
 # terkunci — tiap 5 menit. Ringan: hanya hitung sesi lalu kill berlebih.
-*/5 * * * * root /usr/bin/autokill >/dev/null 2>&1
+*/5 * * * * root flock -n /var/lock/rz-autokill.lock /usr/bin/autokill >/dev/null 2>&1
 # Periksa service, perbaiki yang OFF, notifikasi Telegram bila ada perubahan — tiap 5 menit.
-*/5 * * * * root /usr/bin/fix --auto >/dev/null 2>&1
+*/5 * * * * root flock -n /var/lock/rz-fix.lock /usr/bin/fix --auto >/dev/null 2>&1
 # Pantau jumlah IP per user Xray (jendela 10 menit, tahan mode pesawat),
 # notifikasi Telegram + kunci otomatis bila lebih batas — tiap 5 menit.
-*/5 * * * * root /usr/bin/limitip scan >/dev/null 2>&1
+*/5 * * * * root flock -n /var/lock/rz-limitip.lock /usr/bin/limitip scan >/dev/null 2>&1
 # Buang baris log Xray yang lebih tua dari 24 jam (log selalu berisi
 # 24 jam terakhir saja) — tiap jam.
-0 * * * * root /usr/bin/logclear --auto >/dev/null 2>&1
+7 * * * * root flock -n /var/lock/rz-logclear.lock /usr/bin/logclear --auto >/dev/null 2>&1
 # Backup database akun — tiap Minggu jam 03:00.
-0 3 * * 0 root /usr/bin/backup backup >/dev/null 2>&1
+0 3 * * 0 root flock -n /var/lock/rz-backup.lock /usr/bin/backup backup >/dev/null 2>&1
 # Kirim backup terbaru ke Telegram — tiap Minggu jam 03:30
 # (setelah backup lokal 03:00). Dilewati bila Telegram belum
 # dikonfigurasi; backup lokal tetap ada.
-30 3 * * 0 root /usr/bin/backup send-telegram >/dev/null 2>&1
+30 3 * * 0 root flock -n /var/lock/rz-backup.lock /usr/bin/backup send-telegram >/dev/null 2>&1
 # Perbarui sertifikat acme.sh, gabung ulang .pem, reload HAProxy — tiap hari jam 01:00.
 0 1 * * * root timeout 600 /root/.acme.sh/acme.sh --cron --home /root/.acme.sh >/dev/null 2>&1; systemctl start haproxy nginx >/dev/null 2>&1; cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem 2>/dev/null; systemctl reload haproxy >/dev/null 2>&1 || true
 EOF
