@@ -1,6 +1,6 @@
 #!/bin/bash
 # addvless — Buat akun VLESS baru (ROODYZAIN).
-# Alur: prompt nama + masa aktif -> validasi -> UUID -> sisip ke
+# Alur: prompt nama + masa aktif + Limit IP -> validasi -> UUID -> sisip ke
 # inbound vless-ws & vless-grpc -> simpan DB -> restart xray -> CEK AKUN.
 _RZLIB="$(dirname "$0")/rzlib"
 [ -f "$_RZLIB" ] || _RZLIB="/usr/bin/rzlib"
@@ -20,6 +20,8 @@ echo "   User ID     : $id"
 
 rz_prompt_days || exit 1
 exp="$(rz_date_plus "$RZ_DAYS")"
+
+rz_prompt_limit_ip || exit 1
 
 if ! rz_xray_add "vless-ws" "$(rz_client_json "$PROTO" "$user" "$id")"; then
     echo "Gagal menambah akun ke inbound vless-ws."
@@ -64,6 +66,9 @@ if rz_xray_has_tag "vless-xhttp"; then
 fi
 
 rz_db_add "$PROTO" "$user" "$exp" "$id"
+if ! rz_limit_ip_set "$user" "$RZ_LIMIT_IP"; then
+    echo "Peringatan: gagal menulis Limit IP ke limitip.db."
+fi
 rz_xray_restart
 
 clear

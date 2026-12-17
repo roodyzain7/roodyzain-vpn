@@ -694,3 +694,35 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   dipertahankan, tmp DB penulis lain unik per proses ($$.tmp/mktemp).
   Koreksi audit kedelapan: tmp.$$ diganti mktemp unik + chmod
   --reference mode DB lama di semua penulis DB.
+- BUG guard x Cloudflare (16 Des 2026 malam, disiapkan proaktif,
+  BELUM push/live — menunggu persetujuan pemilik): scanner lewat
+  proxy oranye CF terlihat dari IP edge CF (172.69.9.10 di 233,
+  273 percobaan semua 404) dan guard memblokir IP edge itu 3 jam di
+  iptables — padahal satu IP edge dipakai bergantian banyak
+  pengunjung termasuk pembeli, jadi pembeli lewat edge yang sama
+  ikut terputus. Kelas bug yang sama dengan limitip x Cloudflare
+  pagi harinya. Perbaikan di `project/guard`: `is_cloudflare()`
+  (range resmi CF, sama seperti limitip), `block_ip` menolak IP
+  edge CF, scanner CF tetap dilaporkan dengan bunyi notif yang
+  jujur (tidak diblokir), koneksi agregat edge CF tidak memicu
+  blokir per-IP, dan blokir lama IP edge CF dibuka langsung saat
+  pindai berikutnya (tidak menunggu kedaluwarsa). Teruji mock:
+  scanner edge CF tidak diblokir + blokir lama dibuka, scanner IP
+  biasa dan IP mirip-CF di luar range tetap diblokir.
+- Limit IP di buat akun Xray (17 Des 2026, permintaan pemilik,
+  BELUM push/live — menunggu persetujuan): addvmess/addvless/
+  addtrojan/addss kini prompt urutan 1 User -> 2 Masa aktif ->
+  3 Limit IP (0 = Bebas, kosong = default IP_LIMIT limitip.conf,
+  bawaan 2), menyamakan addssh. Helper di rzlib:
+  rz_prompt_limit_ip (EOF berhenti, anti-gantung), rz_limit_ip_set
+  (tulis atomik ke /etc/xray/limitip.db "<user> <batas>", selalu
+  ditulis termasuk 0/default), rz_limit_ip_get/default/text.
+  Baris "Limit IP" tampil di output akun terminal
+  (rz_show_account) + Telegram (rz_tg_format_xray). Hysteria2
+  TIDAK ikut: bukan Xray, tidak dipantau limitip (access log
+  Xray), prompt di sana hanya jadi catatan tak ditegakkan.
+  Kunci limitip.db hanya nama user, jadi nama sama lintas
+  protokol berbagi satu batas (desain limitip lama). Teruji mock
+  lokal 4 protokol (kosong=2, 0=Bebas, angka, 007=7, retry
+  invalid, EOF berhenti tanpa menulis, default conf=4, baris
+  Telegram) + bash -n lolos.

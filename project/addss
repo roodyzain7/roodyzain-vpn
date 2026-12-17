@@ -1,6 +1,6 @@
 #!/bin/bash
 # addss — Buat akun Shadowsocks baru (ROODYZAIN).
-# Alur: prompt nama + masa aktif -> validasi -> password acak 16 karakter
+# Alur: prompt nama + masa aktif + Limit IP -> validasi -> password acak 16 karakter
 # (method aes-128-gcm) -> sisip ke inbound ss-ws & ss-grpc -> simpan DB
 # -> restart xray -> CEK AKUN.
 _RZLIB="$(dirname "$0")/rzlib"
@@ -23,6 +23,8 @@ echo "   Method      : $RZ_SS_METHOD"
 rz_prompt_days || exit 1
 exp="$(rz_date_plus "$RZ_DAYS")"
 
+rz_prompt_limit_ip || exit 1
+
 if ! rz_xray_add "ss-ws" "$(rz_client_json "$PROTO" "$user" "$id")"; then
     echo "Gagal menambah akun ke inbound ss-ws."
     exit 1
@@ -34,6 +36,9 @@ if ! rz_xray_add "ss-grpc" "$(rz_client_json "$PROTO" "$user" "$id")"; then
 fi
 
 rz_db_add "$PROTO" "$user" "$exp" "$id"
+if ! rz_limit_ip_set "$user" "$RZ_LIMIT_IP"; then
+    echo "Peringatan: gagal menulis Limit IP ke limitip.db."
+fi
 rz_xray_restart
 
 clear

@@ -20,6 +20,11 @@
 #                 isi per baris: "### <user> <YYYY-MM-DD> <id>"
 #   DB trial    : /etc/xray/<proto>/.trial.db
 #                 isi per baris: "### <trial-xxxxxx> <epoch> <id>"
+#   Limit IP Xray: /etc/xray/limitip.db, "<user> <batas>" (0 = bebas;
+#                 absen = default IP_LIMIT di limitip.conf, bawaan 2).
+#                 Ditulis saat buat akun (addvmess/addvless/addtrojan/
+#                 addss), ditegakkan pemantau `limitip`. Kunci hanya
+#                 nama user (bukan per-protokol), sama seperti limitip.
 #   Limit IP SSH: /etc/xray/limitipssh.db, "<user> <batas>" (0/absen = bebas).
 #                 Batas ini = sesi SSH bersamaan, ditegakkan `autokill`.
 #   Kuota SSH   : /etc/xray/ssh/.quota.db, "<user> <GB>" (0/absen = unlimited).
@@ -335,6 +340,81 @@ rz_prompt_days() {
             return 0
         fi
         echo "   Masukkan angka hari lebih dari 0."
+    done
+}
+
+# ---------------------------------------------------------------------------
+# Limit IP Xray (batas per user di limitip.db, ditegakkan `limitip`)
+# ---------------------------------------------------------------------------
+
+rz_limit_ip_db() { printf '%s/limitip.db' "$RZ_XRAY_DIR"; }
+
+# Batas default dari IP_LIMIT di limitip.conf (bawaan 2 bila file/nilai
+# tidak ada). Dibaca dengan grep, TIDAK di-source, supaya config rusak
+# tidak bisa menjalankan kode dari sini.
+rz_limit_ip_default() {
+    local v
+    v="$(sed -nE 's/^IP_LIMIT=([0-9]+).*/\1/p' "$RZ_XRAY_DIR/limitip.conf" 2>/dev/null | tail -n 1)"
+    [ -n "$v" ] && printf '%s' "$v" || printf '2'
+}
+
+# rz_limit_ip_get <user> — batas tersimpan, atau default bila absen.
+rz_limit_ip_get() {
+    local v
+    v="$(awk -v u="$1" '$1 == u { print $2; exit }' "$(rz_limit_ip_db)" 2>/dev/null)"
+    if [[ "$v" =~ ^[0-9]+$ ]]; then
+        printf '%s' "$v"
+    else
+        rz_limit_ip_default
+    fi
+}
+
+# rz_limit_ip_text <batas> — "Bebas" untuk 0, "<n> IP" selain itu.
+rz_limit_ip_text() {
+    if [ "$1" = "0" ]; then
+        printf 'Bebas'
+    else
+        printf '%s IP' "$1"
+    fi
+}
+
+# rz_limit_ip_set <user> <batas> — tulis/ganti baris user di limitip.db
+# (atomik mktemp+mv, pola sama seperti set_limit di limitip/addssh).
+rz_limit_ip_set() {
+    local user="$1" limit="$2" db tmp
+    db="$(rz_limit_ip_db)"
+    mkdir -p "$(dirname "$db")" || return 1
+    touch "$db" || return 1
+    tmp="$(mktemp "${db}.tmp.XXXXXX")" || return 1
+    grep -v "^${user} " "$db" > "$tmp" 2>/dev/null || true
+    chmod --reference="$db" "$tmp" 2>/dev/null || true
+    mv "$tmp" "$db" || { rm -f "$tmp"; return 1; }
+    printf '%s %s\n' "$user" "$limit" >> "$db"
+}
+
+# Minta Limit IP akun Xray baru. Hasil di $RZ_LIMIT_IP.
+# 0 = Bebas, kosong = default (IP_LIMIT limitip.conf, bawaan 2).
+# Berhenti bila stdin habis/tertutup (EOF) — lihat rz_prompt_user.
+rz_prompt_limit_ip() {
+    local def
+    def="$(rz_limit_ip_default)"
+    while true; do
+        printf "   Limit IP (0 = Bebas, kosong = default %s): " "$def"
+        if ! read -r RZ_LIMIT_IP; then
+            echo "   Input dibatalkan (stdin tertutup)."
+            return 1
+        fi
+        if [ -z "$RZ_LIMIT_IP" ]; then
+            RZ_LIMIT_IP="$def"
+            return 0
+        fi
+        if [[ "$RZ_LIMIT_IP" =~ ^[0-9]+$ ]]; then
+            # Buang nol di depan ("007" -> "7", "000" -> "0").
+            RZ_LIMIT_IP="$(printf '%s' "$RZ_LIMIT_IP" | sed 's/^0*//')"
+            [ -n "$RZ_LIMIT_IP" ] || RZ_LIMIT_IP=0
+            return 0
+        fi
+        echo "   Masukkan angka Limit IP (0 = Bebas, kosong = default $def)."
     done
 }
 
@@ -1032,6 +1112,7 @@ rz_show_account() {
     echo "  ISP         : $(rz_isp)"
     echo "  City        : $(rz_city)"
     echo "  Expired     : $exp"
+    echo "  Limit IP    : $(rz_limit_ip_text "$(rz_limit_ip_get "$user")")"
     echo "  Port TLS    : 443"
     echo "  Port non-TLS: 80, 8080"
     echo "  Port gRPC   : 443"
@@ -1266,6 +1347,7 @@ rz_tg_format_xray() {
     printf 'Remarks   : %s\n' "$user"
     printf 'Domain    : %s\n' "$domain"
     printf 'Limit Quota : Unlimited\n'
+    printf 'Limit IP    : %s\n' "$(rz_limit_ip_text "$(rz_limit_ip_get "$user")")"
     printf 'Port TLS  : 443\n'
     printf 'Port NTLS : 80, 8080\n'
     case "$proto" in

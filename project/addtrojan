@@ -1,6 +1,6 @@
 #!/bin/bash
 # addtrojan — Buat akun Trojan baru (ROODYZAIN).
-# Alur: prompt nama + masa aktif -> validasi -> password berupa UUID
+# Alur: prompt nama + masa aktif + Limit IP -> validasi -> password berupa UUID
 # (sama seperti VLESS/VMess) -> sisip ke inbound trojan-ws & trojan-grpc
 # -> simpan DB -> restart -> CEK AKUN.
 _RZLIB="$(dirname "$0")/rzlib"
@@ -21,6 +21,8 @@ echo "   Password    : $id"
 
 rz_prompt_days || exit 1
 exp="$(rz_date_plus "$RZ_DAYS")"
+
+rz_prompt_limit_ip || exit 1
 
 if ! rz_xray_add "trojan-ws" "$(rz_client_json "$PROTO" "$user" "$id")"; then
     echo "Gagal menambah akun ke inbound trojan-ws."
@@ -64,6 +66,9 @@ if rz_xray_has_tag "trojan-xhttp"; then
 fi
 
 rz_db_add "$PROTO" "$user" "$exp" "$id"
+if ! rz_limit_ip_set "$user" "$RZ_LIMIT_IP"; then
+    echo "Peringatan: gagal menulis Limit IP ke limitip.db."
+fi
 rz_xray_restart
 
 clear
