@@ -67,7 +67,7 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   Di-push commit 6c1b26ac.
 - `tuneslowdns` (menu Features [15], permintaan pemilik 12 Des 2026):
   tuning + perbaikan SlowDNS mandiri — lihat buffer UDP + status
-  service, perbaiki buffer ke rekomendasi (4MB/256KB, samakan sg1)
+  service, perbaiki buffer ke rekomendasi cap 416KB (212992)
   + restart SlowDNS, atau atur buffer custom (max MB + default KB).
   Menulis ke /etc/sysctl.d/dnstt.conf (diproses terakhir, menang) +
   /etc/sysctl.d/99-roodyzain.conf bila ada, lalu sysctl --system +
@@ -78,13 +78,15 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   0.3% CPU, RcvbufErrors 0) tapi SlowDNS sering RTO. Penyebab: buffer
   UDP 25MB (rmem_max/default 26214400) bikin paket DNS antre lama di
   kernel sebelum diproses — klien keburu timeout lalu kirim ulang,
-  antrean makin numpuk. Perbaikan: samakan sg1 (rmem/wmem max 4MB,
-  default 256KB, udp_mem 4096 16384 33554432), restart slowdns agar
-  socket baru pakai buffer baru. Sumber 25MB: setup.sh fallback +
-  fodder/sysctl/dnstt.conf — keduanya sudah dibetulkan ke 4MB/256KB.
-  Perhatian: dnstt.conf diproses TERAKHIR di /etc/sysctl.d/ (urut
-  abjad), jadi nilainya menimpa bbr.conf/99-roodyzain.conf — perbaiki
-  dnstt.conf dulu bila nilai tidak berubah setelah sysctl --system.
+  antrean makin numpuk. Perbaikan awal samakan sg1 4MB/256KB, lalu
+  22 Des 2026 tes HP Saitama: buffer 4MB pun terasa lebih berat,
+  yang enak 416KB — semua VPS (109/noob/233/182/sg1) disamakan cap
+  rmem/wmem max+default 212992 (kernel menggandakan, ss rb/tb
+  425984), restart slowdns agar socket baru pakai buffer baru.
+  JANGAN naikkan lagi tanpa tes HP baru. setup.sh fallback +
+  fodder/sysctl/dnstt.conf + tuneslowdns sudah cap 212992, dan
+  setup/tuneslowdns menulis zz-roodyzain-udp-buffer.conf yang
+  diproses TERAKHIR (urut abjad) supaya menang dari bbr.conf 16MB.
 - Audit install ulang anti-gantung (12 Des 2026, di-push 33fcbc45):
   semua curl unduhan pakai --max-time; apt non-interaktif + -y;
   tidak ada prompt `read` setelah pilihan mode; `getent hosts`

@@ -1102,15 +1102,27 @@ else
     cat > /etc/sysctl.d/99-roodyzain.conf <<'EOF'
 net.ipv4.ip_forward=1
 net.ipv6.conf.all.forwarding=1
-# Buffer UDP DISENGAJA kecil (4MB max, 256KB default) — samakan sg1.
-# 25MB bikin paket DNS antre lama (bufferbloat) -> SlowDNS sering RTO.
-net.core.rmem_max=4194304
-net.core.wmem_max=4194304
-net.core.rmem_default=262144
-net.core.wmem_default=262144
+# Buffer UDP DISENGAJA kecil: cap 212992, kernel menggandakan jadi
+# rb/tb 425984 (416KB) di ss. Buffer besar (4MB apalagi 25MB) bikin
+# paket DNS antre lama (bufferbloat) -> SlowDNS berat/RTO (tes HP
+# Saitama 22 Des 2026: 416KB paling enak).
+net.core.rmem_max=212992
+net.core.wmem_max=212992
+net.core.rmem_default=212992
+net.core.wmem_default=212992
 net.ipv4.udp_mem=4096 16384 33554432
 EOF
 fi
+# Cap buffer UDP 416KB di file zz-* supaya diproses TERAKHIR dan
+# menang dari bbr.conf (16MB) / file sysctl lain yang menaikkan buffer.
+cat > /etc/sysctl.d/zz-roodyzain-udp-buffer.conf <<'EOF'
+# Buffer UDP SlowDNS/DNSTT cap 212992 -> ss rb/tb 425984 (416KB).
+# Buffer besar terasa berat di HP (bufferbloat), tes 22 Des 2026.
+net.core.rmem_max=212992
+net.core.wmem_max=212992
+net.core.rmem_default=212992
+net.core.wmem_default=212992
+EOF
 sysctl --system >/dev/null 2>&1 || true
 
 # Buka port yang dipakai ROODYZAIN (tambah bila belum ada), lalu simpan
