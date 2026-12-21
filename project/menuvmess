@@ -1,6 +1,6 @@
 #!/bin/bash
 # menuvmess — Submenu akun VMess (ROODYZAIN).
-# 1 Buat Akun, 2 Trial, 3 Perpanjang, 4 Hapus, 5 Cek Akun, 0 Kembali.
+# 1 Buat Akun, 2 Trial, 3 Perpanjang, 4 Hapus, 5 Cek Akun, 6 Detail & Config Akun, 0 Kembali.
 _RZLIB="$(dirname "$0")/rzlib"
 [ -f "$_RZLIB" ] || _RZLIB="/usr/bin/rzlib"
 # shellcheck disable=SC1090
@@ -17,9 +17,10 @@ while true; do
     echo "  3) Perpanjang Akun"
     echo "  4) Hapus Akun"
     echo "  5) Cek Akun"
+    echo "  6) Detail & Config Akun"
     echo "  0) Kembali"
     echo "════════════════════════════════════════════════════════════════"
-    printf "  Pilih [0-5]: "
+    printf "  Pilih [0-6]: "
     read -r pil || exit 0
     case "$pil" in
         1) "$DIR/addvmess" ;;
@@ -27,6 +28,7 @@ while true; do
         3) "$DIR/renewvmess" ;;
         4) "$DIR/dellvmess" ;;
         5) "$DIR/checkvmess" ;;
+        6) "$DIR/detailvmess" ;;
         0|x|X)
             echo "Kembali."
             exit 0 ;;

@@ -1,0 +1,32 @@
+#!/bin/bash
+# detailtrojan — Detail & Config Akun Trojan (ROODYZAIN).
+# Pilih user bernomor dari DB akun (+ trial), lalu cetak ulang blok
+# CEK AKUN lengkap (link WS/gRPC/HTTPUpgrade/XHTTP + SlowDNS) lewat
+# rz_show_account — sama persis seperti output saat akun dibuat.
+# SlowDNS: Trojan hanya 1FTunnel (HC hanya VLESS/SSH).
+_RZLIB="$(dirname "$0")/rzlib"
+[ -f "$_RZLIB" ] || _RZLIB="/usr/bin/rzlib"
+# shellcheck disable=SC1090
+. "$_RZLIB"
+
+PROTO="trojan"
+LABEL="Trojan"
+
+clear
+rz_header "Detail & Config Akun $LABEL"
+if ! rz_pick_user "$PROTO" all; then
+    read -r -p "Tekan Enter untuk kembali..." _
+    exit 0
+fi
+user="$RZ_USER"
+exp="$(rz_db_get_exp "$PROTO" "$user" 2>/dev/null || echo "-")"
+id="$(rz_db_get_id "$PROTO" "$user" 2>/dev/null || true)"
+if [ -z "$id" ]; then
+    echo "  Detail akun '$user' tidak ditemukan di database."
+    read -r -p "Tekan Enter untuk kembali..." _
+    exit 0
+fi
+clear
+rz_show_account "$PROTO" "$user" "$id" "$exp"
+rz_footer
+read -r -p "Tekan Enter untuk kembali..." _
