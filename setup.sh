@@ -34,6 +34,20 @@
 
 ROODYZAIN_VERSI="1.0.0"
 
+# Cek arsitektur PALING AWAL (22 Des 2026), sebelum lock/password/apt:
+# semua binary bundel + unduhan (Xray DNSTT, dnstt-server, slowdns,
+# udp-custom, hysteria) adalah x86-64. Di ARM/lainnya instalasi dulu
+# jalan jauh lalu gagal di binary/service — sekarang ditolak jelas
+# sebelum apa pun diubah.
+RZ_ARCH="$(uname -m 2>/dev/null || echo tidak-diketahui)"
+case "$RZ_ARCH" in
+    x86_64|amd64) ;;
+    *)
+        echo "[GAGAL] Arsitektur ${RZ_ARCH} tidak didukung — ROODYZAIN butuh VPS x86_64 (Intel/AMD 64-bit). Binary bundelnya x86-64, jadi instalasi dihentikan sebelum apa pun diubah." >&2
+        exit 1
+        ;;
+esac
+
 # Lock anti install dobel (16 Des 2026): dua installer bersamaan berebut
 # lock dpkg/config dan tampak macet. Yang kedua langsung gagal jelas.
 # Anak background (--background-run, penanda RZ_LOCK_HELD) mengambil
@@ -85,6 +99,210 @@ judul() {
     echo -e "${HIJAU}  $*${RESET}"
     echo -e "${BIRU}══════════════════════════════════════════════════════════════${RESET}"
 }
+
+# === RZ-REINSTALL-FUNGSI-MULAI ===
+# Keamanan install ulang di VPS berisi akun (22 Des 2026). Dulu config
+# Xray/HAProxy/Nginx ditimpa template fresh diam-diam dan akun Xray
+# lama hilang dari config. Sekarang: akun lama terdeteksi di awal,
+# config lama di-backup bertimestamp sebelum ditimpa, dan client lama
+# (yang ber-email = akun asli; client awal tanpa email dibuang)
+# digabung ke config baru per tag inbound sebelum marker
+# // __RZ_CLIENTS__. Bila penggabungan tidak bisa divalidasi,
+# instalasi BERHENTI sebelum menimpa apa pun — lebih aman daripada
+# akun pembeli hilang. Pengaturan khusus di config lama (WARP,
+# domain kedua) tidak ikut tergabung; pasang ulang lewat
+# Features [18]/[19] sesudah instalasi.
+
+# rz_hitung_client_lama <config> — cetak jumlah client ber-email di
+# semua inbound. Exit 1 bila config tidak bisa di-parse.
+rz_hitung_client_lama() {
+    RZ_CFG_LAMA="$1" python3 - <<'PYEOF'
+import json, os, sys
+try:
+    with open(os.environ["RZ_CFG_LAMA"]) as f:
+        text = f.read()
+except OSError:
+    print(0)
+    sys.exit(0)
+stripped = "\n".join(
+    ln for ln in text.splitlines()
+    if not ln.strip().startswith("//") and not ln.strip().startswith("###")
+)
+try:
+    cfg = json.loads(stripped)
+except ValueError:
+    sys.exit(1)
+n = 0
+for ib in cfg.get("inbounds", []):
+    for c in (ib.get("settings") or {}).get("clients") or []:
+        if isinstance(c, dict) and c.get("email"):
+            n += 1
+print(n)
+PYEOF
+}
+
+# rz_gabung_client_lama <config-lama> <config-baru>
+# Sisipkan client ber-email config lama ke config baru per tag
+# inbound, tepat sebelum marker // __RZ_CLIENTS__ (pola rzlib).
+# Semua dibangun di memori + divalidasi JSON dulu; config baru hanya
+# ditulis bila seluruhnya valid. Cetak jumlah client yang digabung.
+# Exit 1 (config baru tidak disentuh) bila parse/tag/marker gagal.
+rz_gabung_client_lama() {
+    RZ_CFG_LAMA="$1" RZ_CFG_BARU="$2" python3 - <<'PYEOF'
+import json, os, re, sys, tempfile
+
+marker = "// __RZ_CLIENTS__"
+
+def baca(path):
+    with open(path) as f:
+        return f.read()
+
+def parse(text):
+    stripped = "\n".join(
+        ln for ln in text.splitlines()
+        if not ln.strip().startswith("//") and not ln.strip().startswith("###")
+    )
+    return json.loads(stripped)
+
+try:
+    lama = parse(baca(os.environ["RZ_CFG_LAMA"]))
+    baru_text = baca(os.environ["RZ_CFG_BARU"])
+    parse(baru_text)
+except (OSError, ValueError) as e:
+    print("gabung client lama: config tidak bisa di-parse: %s" % e, file=sys.stderr)
+    sys.exit(1)
+
+per_tag = {}
+for ib in lama.get("inbounds", []):
+    tag = ib.get("tag")
+    if not tag:
+        continue
+    seen = set()
+    for c in (ib.get("settings") or {}).get("clients") or []:
+        if not (isinstance(c, dict) and c.get("email")):
+            continue
+        kunci = (c.get("email"), c.get("id") or c.get("password") or "")
+        if kunci in seen:
+            continue
+        seen.add(kunci)
+        per_tag.setdefault(tag, []).append(c)
+
+total = 0
+for tag, clients in per_tag.items():
+    m = re.search(r'"tag"\s*:\s*"' + re.escape(tag) + r'"', baru_text)
+    if not m:
+        print("gabung client lama: tag '%s' tidak ada di config baru" % tag, file=sys.stderr)
+        sys.exit(1)
+    mi = baru_text.find(marker, m.start())
+    if mi < 0:
+        print("gabung client lama: marker tidak ditemukan setelah tag '%s'" % tag, file=sys.stderr)
+        sys.exit(1)
+    sisipan = ",\n          ".join(
+        json.dumps(c, separators=(",", ":")) for c in clients
+    )
+    head, tail = baru_text[:mi], baru_text[mi:]
+    h = head.rstrip()
+    if not h.endswith(",") and not h.endswith("["):
+        h += ","
+    baru_text = h + "\n          " + sisipan + "\n          " + tail
+    total += len(clients)
+
+try:
+    parse(baru_text)
+except ValueError as e:
+    print("gabung client lama: hasil gabungan bukan JSON valid: %s" % e, file=sys.stderr)
+    sys.exit(1)
+
+cfg_baru = os.environ["RZ_CFG_BARU"]
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cfg_baru) or ".", prefix=".rz-cfg-")
+try:
+    with os.fdopen(fd, "w") as f:
+        f.write(baru_text)
+    try:
+        os.chmod(tmp, os.stat(cfg_baru).st_mode & 0o7777)
+    except OSError:
+        pass
+    os.replace(tmp, cfg_baru)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+print(total)
+PYEOF
+}
+
+# rz_backup_sebelum_timpa <prefix> <dir-backup>
+# Salin config yang akan ditimpa installer (Xray, HAProxy, Nginx,
+# DB akun, OpenVPN) ke dir backup, mempertahankan struktur path.
+# Prefix kosong di produksi; mock mengarahkannya ke /tmp.
+# Dir backup mode 700 — isinya UUID/password akun + kunci OpenVPN.
+rz_backup_sebelum_timpa() {
+    local prefix="$1" tujuan="$2" berkas rel
+    mkdir -p "$tujuan" || return 1
+    chmod 700 "$tujuan" || return 1
+    for rel in etc/xray/config.json etc/xray/domain etc/xray/domain2 \
+               etc/xray/slowdns-domain etc/xray/limitip.db \
+               etc/haproxy/haproxy.cfg etc/nginx/nginx.conf \
+               etc/nginx/conf.d/xray.conf; do
+        if [ -f "${prefix}/${rel}" ]; then
+            mkdir -p "${tujuan}/$(dirname "$rel")" || return 1
+            cp -a "${prefix}/${rel}" "${tujuan}/${rel}" || return 1
+        fi
+    done
+    if [ -d "${prefix}/etc/xray" ]; then
+        while IFS= read -r berkas; do
+            [ -n "$berkas" ] || continue
+            rel="${berkas#"${prefix}/"}"
+            mkdir -p "${tujuan}/$(dirname "$rel")" || return 1
+            cp -a "$berkas" "${tujuan}/${rel}" || return 1
+        done <<EOF
+$(find "${prefix}/etc/xray" -name '*.db' -type f 2>/dev/null)
+EOF
+    fi
+    for rel in etc/openvpn/server etc/openvpn/easy-rsa/pki; do
+        if [ -d "${prefix}/${rel}" ]; then
+            mkdir -p "${tujuan}/$(dirname "$rel")" || return 1
+            cp -a "${prefix}/${rel}" "${tujuan}/${rel}" || return 1
+        fi
+    done
+    return 0
+}
+
+# Daftar komponen opsional yang gagal (22 Des 2026): dulu kegagalan
+# SlowDNS/binary DNSTT/UDP Custom/Hysteria2 hanya peringatan di
+# tengah log lalu ringkasan tetap bilang INSTALASI SELESAI penuh.
+# Sekarang tiap kegagalan dicatat dan ditampilkan lagi di ringkasan
+# akhir beserta cara pasang belakangan.
+RZ_GAGAL_OPSIONAL=()
+catat_gagal_opsional() { # catat_gagal_opsional <nama> <cara-pasang-belakangan>
+    local nama="$1" cara="$2" entri
+    for entri in "${RZ_GAGAL_OPSIONAL[@]:-}"; do
+        [ "${entri%%|*}" = "$nama" ] && return 0
+    done
+    RZ_GAGAL_OPSIONAL+=("${nama}|${cara}")
+}
+
+rz_judul_selesai() {
+    if [ "${#RZ_GAGAL_OPSIONAL[@]}" -gt 0 ]; then
+        echo "ROODYZAIN v${ROODYZAIN_VERSI} — INSTALASI SELESAI DENGAN CATATAN (BELUM LENGKAP)"
+    else
+        echo "ROODYZAIN v${ROODYZAIN_VERSI} — INSTALASI SELESAI"
+    fi
+}
+
+rz_tampil_gagal_opsional() {
+    [ "${#RZ_GAGAL_OPSIONAL[@]}" -gt 0 ] || return 0
+    echo -e "  ${KUNING}BELUM AKTIF — pasang belakangan:${RESET}"
+    local entri
+    for entri in "${RZ_GAGAL_OPSIONAL[@]}"; do
+        echo -e "    ${MERAH}✗ ${entri%%|*}${RESET}"
+        echo -e "      ${entri#*|}"
+    done
+    echo ""
+}
+# === RZ-REINSTALL-FUNGSI-SELESAI ===
 
 # ------------------------------------------------------------------
 # Password instalasi (izin pemilik)
@@ -230,6 +448,59 @@ if [ ! -d "${REPO_DIR}/project" ]; then
 fi
 
 ok "Semua file repo yang dibutuhkan tersedia."
+
+# ------------------------------------------------------------------
+# 2b. Deteksi install ulang di VPS berisi akun (22 Des 2026)
+# ------------------------------------------------------------------
+# Config Xray/HAProxy/Nginx akan ditimpa template baru di langkah
+# 8-9. Bila ada akun lama, client-nya WAJIB bisa digabung ke config
+# baru — divalidasi kering di sini, sebelum apt/domain apa pun
+# diubah. Tidak bisa divalidasi = berhenti, minta backup/restore
+# manual, akun pembeli tidak hilang diam-diam. Backup bertimestamp
+# dibuat di langkah 8 tepat sebelum config ditimpa.
+AKUN_LAMA=0
+JUMLAH_CLIENT_LAMA=0
+DB_LAMA_BERISI=0
+for _db in /etc/xray/*/.vmess.db /etc/xray/*/.vless.db /etc/xray/*/.trojan.db \
+           /etc/xray/*/.shadowsocks.db /etc/xray/*/.ssh.db \
+           /etc/xray/*/.trial.db; do
+    if [ -f "$_db" ] && grep -q '^###' "$_db" 2>/dev/null; then
+        DB_LAMA_BERISI=1
+        break
+    fi
+done
+unset _db
+if [ -f /etc/xray/config.json ]; then
+    if JUMLAH_CLIENT_LAMA="$(rz_hitung_client_lama /etc/xray/config.json)"; then
+        :
+    else
+        JUMLAH_CLIENT_LAMA=0
+        if [ "$DB_LAMA_BERISI" = "1" ]; then
+            gagal "Akun lama terdeteksi di database, tapi /etc/xray/config.json tidak bisa dibaca — client lama tidak bisa dipertahankan otomatis. Instalasi dihentikan sebelum apa pun ditimpa. Backup dulu (menu backup), perbaiki config, atau restore dari backup, lalu ulangi."
+        fi
+        peringatan "Config Xray lama tidak bisa dibaca (tidak ada akun di database) — akan di-backup lalu ditimpa template baru."
+    fi
+fi
+if [ "$DB_LAMA_BERISI" = "1" ] || [ "${JUMLAH_CLIENT_LAMA:-0}" -gt 0 ]; then
+    AKUN_LAMA=1
+    peringatan "INSTALL ULANG DI VPS BERISI AKUN terdeteksi (${JUMLAH_CLIENT_LAMA} client Xray di config lama)."
+    peringatan "Config lama akan di-backup bertimestamp di /root sebelum ditimpa, client lama digabung ke config baru, database akun + akun SSH dipertahankan."
+    peringatan "Pengaturan khusus config lama (WARP, domain kedua) tidak ikut — pasang ulang lewat Features [18]/[19] sesudah instalasi. Sertifikat OpenVPN dibuat ulang, config client OpenVPN lama tidak berlaku lagi."
+    if [ "${JUMLAH_CLIENT_LAMA:-0}" -eq 0 ]; then
+        gagal "Database akun berisi tapi tidak ada client ber-email di config lama — akun tidak bisa dipertahankan otomatis. Instalasi dihentikan sebelum apa pun ditimpa. Backup dulu (menu backup) / restore dari backup, lalu ulangi."
+    fi
+    # Validasi kering: gabung ke salinan template di /tmp. Gagal di
+    # sini = berhenti sekarang, bukan sesudah config tertimpa.
+    _UJI_GABUNG="$(mktemp /tmp/rz-uji-gabung.XXXXXX)"
+    cp "${REPO_DIR}/fodder/xray/xray.json" "$_UJI_GABUNG"
+    if ! rz_gabung_client_lama /etc/xray/config.json "$_UJI_GABUNG" >/dev/null; then
+        rm -f "$_UJI_GABUNG"
+        gagal "Client lama tidak bisa digabung ke template config baru (tag/marker berubah?). Instalasi dihentikan sebelum apa pun ditimpa. Backup dulu (menu backup), lalu hubungi pemilik script."
+    fi
+    rm -f "$_UJI_GABUNG"
+    unset _UJI_GABUNG
+    ok "Client lama terverifikasi bisa dipertahankan ke config baru."
+fi
 
 # ------------------------------------------------------------------
 # 3. Minta domain + validasi, lalu domain DNSTT
@@ -478,10 +749,12 @@ if ls "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* >/dev/null 2>&1; then
         ok "Xray DNSTT terpasang (custom 26.11.9, SlowDNS aktif)."
     else
         peringatan "Xray DNSTT gagal dipasang — lanjut pakai Xray resmi, SlowDNS tidak aktif."
+        catat_gagal_opsional "Binary Xray DNSTT (custom)" "Update script lewat Features [17], lalu jalankan ulang setup.sh supaya binary bundel terpasang."
     fi
     rm -f /tmp/xray-dnstt
 else
     peringatan "File xray-dnstt.b64.part* tidak ada di repo — lanjut pakai Xray resmi, SlowDNS tidak aktif."
+    catat_gagal_opsional "Binary Xray DNSTT (custom)" "Update script lewat Features [17], lalu jalankan ulang setup.sh supaya binary bundel terpasang."
 fi
 ok "Xray terinstal: $(/usr/local/bin/xray version 2>/dev/null | head -n 1)"
 
@@ -537,6 +810,21 @@ ok "Sertifikat tersimpan di /etc/haproxy/roodyzain.pem"
 # ------------------------------------------------------------------
 judul "Menyiapkan config Xray"
 
+# Backup config lama SEBELUM ditimpa (22 Des 2026): Xray, HAProxy,
+# Nginx, DB akun, OpenVPN — bertimestamp di /root, mode 700.
+# Berlaku juga bila tidak ada akun (config custom operator selamat).
+RZ_BACKUP_REINSTALL=""
+if [ -f /etc/xray/config.json ] || [ -f /etc/haproxy/haproxy.cfg ] \
+    || [ -f /etc/nginx/nginx.conf ]; then
+    RZ_BACKUP_REINSTALL="/root/roodyzain-backup-reinstall-$(date +%Y%m%d-%H%M%S)"
+    [ -e "$RZ_BACKUP_REINSTALL" ] && RZ_BACKUP_REINSTALL="${RZ_BACKUP_REINSTALL}-$$"
+    if rz_backup_sebelum_timpa "" "$RZ_BACKUP_REINSTALL"; then
+        peringatan "Config lama di-backup ke ${RZ_BACKUP_REINSTALL} sebelum ditimpa."
+    else
+        gagal "Backup config lama ke ${RZ_BACKUP_REINSTALL} gagal — instalasi dihentikan, config lama belum ditimpa."
+    fi
+fi
+
 # Template memakai satu UUID nol (00000000-...) sebagai identitas awal
 # di semua inbound. Ganti semuanya dengan SATU UUID baru yang sama,
 # supaya satu identitas awal berlaku di semua protokol.
@@ -545,11 +833,29 @@ cp "${REPO_DIR}/fodder/xray/xray.json" /etc/xray/config.json
 sed -i "s/00000000-0000-0000-0000-000000000000/${UUID_AWAL}/g" /etc/xray/config.json
 chmod 644 /etc/xray/config.json
 
+# Install ulang berisi akun: gabung client lama dari backup ke
+# config baru. Sudah divalidasi kering di langkah 2b; bila tetap
+# gagal di sini, config lama dipulihkan dan instalasi berhenti —
+# akun pembeli tidak hilang.
+if [ "${AKUN_LAMA:-0}" = "1" ]; then
+    if _DIGABUNG="$(rz_gabung_client_lama "${RZ_BACKUP_REINSTALL}/etc/xray/config.json" /etc/xray/config.json)"; then
+        ok "${_DIGABUNG} client lama dipertahankan ke config baru."
+    else
+        cp -a "${RZ_BACKUP_REINSTALL}/etc/xray/config.json" /etc/xray/config.json
+        gagal "Penggabungan client lama gagal — config lama dipulihkan dari ${RZ_BACKUP_REINSTALL}, instalasi dihentikan."
+    fi
+    unset _DIGABUNG
+fi
+
 # Periksa dulu config-nya valid sebelum service dinyalakan.
 # (Dulu ada fallback yang melepas inbound vless-dnstt bila Xray tidak
 # mendukung transport dnstt — dihapus 11 Des 2026 karena template baru
 # sudah tidak memakai transport dnstt sama sekali.)
 if ! /usr/local/bin/xray run -test -config /etc/xray/config.json >/dev/null 2>&1; then
+    if [ -n "$RZ_BACKUP_REINSTALL" ] && [ -f "${RZ_BACKUP_REINSTALL}/etc/xray/config.json" ]; then
+        cp -a "${RZ_BACKUP_REINSTALL}/etc/xray/config.json" /etc/xray/config.json
+        gagal "Config baru tidak valid menurut 'xray run -test' — config lama dipulihkan dari ${RZ_BACKUP_REINSTALL}, instalasi dihentikan."
+    fi
     gagal "Config /etc/xray/config.json tidak valid menurut 'xray run -test'."
 fi
 ok "Config Xray valid (UUID awal fresh)."
@@ -843,6 +1149,7 @@ if [ ! -x /usr/bin/udp-custom ]; then
         ok "udp-custom terpasang."
     else
         peringatan "udp-custom gagal diunduh/diverifikasi (checksum mungkin berubah) — service udp-custom dilewati."
+        catat_gagal_opsional "UDP Custom (UDP HC)" "Jalankan ulang setup.sh untuk unduh ulang; bila checksum upstream berubah, perbarui UDP_CUSTOM_SHA256 di setup.sh dulu."
     fi
     rm -f /tmp/udp-custom
 fi
@@ -869,6 +1176,7 @@ if [ "${RZ_INSTALL_BADVPN:-0}" = "1" ] && [ ! -x /usr/bin/badvpn-udpgw ]; then
         ok "badvpn-udpgw terpasang (build dari source)."
     else
         peringatan "Build badvpn-udpgw gagal — service BadVPN dilewati."
+        catat_gagal_opsional "BadVPN (badvpn-udpgw)" "Jalankan ulang: RZ_INSTALL_BADVPN=1 bash setup.sh"
     fi
     cd "$REPO_DIR" || true
     rm -rf /tmp/badvpn-src
@@ -900,6 +1208,7 @@ if [ -f /etc/haproxy/roodyzain.pem ]; then
             ok "hysteria terpasang (v2.14.0)."
         else
             peringatan "hysteria gagal diunduh/diverifikasi — Hysteria2 dilewati."
+            catat_gagal_opsional "Hysteria2" "Jalankan ulang setup.sh untuk unduh ulang; bila checksum upstream berubah, perbarui HYSTERIA_SHA256 di setup.sh dulu."
         fi
         rm -f /tmp/hysteria
     fi
@@ -923,13 +1232,16 @@ if [ -f /etc/haproxy/roodyzain.pem ]; then
                 ok "Hysteria2 jalan (UDP 443)."
             else
                 peringatan "hysteria2 gagal start — Hysteria2 dilewati."
+                catat_gagal_opsional "Hysteria2" "Cek: systemctl status hysteria2 --no-pager ; journalctl -u hysteria2 -n 50 — lalu jalankan ulang setup.sh."
             fi
         else
             peringatan "Sertifikat Hysteria2 tidak bisa dipisah — Hysteria2 dilewati."
+            catat_gagal_opsional "Hysteria2" "Periksa sertifikat /etc/haproxy/roodyzain.pem, lalu jalankan ulang setup.sh."
         fi
     fi
 else
     peringatan "Sertifikat /etc/haproxy/roodyzain.pem tidak ada — Hysteria2 dilewati."
+    catat_gagal_opsional "Hysteria2" "Terbitkan sertifikat dulu (jalankan ulang setup.sh), Hysteria2 ikut terpasang sesudahnya."
 fi
 
 # ------------------------------------------------------------------
@@ -1067,22 +1379,22 @@ EOF
     fi
     systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl enable udp-custom.service >/dev/null 2>&1 || true
-    timeout 120 systemctl restart udp-custom.service >/dev/null 2>&1 || peringatan "udp-custom.service gagal start."
+    timeout 120 systemctl restart udp-custom.service >/dev/null 2>&1 || { peringatan "udp-custom.service gagal start."; catat_gagal_opsional "UDP Custom (UDP HC)" "Cek: systemctl status udp-custom --no-pager ; journalctl -u udp-custom -n 50"; }
 fi
 if [ -x /usr/bin/badvpn-udpgw ]; then
     for p in 7100 7200 7300; do
         systemctl enable "badvpn-${p}.service" >/dev/null 2>&1 || true
-        timeout 120 systemctl restart "badvpn-${p}.service" >/dev/null 2>&1 || peringatan "badvpn-${p}.service gagal start."
+        timeout 120 systemctl restart "badvpn-${p}.service" >/dev/null 2>&1 || { peringatan "badvpn-${p}.service gagal start."; catat_gagal_opsional "BadVPN (badvpn-udpgw)" "Cek: systemctl status badvpn-${p} --no-pager ; journalctl -u badvpn-${p} -n 50"; }
     done
 fi
 
 # Hysteria2: nyalakan hanya bila binernya ada (best-effort).
 if [ -x /usr/local/bin/hysteria ] && [ -f /etc/systemd/system/hysteria2.service ]; then
     systemctl enable hysteria2.service >/dev/null 2>&1 || true
-    timeout 120 systemctl restart hysteria2.service >/dev/null 2>&1 || peringatan "hysteria2.service gagal start."
+    timeout 120 systemctl restart hysteria2.service >/dev/null 2>&1 || { peringatan "hysteria2.service gagal start."; catat_gagal_opsional "Hysteria2" "Cek: systemctl status hysteria2 --no-pager ; journalctl -u hysteria2 -n 50 — lalu jalankan ulang setup.sh."; }
 fi
 
-ok "Semua service berjalan."
+ok "Service inti berjalan."
 
 # ------------------------------------------------------------------
 # 15b. SlowDNS 1FTunnel (opsional, best-effort — binary dibundel repo)
@@ -1106,19 +1418,36 @@ if [ -x /usr/bin/install-slowdns-1ftunnel ]; then
 else
     peringatan "install-slowdns-1ftunnel tidak ditemukan di /usr/bin — SlowDNS dilewati."
 fi
+# Installer SlowDNS bisa exit 0 walau DILEWATI (bundel tidak lolos
+# SHA) — jadi status akhir diverifikasi dari service-nya langsung,
+# bukan dari kode keluar. Begitu juga Hysteria2 + UDP Custom:
+# ringkasan akhir tidak boleh bilang lengkap bila belum aktif.
+if ! systemctl is-active --quiet slowdns-1ftunnel 2>/dev/null; then
+    catat_gagal_opsional "SlowDNS 1FTunnel (UDP 53)" "Pasang belakangan lewat menu Features [16] (install-slowdns-1ftunnel), pastikan record NS ${DOMAIN_DNSTT} menunjuk ke VPS ini."
+fi
+if ! systemctl is-active --quiet hysteria2 2>/dev/null; then
+    catat_gagal_opsional "Hysteria2" "Jalankan ulang setup.sh; cek: systemctl status hysteria2 --no-pager"
+fi
+if [ ! -x /usr/bin/udp-custom ] || ! systemctl is-active --quiet udp-custom 2>/dev/null; then
+    catat_gagal_opsional "UDP Custom (UDP HC)" "Jalankan ulang setup.sh untuk unduh ulang; cek: systemctl status udp-custom --no-pager"
+fi
 
 # ------------------------------------------------------------------
 # 16. Ringkasan selesai
 # ------------------------------------------------------------------
 clear
 echo -e "${HIJAU}══════════════════════════════════════════════════════════════${RESET}"
-echo -e "${HIJAU}        ROODYZAIN v${ROODYZAIN_VERSI} — INSTALASI SELESAI        ${RESET}"
+echo -e "${HIJAU}        $(rz_judul_selesai)        ${RESET}"
 echo -e "${HIJAU}══════════════════════════════════════════════════════════════${RESET}"
 echo ""
 echo -e "  Domain        : ${BIRU}${DOMAIN}${RESET}"
 echo -e "  Domain DNSTT  : ${BIRU}${DOMAIN_DNSTT}${RESET}  (buat record NS ke VPS ini)"
 echo -e "  Kota / ISP    : $(cat /etc/xray/city) / $(cat /etc/xray/isp)"
+if [ -n "${RZ_BACKUP_REINSTALL:-}" ]; then
+    echo -e "  Backup lama   : ${RZ_BACKUP_REINSTALL}"
+fi
 echo ""
+rz_tampil_gagal_opsional
 echo -e "  Port yang dipakai:"
 echo -e "    HAProxy     : 80, 443, 8080"
 echo -e "    Xray WS     : 10001 (vmess)  10002 (vless)  10003 (trojan)  10004 (ss)"

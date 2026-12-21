@@ -726,3 +726,30 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   lokal 4 protokol (kosong=2, 0=Bebas, angka, 007=7, retry
   invalid, EOF berhenti tanpa menulis, default conf=4, baris
   Telegram) + bash -n lolos.
+
+- Celah sisa installer ditutup (22 Des 2026, perintah Saitama "Gas
+  betulkan celah sisanya", BELUM push/live — menunggu perintah push):
+  (1) cek arsitektur x86_64 paling awal setup.sh (uname -m, sebelum
+  lock/password/apt) — ARM/lain ditolak jelas karena semua binary
+  bundel/unduhan x86-64; (2) install ulang VPS berisi akun tidak lagi
+  menimpa config diam-diam: akun lama terdeteksi di langkah 2b
+  (DB berisi / client ber-email di config), penggabungan client lama
+  divalidasi kering ke template — gagal = instalasi berhenti sebelum
+  apa pun ditimpa, minta backup/restore; config lama di-backup
+  bertimestamp /root/roodyzain-backup-reinstall-* (mode 700, Xray/
+  HAProxy/Nginx/DB/OpenVPN) tepat sebelum ditimpa di langkah 8,
+  client ber-email digabung per tag sebelum marker // __RZ_CLIENTS__
+  (client awal tanpa email dibuang, duplikat dibuang), gabung/test
+  config gagal = config lama dipulihkan lalu berhenti. WARP/domain
+  kedua tidak ikut tergabung (pasang ulang Features [18]/[19]),
+  sertifikat OpenVPN dibuat ulang. (3) Kegagalan opsional (binary
+  Xray DNSTT, SlowDNS, UDP Custom, BadVPN opt-in, Hysteria2) dicatat
+  catat_gagal_opsional + diverifikasi dari systemctl is-active di
+  akhir (installer SlowDNS bisa exit 0 walau dilewati), ringkasan
+  akhir berjudul INSTALASI SELESAI DENGAN CATATAN (BELUM LENGKAP) +
+  daftar BELUM AKTIF beserta cara pasang belakangan — tidak lagi
+  bilang sukses penuh. Teruji mock: aarch64 ditolak tanpa prompt
+  password, gabung multi-tag vmess/vless/trojan/ss + duplikat +
+  config rusak tidak menyentuh config baru, backup mode 700,
+  ringkasan gagal + dedup; bash -n setup.sh + project/* lolos.
+  Belum teruji VPS fresh/berisi akun beneran.
