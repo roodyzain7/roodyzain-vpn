@@ -11,16 +11,18 @@ LABEL="Shadowsocks"
 
 while true; do
     clear
-    rz_header "Menu $LABEL — ROODYZAIN"
-    echo "  1) Buat Akun"
-    echo "  2) Trial (60 menit)"
-    echo "  3) Perpanjang Akun"
-    echo "  4) Hapus Akun"
-    echo "  5) Cek Akun"
-    echo "  6) Detail & Config Akun"
-    echo "  0) Kembali"
-    echo "════════════════════════════════════════════════════════════════"
-    printf "  Pilih [0-6]: "
+    rz_menu_header "MENU ${LABEL^^} - ROODYZAIN"
+    rz_menu_item "1" "Buat Akun"
+    rz_menu_item "2" "Trial (60 menit)"
+    rz_menu_item "3" "Perpanjang Akun"
+    rz_menu_item "4" "Hapus Akun"
+    rz_menu_item "5" "Cek Akun"
+    rz_menu_item "6" "Detail & Config Akun"
+    rz_menu_item "0" "Kembali"
+    echo
+    rz_brand
+    echo
+    rz_menu_prompt "  Pilih [0-6]: "
     read -r pil || exit 0
     case "$pil" in
         1) "$DIR/addss" ;;
@@ -30,10 +32,10 @@ while true; do
         5) "$DIR/checkss" ;;
         6) "$DIR/detailss" ;;
         0|x|X)
-            echo "Kembali."
+            echo -e "${GREEN}Kembali.${RESET}"
             exit 0 ;;
         *)
-            echo "Pilihan tidak valid."
+            echo -e "${RED}Pilihan tidak valid.${RESET}"
             ;;
     esac
     read -r -p "Tekan Enter untuk kembali ke menu..." _ || exit 0

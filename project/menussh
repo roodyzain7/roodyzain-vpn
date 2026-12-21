@@ -18,38 +18,16 @@ fi
 if ! type rz_header >/dev/null 2>&1; then
     rz_header() { printf '\n===== %s =====\n\n' "$1"; }
     rz_footer() { printf '\n----------------------------------------\n'; }
+    rz_menu_header() { printf '\n===== %s =====\n\n' "$1"; }
+    rz_menu_item() { printf '  [%s]  %s\n' "$1" "$2"; }
+    rz_menu_prompt() { printf '%s' "$1"; }
+    rz_brand() { printf 'ROODYZAIN\n'; }
+    GREEN='\033[0;32m'; RED='\033[0;31m'; RESET='\033[0m'
+    RZ_OK="$GREEN"; RZ_FAIL="$RED"; RZ_WARN='\033[1;33m'
 fi
 
-# --- Palet premium (sama seperti menu utama) ---
-GOLD='\033[1;33m'    # emas — bingkai & nomor
-CYAN='\033[1;36m'    # cyan — prompt
-WHITE='\033[1;37m'   # putih — label
-DIM='\033[0;90m'     # abu — pemisah & catatan
-GREEN='\033[0;32m'
-RED='\033[0;31m'
-YELLOW='\033[1;33m'
-RESET='\033[0m'
-
-BW=58
-_BW_LINE=$(printf '═%.0s' $(seq 1 "$BW"))
-
-_rz_box_top() { printf '%b╔%s╗%b\n' "$GOLD" "$_BW_LINE" "$RESET"; }
-_rz_box_bot() { printf '%b╚%s╝%b\n' "$GOLD" "$_BW_LINE" "$RESET"; }
-
-# Baris judul di tengah box. $1=teks, $2=warna.
-_rz_box_center() {
-    local col="${2:-$WHITE}"
-    local len=${#1}
-    local pad=$((BW - len))
-    [ "$pad" -lt 0 ] && pad=0
-    local pad_l=$((pad / 2))
-    local pad_r=$((pad - pad_l))
-    printf '%b║%*s%b%s%b%*s%b║%b\n' "$GOLD" "$pad_l" "" "$col" "$1" "$RESET" "$pad_r" "" "$GOLD" "$RESET"
-}
-
-_menu_item() {
-    printf '  %b[%s]%b  %b%s%b\n' "$GOLD" "$1" "$RESET" "$WHITE" "$2" "$RESET"
-}
+# Warna & tema dari rzlib (satu sumber dengan menu utama):
+# bingkai/nomor BLUE, judul/prompt CYAN, label WHITE, merek DIM.
 
 rz_run() {
     local name="$1"
@@ -60,7 +38,7 @@ rz_run() {
     elif [ -x "/usr/bin/$name" ]; then
         "/usr/bin/$name"
     else
-        echo -e "${YELLOW}Perintah '$name' belum terpasang di server ini.${RESET}"
+        echo -e "${RZ_WARN}Perintah '$name' belum terpasang di server ini.${RESET}"
         read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
         echo
     fi
@@ -77,30 +55,27 @@ back_to_main() {
 
 while true; do
     clear
-    _rz_box_top
-    _rz_box_center "KELOLA SSH" "$GOLD"
-    _rz_box_bot
+    rz_menu_header "KELOLA SSH"
+    rz_menu_item "1" "Buat Akun SSH"
+    rz_menu_item "2" "Trial SSH (60 menit)"
+    rz_menu_item "3" "Hapus Akun SSH"
+    rz_menu_item "4" "Cek Akun SSH"
+    rz_menu_item "5" "Perpanjang Akun SSH"
+    rz_menu_item "6" "Detail & Config Akun"
+    rz_menu_item "7" "Ganti Limit IP User"
+    rz_menu_item "8" "Ganti Limit Kuota GB"
+    rz_menu_item "9" "Cek Login Online"
+    rz_menu_item "10" "Lock / Unlock Akun"
+    rz_menu_item "11" "Recovery Akun"
+    rz_menu_item "12" "Edit Banner SSH"
+    rz_menu_item "13" "Edit Respon HTTP WS"
+    rz_menu_item "14" "UDP Gateway"
+    rz_menu_item "15" "Status Kuota & Enforcement"
+    rz_menu_item "0" "Kembali ke Menu Utama"
     echo
-    _menu_item "1" "Buat Akun SSH"
-    _menu_item "2" "Trial SSH (60 menit)"
-    _menu_item "3" "Hapus Akun SSH"
-    _menu_item "4" "Cek Akun SSH"
-    _menu_item "5" "Perpanjang Akun SSH"
-    _menu_item "6" "Detail & Config Akun"
-    _menu_item "7" "Ganti Limit IP User"
-    _menu_item "8" "Ganti Limit Kuota GB"
-    _menu_item "9" "Cek Login Online"
-    _menu_item "10" "Lock / Unlock Akun"
-    _menu_item "11" "Recovery Akun"
-    _menu_item "12" "Edit Banner SSH"
-    _menu_item "13" "Edit Respon HTTP WS"
-    _menu_item "14" "UDP Gateway"
-    _menu_item "15" "Status Kuota & Enforcement"
-    _menu_item "0" "Kembali ke Menu Utama"
+    rz_brand
     echo
-    printf '%bROODYZAIN  •  t.me/Uudhh_bot%b\n' "$DIM" "$RESET"
-    echo
-    printf '%bPilih menu [1-15/0/x]: %b' "$CYAN" "$RESET"
+    rz_menu_prompt "Pilih menu [1-15/0/x]: "
     read -r pil || exit 0
     case "$pil" in
         1) rz_run addssh ;;
@@ -125,7 +100,7 @@ while true; do
             elif [ -x "/usr/bin/sshquota" ]; then
                 "/usr/bin/sshquota" status
             else
-                echo -e "${YELLOW}Perintah 'sshquota' belum terpasang di server ini.${RESET}"
+                echo -e "${RZ_WARN}Perintah 'sshquota' belum terpasang di server ini.${RESET}"
             fi
             read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
             echo

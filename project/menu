@@ -49,31 +49,21 @@ if ! type rz_header >/dev/null 2>&1; then
     }
     rz_header() { printf '\n===== %s =====\n\n' "$1"; }
     rz_footer() { printf '\n----------------------------------------\n'; }
+    BLUE='\033[1;34m'; GREEN='\033[0;32m'; LGREEN='\033[1;32m'
+    WHITE='\033[1;37m'; CYAN='\033[1;36m'; DIM='\033[0;90m'
+    RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+    RZ_THEME_FILE="${RZ_THEME_FILE:-/etc/xray/theme}"
+    _rz_theme_current() { printf 'kotak-teal'; }
+    _rz_load_theme() { :; }
 fi
 
 # Versi ROODYZAIN (sama dengan README.md).
 RZ_VERSION="1.0.0"
 
-# --- Palet gaya kotak biru + banner merah ---
-# Palet default = tema "kotak-teal" (dipilih pemilik 12 Des 2026).
-# Tema lain menimpa variabel ini lewat _rz_load_theme() di bawah.
-BLUE='\033[1;34m'     # biru — bingkai kotak & nomor menu
-GREEN='\033[0;32m'    # hijau — label
-LGREEN='\033[1;32m'   # hijau terang — nilai & teks banner
-WHITE='\033[1;37m'    # putih — nilai
-CYAN='\033[1;36m'     # cyan
-DIM='\033[0;90m'      # abu — pemisah & catatan
-RED='\033[0;31m'      # OFF
-YELLOW='\033[1;33m'
-RED_BG='\033[41m'     # latar banner
-RESET='\033[0m'
-
-# --- Sistem tema (10 tema, dipilih pemilik 12 Des 2026) ---
-# Tema tersimpan di /etc/xray/theme (satu baris nama tema).
-# Menu TEMA (item 09) mengganti isinya; menu utama membaca ulang
-# setiap kali dirender supaya pergantian langsung terlihat.
-RZ_THEME_FILE="${RZ_THEME_FILE:-/etc/xray/theme}"
-RZ_THEME_NAMES="kotak-teal neon gold cyber minimal retro ocean forest mono sunset"
+# --- Palet & tema: satu sumber di rzlib (10 tema /etc/xray/theme) ---
+# Variabel BLUE/GREEN/LGREEN/WHITE/CYAN/DIM/RED/YELLOW/RESET dan fungsi
+# _rz_theme_current/_rz_load_theme datang dari rzlib yang di-source di
+# atas, supaya submenu memakai warna yang sama persis dengan menu utama.
 
 # --- Sistem gaya (layout menu, dipilih pemilik 12 Des 2026) ---
 # Gaya tersimpan di /etc/xray/gaya (satu baris nama gaya).
@@ -88,51 +78,6 @@ _rz_gaya_current() {
     [ -f "$RZ_GAYA_FILE" ] && g=$(head -n 1 "$RZ_GAYA_FILE" 2>/dev/null | tr -d ' \t\r\n')
     case " $RZ_GAYA_NAMES " in *" $g "*) printf '%s' "$g" ;; *) printf 'klasik' ;; esac
 }
-
-# Nama tema saat ini (default kotak-teal bila file belum ada).
-_rz_theme_current() {
-    local t=""
-    [ -f "$RZ_THEME_FILE" ] && t=$(head -n 1 "$RZ_THEME_FILE" 2>/dev/null | tr -d ' \t\r\n')
-    case " $RZ_THEME_NAMES " in *" $t "*) printf '%s' "$t" ;; *) printf 'kotak-teal' ;; esac
-}
-
-# Muat tema ke variabel warna. Dipanggil sekali saat menu start.
-_rz_load_theme() {
-    local t
-    t="$(_rz_theme_current)"
-    case "$t" in
-        neon)
-            BLUE='\033[38;5;39m'; GREEN='\033[38;5;45m'; LGREEN='\033[38;5;51m'
-            CYAN='\033[38;5;51m'; YELLOW='\033[38;5;51m' ;;
-        gold)
-            BLUE='\033[38;5;220m'; GREEN='\033[38;5;178m'; LGREEN='\033[38;5;226m'
-            CYAN='\033[38;5;220m'; YELLOW='\033[38;5;220m' ;;
-        cyber)
-            BLUE='\033[38;5;201m'; GREEN='\033[38;5;199m'; LGREEN='\033[38;5;213m'
-            CYAN='\033[38;5;201m'; YELLOW='\033[38;5;201m' ;;
-        minimal)
-            BLUE='\033[1;37m'; GREEN='\033[0;37m'; LGREEN='\033[1;37m'
-            CYAN='\033[1;37m'; YELLOW='\033[1;37m' ;;
-        retro)
-            BLUE='\033[38;5;214m'; GREEN='\033[38;5;172m'; LGREEN='\033[38;5;220m'
-            WHITE='\033[38;5;230m'; CYAN='\033[38;5;214m'; YELLOW='\033[38;5;214m' ;;
-        ocean)
-            BLUE='\033[38;5;27m'; GREEN='\033[38;5;39m'; LGREEN='\033[38;5;75m'
-            CYAN='\033[38;5;75m'; YELLOW='\033[38;5;75m' ;;
-        forest)
-            BLUE='\033[38;5;34m'; GREEN='\033[38;5;40m'; LGREEN='\033[38;5;46m'
-            CYAN='\033[38;5;46m'; YELLOW='\033[38;5;46m' ;;
-        mono)
-            BLUE='\033[1;37m'; GREEN='\033[1;37m'; LGREEN='\033[1;37m'
-            CYAN='\033[1;37m'; YELLOW='\033[1;37m' ;;
-        sunset)
-            BLUE='\033[38;5;202m'; GREEN='\033[38;5;208m'; LGREEN='\033[38;5;214m'
-            CYAN='\033[38;5;202m'; YELLOW='\033[38;5;208m' ;;
-        *)  # kotak-teal: pakai palet default di atas
-            ;;
-    esac
-}
-_rz_load_theme
 
 # --- Lebar box adaptif terhadap lebar terminal ---
 # BOX_W = lebar total box (termasuk kedua │). Di terminal lebar (>=78)
