@@ -458,7 +458,7 @@ judul "Menginstal Xray core"
 if [ -x /usr/local/bin/xray ]; then
     info "Xray sudah terinstal — unduhan dilewati."
 else
-    curl -fsSL --max-time 120 -o /tmp/xray-install.sh https://github.com/XTLS/Xray-install/raw/main/install-release.sh && timeout 300 bash /tmp/xray-install.sh @ install
+    curl -fsSL --max-time 120 -o /tmp/xray-install.sh https://github.com/XTLS/Xray-install/raw/main/install-release.sh && timeout 300 bash /tmp/xray-install.sh install
 fi
 
 if [ ! -x /usr/local/bin/xray ]; then
