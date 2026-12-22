@@ -191,16 +191,25 @@ scan_log() {
         if ($3 != "from") next
         src = $4
         sub(/^(tcp|udp):/, "", src)
+        port = src; sub(/.*:/, "", port)
         sub(/:[0-9]+$/, "", src)
         gsub(/^\[|\]$/, "", src)
         ip = src
         if (ip == "") next
         if (ip !~ /[.:]/) next
-        if (ip ~ /^127\./ || ip ~ /^10\./ || ip ~ /^192\.168\./ || ip ~ /^172\.(1[6-9]|2[0-9]|3[01])\./) next
-        if (is_cf(ip)) next
         user = ""
         for (i = 5; i <= NF; i++) if ($i == "email:") { user = $(i+1); break }
         if (user == "") next
+        if (ip ~ /^127\./ || ip ~ /^10\./ || ip ~ /^192\.168\./ || ip ~ /^172\.(1[6-9]|2[0-9]|3[01])\./) {
+            # SlowDNS/DNSTT: IP asli tidak terlihat, tapi port sumber
+            # internal persisten per tunnel = 1 sesi/device. Baris
+            # tanpa tag inbound = DNSTT custom; tag slowdns/dnstt sama.
+            # Jalur nginx biasa (tag ws/grpc dll) dilewati: portnya
+            # berganti tiap koneksi, bukan device.
+            if (($0 ~ /dnstt|slowdns/ || $0 !~ /\[/) && port ~ /^[0-9]+$/) ip = "sesi-" port
+            else next
+        }
+        if (is_cf(ip)) next
         key = user SUBSEP ip
         if (!(key in seen)) { seen[key] = 1; print user, ip }
     }' "$ACCESS_LOG" 2>/dev/null
