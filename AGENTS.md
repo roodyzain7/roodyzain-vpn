@@ -797,3 +797,18 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   Tambahan hari sama: section SlowDNS HC (VLESS+SSH, Type NULL,
   nameserver slow.<domain>, pubkey /root/slowdns/server.pub) tampil
   di output panel; VMess/Trojan tetap tanpa HC.
+
+- Core custom DeemXray dibundel (22 Des 2026, perintah pemilik
+  "push" sesudah DNSTT noob connect): bundel fodder/xray/
+  xray-dnstt.b64.part00-04 diganti build 4c63e95-dirty
+  (SHA ac2dd379..., xray.bin dari pemilik DeemXray, sama dengan
+  xray-core/ repo noobzvpns) menggantikan build lama
+  676eaf6-dirty (SHA 35f737ae...) yang DNSTT-nya tidak connect di
+  DeemXray versi update. setup.sh: SHA sama = dilewati
+  (idempoten), rakit + verifikasi SHA + tes config (config live
+  bila ada, selain itu template) sebelum ganti, binary lama
+  dibackup xray.official, pasang via .new+mv, gagal jalan =
+  rollback backup. Jalur panel: Start Installation mengunduh
+  repo ini lalu menjalankan setup.sh, jadi install fresh panel
+  langsung dapat core custom. Isi binary tertutup/UPX, tidak bisa
+  dipastikan bersih dari luar — keputusan pemilik.

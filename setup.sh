@@ -752,22 +752,41 @@ fi
 
 # Pasang Xray DNSTT dari repo (base64 dipecah 5 bagian + checksum
 # SHA-256). Bila gagal, instalasi tetap lanjut pakai Xray resmi.
-# Catatan 11 Des 2026: SlowDNS kini lewat dnstt-server 1FTunnel + mux
-# (bukan lagi DNSTT bawaan Xray), jadi binary custom ini tidak lagi
-# wajib — dipertahankan supaya instalasi lama tetap jalan.
-if ls "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* >/dev/null 2>&1; then
+# 22 Des 2026: bundel diganti build 4c63e95-dirty (xray.bin dari
+# pemilik aplikasi DeemXray) — build lama 676eaf6-dirty DNSTT-nya
+# tidak connect di DeemXray versi update, build baru terbukti
+# connect di HP (109 + noob). Idempoten: SHA sama = dilewati.
+# Sebelum ganti: verifikasi SHA + tes config; binary lama dibackup
+# ke xray.official; binary baru gagal jalan = rollback backup.
+RZ_XRAY_CUSTOM_SHA="ac2dd379934834b8fd9c5d1bc72fe74db88d5f374db739affca4b82e8c7c5371"
+RZ_XRAY_SHA_SKRG="$(sha256sum /usr/local/bin/xray 2>/dev/null | awk '{print $1}')"
+if [ "$RZ_XRAY_SHA_SKRG" = "$RZ_XRAY_CUSTOM_SHA" ]; then
+    ok "Xray DNSTT custom sudah terpasang (SHA sama) — dilewati."
+elif ls "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* >/dev/null 2>&1; then
+    RZ_XRAY_CFG_UJI="/etc/xray/config.json"
+    [ -f "$RZ_XRAY_CFG_UJI" ] || RZ_XRAY_CFG_UJI="${REPO_DIR}/fodder/xray/xray.json"
     if cat "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* | base64 -d > /tmp/xray-dnstt 2>/dev/null \
-        && [ "$(sha256sum /tmp/xray-dnstt 2>/dev/null | awk '{print $1}')" = "35f737aef60ffab2fff4a5bf7f2d2bf0e3a185c225f0c471ac9df49fed198055" ] \
-        && cp /usr/local/bin/xray /usr/local/bin/xray.official \
-        && install -m 755 /tmp/xray-dnstt /usr/local/bin/xray; then
-        ok "Xray DNSTT terpasang (custom 26.11.9, SlowDNS aktif)."
+        && [ "$(sha256sum /tmp/xray-dnstt 2>/dev/null | awk '{print $1}')" = "$RZ_XRAY_CUSTOM_SHA" ] \
+        && chmod 755 /tmp/xray-dnstt \
+        && /tmp/xray-dnstt run -test -config "$RZ_XRAY_CFG_UJI" >/dev/null 2>&1 \
+        && cp -a /usr/local/bin/xray /usr/local/bin/xray.official \
+        && install -m 755 /tmp/xray-dnstt /usr/local/bin/xray.new \
+        && mv /usr/local/bin/xray.new /usr/local/bin/xray; then
+        if /usr/local/bin/xray version >/dev/null 2>&1; then
+            ok "Xray DNSTT terpasang (custom 26.11.9 build 4c63e95, DNSTT DeemXray aktif)."
+        else
+            peringatan "Xray custom gagal jalan — rollback ke binary lama."
+            install -m 755 /usr/local/bin/xray.official /usr/local/bin/xray.new \
+                && mv /usr/local/bin/xray.new /usr/local/bin/xray
+            catat_gagal_opsional "Binary Xray DNSTT (custom)" "Update script lewat Features [17], lalu jalankan ulang setup.sh supaya binary bundel terpasang."
+        fi
     else
-        peringatan "Xray DNSTT gagal dipasang — lanjut pakai Xray resmi, SlowDNS tidak aktif."
+        peringatan "Xray DNSTT gagal dipasang — lanjut pakai Xray resmi, DNSTT DeemXray tidak connect."
         catat_gagal_opsional "Binary Xray DNSTT (custom)" "Update script lewat Features [17], lalu jalankan ulang setup.sh supaya binary bundel terpasang."
     fi
     rm -f /tmp/xray-dnstt
 else
-    peringatan "File xray-dnstt.b64.part* tidak ada di repo — lanjut pakai Xray resmi, SlowDNS tidak aktif."
+    peringatan "File xray-dnstt.b64.part* tidak ada di repo — lanjut pakai Xray resmi, DNSTT DeemXray tidak connect."
     catat_gagal_opsional "Binary Xray DNSTT (custom)" "Update script lewat Features [17], lalu jalankan ulang setup.sh supaya binary bundel terpasang."
 fi
 ok "Xray terinstal: $(/usr/local/bin/xray version 2>/dev/null | head -n 1)"
