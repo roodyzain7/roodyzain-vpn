@@ -11,7 +11,13 @@
 #   - IP ASLI pembeli baru tercatat di log bila PROXY protocol aktif
 #     (nginx kirim IP asli ke inbound *-ws-proxy). Tanpa itu log hanya
 #     berisi 127.0.0.1 dan pemantauan tidak jalan.
-#   - Dihitung IP berbeda per user dalam WINDOW_MIN menit terakhir.
+#   - Dihitung DEVICE BERSAMAAN per user dalam WINDOW_MIN menit
+#     terakhir (sama hitungan panel _device_count): identitas
+#     IP/sesi yang masa aktifnya BERURUTAN (mode pesawat / reconnect
+#     DNSTT cepat, mis. 3 sesi dalam 5 detik = 1 HP) dihitung 1
+#     device; hanya tumpang tindih lama (>45 detik) / mulai hampir
+#     bersamaan yang dihitung device lain. Bukan unik kumulatif
+#     jendela — itu mengunci palsu 1 HP (noob, 23 Des 2026).
 #     IP localhost/privat (127.x, 10.x, 192.168.x, 172.16-31.x)
 #     TIDAK dihitung (itu proxy/internal, bukan device pembeli).
 #   - Mode pesawat = IP ganti BERGANTIAN, jadi dalam satu jendela
@@ -147,8 +153,9 @@ user_ids() {
     done
 }
 
-# scan_log — cetak pasangan "user ip" UNIK dalam jendela waktu
-# (satu baris per pasangan). Format log Xray ada DUA varian sumber:
+# scan_log — cetak "user ip pertama terakhir" (epoch detik) per
+# identitas UNIK dalam jendela waktu (satu baris per identitas).
+# device_count mengubahnya jadi jumlah device BERSAMAAN. Format log Xray ada DUA varian sumber:
 #   2026/12/12 13:51:01.372383 from tcp:1.2.3.4:55916 accepted tcp:... [vless-ws >> direct] email: tg5238244547
 #   2026/12/14 12:40:00.123456 from 1.2.3.4:55916 accepted tcp:... [vless-ws-proxy >> direct] email: aku
 # Varian kedua (tanpa awalan tcp:, muncul di jalur PROXY protocol)
@@ -185,6 +192,19 @@ scan_log() {
         if (o[1] == 131 && o[2] == 0 && o[3] >= 72 && o[3] <= 75) return 1
         return 0
     }
+    function epoch_of(   y, m, d, era, yoe, mp, doy, doe) {
+        y = substr($1, 1, 4) + 0; m = substr($1, 6, 2) + 0
+        d = substr($1, 9, 2) + 0
+        if (m <= 2) y--
+        era = int((y >= 0 ? y : y - 399) / 400)
+        yoe = y - era * 400
+        mp = m + (m > 2 ? -3 : 9)
+        doy = int((153 * mp + 2) / 5) + d - 1
+        doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+        return (era * 146097 + doe - 719468) * 86400 \
+            + substr($2, 1, 2) * 3600 + substr($2, 4, 2) * 60 \
+            + substr($2, 7, 2)
+    }
     {
         ts = $1 " " substr($2, 1, 8)
         if (ts < ws) next
@@ -210,9 +230,49 @@ scan_log() {
             else next
         }
         if (is_cf(ip)) next
+        ep = epoch_of()
         key = user SUBSEP ip
-        if (!(key in seen)) { seen[key] = 1; print user, ip }
+        if (!(key in first) || ep < first[key]) first[key] = ep
+        if (!(key in last) || ep > last[key]) last[key] = ep
+        users[key] = user; ips[key] = ip
+    }
+    END {
+        for (key in first)
+            print users[key], ips[key], first[key], last[key]
     }' "$ACCESS_LOG" 2>/dev/null
+}
+
+# device_count <file_scan_log> <user> — jumlah device BERSAMAAN,
+# algoritma sama panel rzstate._device_count: identitas berurutan
+# (mode pesawat/reconnect) masuk trek yang sama = 1 device;
+# tumpang tindih >45 detik, mulai <=10 detik bersamaan, atau titik
+# singkat di tengah masa aktif panjang identitas lain = device lain.
+device_count() {
+    awk -v u="$2" '$1 == u' "$1" 2>/dev/null | sort -k3,3n -k4,4n | awk '
+    function concurrent(f1, l1, f2, l2,   ov, d) {
+        ov = (l1 < l2 ? l1 : l2) - (f1 > f2 ? f1 : f2)
+        if (ov < 0) return 0
+        if (ov > 45) return 1
+        d = f1 - f2; if (d < 0) d = -d
+        if (d <= 10) return 1
+        if (f1 == l1 && l2 - f2 >= 90 && f1 - f2 > 45 && l2 - f1 > 45) return 1
+        if (f2 == l2 && l1 - f1 >= 90 && f2 - f1 > 45 && l1 - f2 > 45) return 1
+        return 0
+    }
+    {
+        n++; f[n] = $3; l[n] = $4
+        placed = 0
+        for (t = 1; t <= ntracks && !placed; t++) {
+            clash = 0
+            for (i = 1; i < n; i++)
+                if (track[i] == t && concurrent(f[n], l[n], f[i], l[i])) {
+                    clash = 1; break
+                }
+            if (!clash) { track[n] = t; placed = 1 }
+        }
+        if (!placed) track[n] = ++ntracks
+    }
+    END { print ntracks + 0 }'
 }
 
 # notify_tg <judul> <user> <ips> <limit> <ip_list> <aksi>
@@ -380,7 +440,7 @@ scan_limits() {
         reconcile_locked "$user"
         local limit ips iplist over
         limit="$(user_limit "$user")"
-        ips="$(awk -v u="$user" '$1 == u { c++ } END { print c+0 }' "$tmp")"
+        ips="$(device_count "$tmp" "$user")"
         iplist="$(awk -v u="$user" '$1 == u { print $2 }' "$tmp" | tr '\n' ' ')"
         if [ "$limit" -gt 0 ] && [ "$ips" -gt "$limit" ]; then
             over="$(state_get "$user" over)"; [ -z "$over" ] && over=0
@@ -458,7 +518,7 @@ show_status() {
         [ -z "$user" ] && continue
         local limit ips st
         limit="$(user_limit "$user")"
-        ips="$(awk -v u="$user" '$1 == u { c++ } END { print c+0 }' "$tmp")"
+        ips="$(device_count "$tmp" "$user")"
         if is_locked "$user"; then
             st="${RED}DIKUNCI${RESET}"
         elif [ "$limit" -gt 0 ] && [ "$ips" -gt "$limit" ]; then
@@ -544,7 +604,7 @@ manual_lock() {
     limit="$(user_limit "$user")"
     tmp="$(mktemp)"
     scan_log > "$tmp" 2>/dev/null
-    ips="$(awk -v u="$user" '$1 == u { c++ } END { print c+0 }' "$tmp")"
+    ips="$(device_count "$tmp" "$user")"
     iplist="$(awk -v u="$user" '$1 == u { print $2 }' "$tmp" | tr '\n' ' ')"
     rm -f "$tmp"
     if lock_user "$user" "$ips" "$limit" "$iplist"; then
