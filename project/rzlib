@@ -871,7 +871,7 @@ _rz_xray_del_inner() {
 rz_proto_inbounds() {
     case "$1" in
         vmess) printf '%s' "vmess-ws vmess-grpc vmess-slowdns vmess-httpupgrade vmess-xhttp" ;;
-        vless) printf '%s' "vless-ws vless-grpc vless-slowdns vless-httpupgrade vless-xhttp" ;;
+        vless) printf '%s' "vless-ws vless-grpc vless-slowdns vless-dnstt vless-httpupgrade vless-xhttp" ;;
         trojan) printf '%s' "trojan-ws trojan-grpc trojan-slowdns trojan-httpupgrade trojan-xhttp" ;;
         shadowsocks|ss) printf '%s' "ss-ws ss-grpc" ;;
         *) printf '%s' "" ;;

@@ -755,3 +755,45 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   config rusak tidak menyentuh config baru, backup mode 700,
   ringkasan gagal + dedup; bash -n setup.sh + project/* lolos.
   Belum teruji VPS fresh/berisi akun beneran.
+
+- BUG HOME=/ dari panel (22 Des 2026, tes fresh noob): Start
+  Installation panel ROODYZAIN menjalankan setup.sh dari service
+  systemd yang HOME-nya "/", acme.sh terinstall ke /.acme.sh dan
+  langkah sertifikat gagal mencari /root/.acme.sh/acme.sh.
+  Perbaikan: panel mengoper HOME=/root USER/LOGNAME=root eksplisit
+  + unit panel Environment=HOME=/root, dan setup.sh sendiri
+  memaksa export HOME=/root bila root (sabuk pengaman jalur lain).
+  Log panel membersihkan kode ANSI installer. Belum push.
+
+- BUG HAProxy bind 80 (22 Des 2026, tes fresh panel noob): post-hook
+  acme menyalakan nginx config bawaan paket yang memegang port 80;
+  setup.sh me-restart HAProxy sebelum nginx, jadi HAProxy gagal
+  "Address already in use" walau config di disk sudah benar.
+  Perbaikan: sebelum loop service, stop haproxy+nginx, urutan
+  restart nginx dulu baru HAProxy. Belum push.
+
+- BUG clear TERM=dumb (22 Des 2026, tes fresh panel noob): ringkasan
+  akhir setup.sh diawali `clear`; panel mengoper TERM=dumb, clear
+  exit 1, set -e membunuh installer SESUDAH semua service aktif —
+  panel melaporkan gagal, routing /panel/ tidak terpasang, panel
+  404 dari luar dan log di HP bengong. Perbaikan: `clear || true`;
+  panel memasang routing WALAU installer bahan exit nonzero.
+  Belum push.
+
+- DNSTT DeemXray di panel ROODYZAIN (22 Des 2026, tes fresh noob):
+  output panel hanya SlowDNS 1FTunnel karena domain DNSTT kosong di
+  Start Installation lalu default lama slow.<domain> dipakai jadi
+  domain HC, file /etc/xray/dnstt-domain tidak pernah ditulis, dan
+  inbound vless-dnstt tidak ada. Perbaikan: default domain DNSTT
+  dnstt.<domain> (panel + setup.sh), HC tetap slow.<domain> terpisah,
+  template xray.json inbound vless-dnstt 127.0.0.1:5353 (domain
+  placeholder dnstt.invalid diganti setup.sh), binary gabungan
+  slowdns-roodyzain (SHA 2ba0cb6b..., terbukti noob lama) dibundel
+  fodder/slowdns-1ftunnel/*.b64.part* dan pegang UDP 53 dengan
+  -dnstt-domain/-dnstt-forward 127.0.0.1:5353 + HC langsung ke sslh
+  2222 (hc-loopback 5301 tidak lagi dipakai jalur utama). Akun VLESS
+  disinkron ke vless-dnstt (add/trial/exp/rz_proto_inbounds/panel
+  rzstate). DNSTT hanya VLESS type CAA MTU 1200. Belum push.
+  Tambahan hari sama: section SlowDNS HC (VLESS+SSH, Type NULL,
+  nameserver slow.<domain>, pubkey /root/slowdns/server.pub) tampil
+  di output panel; VMess/Trojan tetap tanpa HC.

@@ -40,6 +40,17 @@ if rz_xray_has_tag "vless-slowdns"; then
         exit 1
     fi
 fi
+# DNSTT DeemXray: daftarkan UUID yang sama ke inbound vless-dnstt
+# (127.0.0.1:5353, diteruskan binary SlowDNS gabungan dari UDP 53).
+if rz_xray_has_tag "vless-dnstt"; then
+    if ! rz_xray_add "vless-dnstt" "$(rz_client_json "$PROTO" "$user" "$id")"; then
+        echo "Gagal menambah akun ke inbound vless-dnstt."
+        rz_xray_del "vless-ws" "$id" >/dev/null 2>&1 || true
+        rz_xray_del "vless-grpc" "$id" >/dev/null 2>&1 || true
+        rz_xray_del "vless-slowdns" "$id" >/dev/null 2>&1 || true
+        exit 1
+    fi
+fi
 # HTTPUpgrade: daftarkan UUID yang sama ke inbound vless-httpupgrade.
 if rz_xray_has_tag "vless-httpupgrade"; then
     if ! rz_xray_add "vless-httpupgrade" "$(rz_client_json "$PROTO" "$user" "$id")"; then
@@ -47,6 +58,7 @@ if rz_xray_has_tag "vless-httpupgrade"; then
         rz_xray_del "vless-ws" "$id" >/dev/null 2>&1 || true
         rz_xray_del "vless-grpc" "$id" >/dev/null 2>&1 || true
         rz_xray_del "vless-slowdns" "$id" >/dev/null 2>&1 || true
+        rz_xray_del "vless-dnstt" "$id" >/dev/null 2>&1 || true
         exit 1
     fi
 fi

@@ -60,6 +60,10 @@
 
 # --- Path (override lewat env, pola rzlib — supaya bisa dites di /tmp) ---
 DNSTT_BIN="${RZ_DNSTT_BIN:-/root/slowdns-1ftunnel/dnstt-server}"
+# Binary gabungan ROODYZAIN (HC + 1FTunnel + forward DNSTT DeemXray)
+# yang pegang UDP 53; dnstt-server lama tetap untuk -gen-key 1FTunnel.
+GABUNG_BIN="${RZ_GABUNG_BIN:-/root/slowdns-1ftunnel/slowdns-roodyzain}"
+DNSTT_DOMAIN_FILE="${RZ_DNSTT_DOMAIN_FILE:-/etc/xray/dnstt-domain}"
 DNSTT_DIR="${RZ_DNSTT_DIR:-/root/slowdns-1ftunnel}"
 HC_BIN="${RZ_HC_BIN:-/root/slowdns/slowdns}"
 HC_DIR="${RZ_HC_DIR:-/root/slowdns}"
@@ -78,6 +82,9 @@ DNSTT_SHA256="${RZ_DNSTT_SHA256:-f23b4453a07c128f130e3a01ad01bf63b172897ffa72f9d
 # SHA-256 binary slowdns Go (HC loopback) — dicatat 14 Des 2026 saat
 # binary dibundel ke repo (sebelumnya kekurangan terbuka: tidak tercatat).
 SLOWDNS_SHA256="${RZ_SLOWDNS_SHA256:-4a455c89e219cc7d045beaf425f3870a023056bbe593aeb9be55f2f2948f98b7}"
+# SHA-256 binary gabungan slowdns-roodyzain (terbukti live noob lama,
+# DNSTT DeemXray connect 21 Des 2026).
+GABUNG_SHA256="${RZ_GABUNG_SHA256:-2ba0cb6bb405d6bb4854e84fbb1daf51e07cb6a133ebec2d3d77618bccc80f98}"
 
 RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
@@ -293,6 +300,10 @@ DOMAIN="$(norm_domain "${2:-${RZ_DOMAIN:-}}")"
 [ -z "$DOMAIN" ] && DOMAIN="$(norm_domain "$(cat "$XRAY_DOMAIN_FILE" 2>/dev/null | head -1)")"
 [ -z "$HC_DOMAIN" ] && HC_DOMAIN="$(norm_domain "$(cat "$SLOWDNS_DOMAIN_FILE" 2>/dev/null | head -1)")"
 [ -z "$HC_DOMAIN" ] && [ -n "$DOMAIN" ] && HC_DOMAIN="slow.$DOMAIN"
+# Domain DNSTT DeemXray: env > file > default dnstt.<domain>.
+DNSTT_DOMAIN="$(norm_domain "${RZ_DNSTT_DOMAIN:-}")"
+[ -z "$DNSTT_DOMAIN" ] && DNSTT_DOMAIN="$(norm_domain "$(cat "$DNSTT_DOMAIN_FILE" 2>/dev/null | head -1)")"
+[ -z "$DNSTT_DOMAIN" ] && [ -n "$DOMAIN" ] && DNSTT_DOMAIN="dnstt.$DOMAIN"
 
 if [ "$AUTO" != "1" ]; then
     clear
@@ -353,6 +364,10 @@ if ! valid_domain "$DOMAIN"; then
     echo -e "${RED}Domain utama tidak valid: $DOMAIN${RESET}"
     exit 1
 fi
+if ! valid_domain "$DNSTT_DOMAIN"; then
+    echo -e "${RED}Domain DNSTT tidak valid: $DNSTT_DOMAIN${RESET}"
+    exit 1
+fi
 
 X1FT_DOMAIN="$(derive_prefixed x1ft "$DOMAIN")"
 NS1FT_DOMAIN="$(derive_prefixed ns1ft "$DOMAIN")"
@@ -410,6 +425,22 @@ if [ "$SHA_HC" != "$SLOWDNS_SHA256" ]; then
 fi
 echo -e "${GREEN}Binary slowdns Go OK (SHA-256 cocok).${RESET}"
 
+if [ ! -x "$GABUNG_BIN" ]; then
+    rakit_binary_bundle slowdns-roodyzain "$GABUNG_SHA256" "$GABUNG_BIN" || true
+fi
+if [ ! -x "$GABUNG_BIN" ]; then
+    lewati "Binary gabungan slowdns-roodyzain tidak ditemukan: $GABUNG_BIN
+  Bagian bundel (slowdns-roodyzain.b64.part*) juga tidak ditemukan."
+fi
+SHA_GABUNG="$(sha256sum "$GABUNG_BIN" 2>/dev/null | awk '{print $1}')"
+if [ "$SHA_GABUNG" != "$GABUNG_SHA256" ]; then
+    lewati "SHA-256 slowdns-roodyzain TIDAK COCOK — binary ditolak.
+  Diharapkan: $GABUNG_SHA256
+  Ditemukan : ${SHA_GABUNG:-"(gagal hitung)"}
+  Hapus $GABUNG_BIN lalu pasang ulang (dirangkai dari bundel repo)."
+fi
+echo -e "${GREEN}Binary gabungan slowdns-roodyzain OK (SHA-256 cocok).${RESET}"
+
 # ==================================================================
 # LANGKAH 2 — sslh (apt, non-interaktif).
 # ==================================================================
@@ -447,6 +478,7 @@ TPL_DIR="$(cari_template_dir)" || {
 }
 mkdir -p "$SYSTEMD_DIR"
 sed -e "s/__RZ_SLOWDNS_DOMAIN__/${HC_DOMAIN}/g" \
+    -e "s/__RZ_DNSTT_DOMAIN__/${DNSTT_DOMAIN}/g" \
     -e "s/x1ft\.__RZ_DOMAIN__/${X1FT_DOMAIN}/g" \
     -e "s/ns1ft\.__RZ_DOMAIN__/${NS1FT_DOMAIN}/g" \
     "$TPL_DIR/slowdns-1ftunnel.service" > "$SYSTEMD_DIR/slowdns-1ftunnel.service"
@@ -461,6 +493,7 @@ if grep -q "__RZ_" "$SYSTEMD_DIR/slowdns-1ftunnel.service" \
 fi
 echo "  Service digenerate dari template ($TPL_DIR):"
 echo "    HC   : $HC_DOMAIN"
+echo "    DNSTT: $DNSTT_DOMAIN -> 127.0.0.1:5353"
 echo "    Xray : $X1FT_DOMAIN"
 echo "    SSH  : $NS1FT_DOMAIN"
 
@@ -500,7 +533,7 @@ fi
 if ! _rz_ss_udp53; then
     GAGAL_VERIFIKASI="${GAGAL_VERIFIKASI}\n  - UDP 53 TIDAK mendengarkan (cek: ss -uln | grep 53 — mungkin systemd-resolved masih pegang 53)"
 fi
-for tag in vless-slowdns vmess-slowdns trojan-slowdns slowdns-mux; do
+for tag in vless-slowdns vmess-slowdns trojan-slowdns slowdns-mux vless-dnstt; do
     if type rz_xray_has_tag >/dev/null 2>&1; then
         RZ_XRAY_CONFIG="$XRAY_CONFIG" rz_xray_has_tag "$tag" || \
             GAGAL_VERIFIKASI="${GAGAL_VERIFIKASI}\n  - inbound Xray '$tag' TIDAK ADA di $XRAY_CONFIG"
@@ -518,11 +551,13 @@ if [ -n "$GAGAL_VERIFIKASI" ]; then
 fi
 
 printf '%s\n' "$HC_DOMAIN" > "$SLOWDNS_DOMAIN_FILE" 2>/dev/null || true
+printf '%s\n' "$DNSTT_DOMAIN" > "$DNSTT_DOMAIN_FILE" 2>/dev/null || true
 
 clear
 rz_header "SLOWDNS 1FTUNNEL TERPASANG"
 echo -e "  ${GREEN}Kedua service aktif + UDP 53 mendengarkan + inbound slowdns ada di Xray.${RESET}"
 echo
+echo "  DNSTT DeemXray : $DNSTT_DOMAIN (VLESS, Type CAA, MTU 1200)"
 echo "  HC (Type NULL) : $HC_DOMAIN"
 echo "    Public key   : $(cat "$HC_DIR/server.pub" 2>/dev/null || echo "(tidak terbaca)")"
 echo "  Xray (Type 1F) : $X1FT_DOMAIN"
@@ -531,6 +566,7 @@ echo "    Public key   : $(cat "$DNSTT_DIR/server.pub" 2>/dev/null || echo "(tid
 echo
 echo "  PENTING — pastikan record NS ketiganya sudah menunjuk ke VPS ini:"
 echo "    NS $HC_DOMAIN -> $DOMAIN"
+echo "    NS $DNSTT_DOMAIN -> $DOMAIN"
 echo "    NS $X1FT_DOMAIN -> $DOMAIN"
 echo "    NS $NS1FT_DOMAIN -> $DOMAIN"
 echo "  Kalau belum, SlowDNS tidak akan konek dari HP."

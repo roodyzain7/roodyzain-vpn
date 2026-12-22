@@ -148,7 +148,7 @@ expire_xray_proto() {
                     # bila tag-nya ada (pola sama seperti dell<proto>).
                     _extra_tags=""
                     case "$proto" in
-                        vless) _extra_tags="vless-slowdns vless-httpupgrade vless-xhttp" ;;
+                        vless) _extra_tags="vless-slowdns vless-dnstt vless-httpupgrade vless-xhttp" ;;
                         vmess) _extra_tags="vmess-slowdns vmess-httpupgrade vmess-xhttp" ;;
                         trojan) _extra_tags="trojan-slowdns trojan-httpupgrade trojan-xhttp" ;;
                     esac
@@ -204,7 +204,7 @@ expire_xray_trial_proto() {
                     rz_xray_del "${tag_base}-grpc" "$cid" 2>/dev/null || true
                     _extra_tags=""
                     case "$proto" in
-                        vless) _extra_tags="vless-slowdns vless-httpupgrade vless-xhttp" ;;
+                        vless) _extra_tags="vless-slowdns vless-dnstt vless-httpupgrade vless-xhttp" ;;
                         vmess) _extra_tags="vmess-slowdns vmess-httpupgrade vmess-xhttp" ;;
                         trojan) _extra_tags="trojan-slowdns trojan-httpupgrade trojan-xhttp" ;;
                     esac

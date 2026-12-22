@@ -642,6 +642,35 @@
         ],
         "routeOnly": true
       }
+    },
+    {
+      "tag": "vless-dnstt",
+      "listen": "127.0.0.1",
+      "port": 5353,
+      "protocol": "vless",
+      "settings": {
+        "decryption": "none",
+        "clients": [
+          {
+            "id": "00000000-0000-0000-0000-000000000000"
+          }
+          // __RZ_CLIENTS__
+        ]
+      },
+      "streamSettings": {
+        "network": "dnstt",
+        "dnsttSettings": {
+          "domain": "dnstt.invalid",
+          "transport": "udp"
+        }
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ]
+      }
     }
   ],
   "outbounds": [

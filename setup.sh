@@ -359,7 +359,7 @@ if [ "${1:-}" = "--background-run" ]; then
     DOMAIN_DNSTT="${RZ_DOMAIN_DNSTT:-}"
     [ -n "${RZ_REPO_DIR:-}" ] && REPO_DIR="$RZ_REPO_DIR"
     [ -n "$DOMAIN" ] || gagal "Mode background butuh RZ_DOMAIN — jalankan setup.sh biasa lalu pilih install di balik layar."
-    [ -n "$DOMAIN_DNSTT" ] || DOMAIN_DNSTT="slow.${DOMAIN}"
+    [ -n "$DOMAIN_DNSTT" ] || DOMAIN_DNSTT="dnstt.${DOMAIN}"
     exec > >(tee -a "$LOG_INSTALL") 2>&1
     info "Mode background: log dicatat ke $LOG_INSTALL"
 fi
@@ -559,12 +559,12 @@ while [ -z "$DOMAIN" ]; do
 done
 info "Domain utama: ${DOMAIN}"
 
-# Domain DNSTT (butuh record NS di DNS yang menunjuk ke VPS ini).
-# Default: slow.<domain>
-read -rp "Domain DNSTT untuk SlowDNS (kosongkan = slow.${DOMAIN}): " DOMAIN_DNSTT
-DOMAIN_DNSTT="$(echo "${DOMAIN_DNSTT:-slow.${DOMAIN}}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+# Domain DNSTT DeemXray (butuh record NS menunjuk ke VPS ini).
+# Default: dnstt.<domain>. Domain SlowDNS HC terpisah: slow.<domain>.
+read -rp "Domain DNSTT DeemXray (kosongkan = dnstt.${DOMAIN}): " DOMAIN_DNSTT
+DOMAIN_DNSTT="$(echo "${DOMAIN_DNSTT:-dnstt.${DOMAIN}}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
 info "Domain DNSTT: ${DOMAIN_DNSTT}"
-info "Pastikan record NS ${DOMAIN_DNSTT} sudah menunjuk ke VPS ini."
+info "Pastikan record NS ${DOMAIN_DNSTT} dan slow.${DOMAIN} sudah menunjuk ke VPS ini."
 fi
 
 # ------------------------------------------------------------------
@@ -696,9 +696,14 @@ done
 
 printf '%s\n' "$DOMAIN" > /etc/xray/domain
 
-# Domain SlowDNS (HC) — dipakai setslowdns + installer 1FTunnel nanti.
-# (Tidak lagi disisipkan ke config Xray: SlowDNS kini lewat dnstt-server.)
-printf '%s\n' "$DOMAIN_DNSTT" > /etc/xray/slowdns-domain
+# Domain SlowDNS HC (slow.<domain>) + DNSTT DeemXray (dnstt.<domain>)
+# — dua domain berbeda, jangan dicampur: HC dipakai setslowdns +
+# installer 1FTunnel, DNSTT dibaca panel untuk output DeemXray.
+printf 'slow.%s\n' "$DOMAIN" > /etc/xray/slowdns-domain
+printf '%s\n' "$DOMAIN_DNSTT" > /etc/xray/dnstt-domain
+# IP publik untuk kolom DNS Server output SlowDNS/DNSTT panel.
+IP_PUBLIK="$(curl -fsS --max-time 10 https://ipinfo.io/ip 2>/dev/null || true)"
+[ -n "$IP_PUBLIK" ] && printf '%s\n' "$IP_PUBLIK" > /etc/xray/server-ip
 
 # Kota + ISP dari ipinfo.io; bila gagal, isi "Tidak diketahui".
 KOTA="$(curl -fsS --max-time 10 https://ipinfo.io/city 2>/dev/null || true)"
@@ -840,6 +845,8 @@ fi
 UUID_AWAL="$(cat /proc/sys/kernel/random/uuid)"
 cp "${REPO_DIR}/fodder/xray/xray.json" /etc/xray/config.json
 sed -i "s/00000000-0000-0000-0000-000000000000/${UUID_AWAL}/g" /etc/xray/config.json
+# Domain DNSTT DeemXray di inbound vless-dnstt (placeholder template).
+sed -i "s/dnstt\.invalid/${DOMAIN_DNSTT}/g" /etc/xray/config.json
 chmod 644 /etc/xray/config.json
 
 # Install ulang berisi akun: gabung client lama dari backup ke
@@ -857,9 +864,9 @@ if [ "${AKUN_LAMA:-0}" = "1" ]; then
 fi
 
 # Periksa dulu config-nya valid sebelum service dinyalakan.
-# (Dulu ada fallback yang melepas inbound vless-dnstt bila Xray tidak
-# mendukung transport dnstt — dihapus 11 Des 2026 karena template baru
-# sudah tidak memakai transport dnstt sama sekali.)
+# Inbound vless-dnstt listen 127.0.0.1:5353 (bukan UDP 53) — query
+# DNSTT diteruskan binary SlowDNS gabungan dari UDP 53, jadi tidak
+# bentrok bind seperti DNSTT Xray lama yang dihapus 11 Des 2026.
 if ! /usr/local/bin/xray run -test -config /etc/xray/config.json >/dev/null 2>&1; then
     if [ -n "$RZ_BACKUP_REINSTALL" ] && [ -f "${RZ_BACKUP_REINSTALL}/etc/xray/config.json" ]; then
         cp -a "${RZ_BACKUP_REINSTALL}/etc/xray/config.json" /etc/xray/config.json
@@ -1439,7 +1446,7 @@ cp "${REPO_DIR}/fodder/slowdns-1ftunnel/"*.b64.part* /usr/share/roodyzain/slowdn
 # Bila bagian bundel tidak ada, installer LEWATI SlowDNS dengan
 # peringatan (exit 0) — instalasi utama tetap jalan.
 if [ -x /usr/bin/install-slowdns-1ftunnel ]; then
-    RZ_SLOWDNS_DOMAIN="$DOMAIN_DNSTT" RZ_DOMAIN="$DOMAIN" \
+    RZ_SLOWDNS_DOMAIN="slow.${DOMAIN}" RZ_DNSTT_DOMAIN="$DOMAIN_DNSTT" RZ_DOMAIN="$DOMAIN" \
         /usr/bin/install-slowdns-1ftunnel --auto \
         || peringatan "SlowDNS 1FTunnel belum aktif — pasang belakangan lewat menu Features [16] (install-slowdns-1ftunnel)."
 else
@@ -1450,7 +1457,7 @@ fi
 # bukan dari kode keluar. Begitu juga Hysteria2 + UDP Custom:
 # ringkasan akhir tidak boleh bilang lengkap bila belum aktif.
 if ! systemctl is-active --quiet slowdns-1ftunnel 2>/dev/null; then
-    catat_gagal_opsional "SlowDNS 1FTunnel (UDP 53)" "Pasang belakangan lewat menu Features [16] (install-slowdns-1ftunnel), pastikan record NS ${DOMAIN_DNSTT} menunjuk ke VPS ini."
+    catat_gagal_opsional "SlowDNS 1FTunnel (UDP 53)" "Pasang belakangan lewat menu Features [16] (install-slowdns-1ftunnel), pastikan record NS slow.${DOMAIN} + ${DOMAIN_DNSTT} menunjuk ke VPS ini."
 fi
 if ! systemctl is-active --quiet hysteria2 2>/dev/null; then
     catat_gagal_opsional "Hysteria2" "Jalankan ulang setup.sh; cek: systemctl status hysteria2 --no-pager"
