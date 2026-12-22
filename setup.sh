@@ -75,6 +75,15 @@ fi
 # pemanggilan apt/dpkg lain di script.
 export DEBIAN_FRONTEND=noninteractive
 
+# HOME kokoh (22 Des 2026): installer bisa dijalankan dari service
+# systemd (panel ROODYZAIN) yang HOME-nya "/". Tanpa ini acme.sh
+# terinstall ke /.acme.sh lalu langkah sertifikat gagal mencari
+# /root/.acme.sh/acme.sh, dan hook auto-menu menulis ke /.bashrc.
+# Installer ini wajib root, jadi HOME root memang /root.
+if [ "$(id -u)" -eq 0 ]; then
+    export HOME=/root USER=root LOGNAME=root
+fi
+
 # ------------------------------------------------------------------
 # Warna + pesan
 # ------------------------------------------------------------------
@@ -1336,10 +1345,16 @@ fi
 # ------------------------------------------------------------------
 judul "Menyalakan service"
 
+# nginx WAJIB restart sebelum HAProxy: nginx yang jalan dari config
+# bawaan paket (post-hook acme menyalakannya lagi) masih memegang
+# port 80, HAProxy gagal bind "Address already in use" (tes fresh
+# panel noob 22 Des 2026). Config nginx baru hanya listen loopback.
+timeout 120 systemctl stop haproxy nginx >/dev/null 2>&1 || true
+
 LAYANAN=(
     "xray.service"
-    "haproxy.service"
     "nginx.service"
+    "haproxy.service"
     "dropbear.service"
     "ssh.service"
     "ws-stunnel.service"
@@ -1447,7 +1462,10 @@ fi
 # ------------------------------------------------------------------
 # 16. Ringkasan selesai
 # ------------------------------------------------------------------
-clear
+# clear GAGAL (exit 1) bila TERM=dumb/tidak ada TTY — jalur panel
+# mengoper TERM=dumb, dan set -e membuat installer mati di sini
+# sesudah semua service aktif (tes fresh noob 22 Des 2026).
+clear 2>/dev/null || true
 echo -e "${HIJAU}══════════════════════════════════════════════════════════════${RESET}"
 echo -e "${HIJAU}        $(rz_judul_selesai)        ${RESET}"
 echo -e "${HIJAU}══════════════════════════════════════════════════════════════${RESET}"
