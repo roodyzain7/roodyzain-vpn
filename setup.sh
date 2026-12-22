@@ -1336,10 +1336,6 @@ judul "Memasang script project ke /usr/bin"
 JUMLAH=0
 for berkas in "${REPO_DIR}"/project/*; do
     [ -f "$berkas" ] || continue
-    # Versi panel fokus panel: menu terminal tidak dipasang.
-    if [ "${RZ_PANEL_ONLY:-0}" = "1" ]; then
-        case "$(basename "$berkas")" in menu|menu*) continue ;; esac
-    fi
     cp "$berkas" "/usr/bin/$(basename "$berkas")"
     chmod +x "/usr/bin/$(basename "$berkas")"
     JUMLAH=$((JUMLAH + 1))
@@ -1349,10 +1345,6 @@ ok "${JUMLAH} script project terpasang di /usr/bin."
 # ------------------------------------------------------------------
 # 14b. Menu otomatis saat login SSH (auto-menu)
 # ------------------------------------------------------------------
-if [ "${RZ_PANEL_ONLY:-0}" = "1" ]; then
-    judul "Mode panel — menu terminal dilewati"
-    ok "Fokus panel: perintah menu + auto-menu tidak dipasang."
-else
 judul "Mengaktifkan menu otomatis saat login SSH"
 
 # Buka `menu` otomatis setiap login SSH interaktif, supaya tidak perlu
@@ -1372,7 +1364,6 @@ BASHEOF
     ok "Menu otomatis saat login SSH aktif ($HOOK_BASHRC)."
 else
     ok "Menu otomatis saat login SSH sudah aktif."
-fi
 fi
 
 # ------------------------------------------------------------------
@@ -1528,11 +1519,7 @@ echo ""
 echo -e "  Sertifikat    : /etc/haproxy/roodyzain.pem (auto-renew via cron jam 01:00)"
 echo -e "  Database akun : /etc/xray/{vmess,vless,trojan,shadowsocks,ssh}/"
 echo ""
-if [ "${RZ_PANEL_ONLY:-0}" = "1" ]; then
-echo -e "  Kelola lewat panel web ROODYZAIN."
-else
 echo -e "  Buka menu admin dengan perintah:  ${HIJAU}menu${RESET}"
-fi
 echo ""
 echo -e "  Kontak: ${UNGU}t.me/Uudhh_bot${RESET}"
 echo -e "${HIJAU}══════════════════════════════════════════════════════════════${RESET}"
