@@ -688,10 +688,13 @@ PYEOF
 # (tanpa PROXY). Klien harus ada di keduanya supaya WS dan SlowDNS
 # sama-sama jalan.
 _rz_ws_mirror() {
+    # Cetak daftar mirror dipisah spasi: ws-proxy (PROXY protocol dari
+    # nginx) + ws-slowdns (khusus SlowDNS 1FTunnel, TANPA PROXY
+    # protocol — stream SlowDNS masuk polos, inbound PROXY me-reset).
     case "$1" in
-        vmess-ws) printf '%s' "vmess-ws-proxy" ;;
-        vless-ws) printf '%s' "vless-ws-proxy" ;;
-        trojan-ws) printf '%s' "trojan-ws-proxy" ;;
+        vmess-ws) printf '%s' "vmess-ws-proxy vmess-ws-slowdns" ;;
+        vless-ws) printf '%s' "vless-ws-proxy vless-ws-slowdns" ;;
+        trojan-ws) printf '%s' "trojan-ws-proxy trojan-ws-slowdns" ;;
         ss-ws) printf '%s' "ss-ws-proxy" ;;
         *) printf '%s' "" ;;
     esac
@@ -747,17 +750,22 @@ rz_xray_add() {
 _rz_xray_add_inner() {
     local tag="$1" client="$2" mirror cid
     _rz_xray_add_one "$tag" "$client" || return 1
-    mirror="$(_rz_ws_mirror "$tag")"
-    [ -z "$mirror" ] && return 0
-    # Bila inbound mirror belum ada (install lama, belum migrasi),
-    # lewati mirror — tambah di inbound utama tetap berhasil.
-    rz_xray_has_tag "$mirror" 2>/dev/null || return 0
-    if ! _rz_xray_add_one "$mirror" "$client"; then
-        echo "rz_xray_add: gagal mirror ke '$mirror', membatalkan tambah di '$tag'." >&2
-        cid="$(_rz_client_id "$client")"
-        [ -n "$cid" ] && _rz_xray_del_one "$tag" "$cid" >/dev/null 2>&1
-        return 1
-    fi
+    for mirror in $(_rz_ws_mirror "$tag"); do
+        # Bila inbound mirror belum ada (install lama, belum migrasi),
+        # lewati mirror itu — tambah di inbound utama tetap berhasil.
+        rz_xray_has_tag "$mirror" 2>/dev/null || continue
+        if ! _rz_xray_add_one "$mirror" "$client"; then
+            echo "rz_xray_add: gagal mirror ke '$mirror', membatalkan tambah di '$tag'." >&2
+            cid="$(_rz_client_id "$client")"
+            if [ -n "$cid" ]; then
+                _rz_xray_del_one "$tag" "$cid" >/dev/null 2>&1
+                for mirror in $(_rz_ws_mirror "$tag"); do
+                    _rz_xray_del_one "$mirror" "$cid" >/dev/null 2>&1 || true
+                done
+            fi
+            return 1
+        fi
+    done
     return 0
 }
 
@@ -857,10 +865,9 @@ _rz_xray_del_inner() {
     local tag="$1" cid="$2" mirror rc
     _rz_xray_del_one "$tag" "$cid"
     rc=$?
-    mirror="$(_rz_ws_mirror "$tag")"
-    if [ -n "$mirror" ]; then
+    for mirror in $(_rz_ws_mirror "$tag"); do
         _rz_xray_del_one "$mirror" "$cid" >/dev/null 2>&1 || true
-    fi
+    done
     return $rc
 }
 
@@ -870,9 +877,9 @@ _rz_xray_del_inner() {
 # protokol itu (ws, grpc, slowdns, httpupgrade, xhttp).
 rz_proto_inbounds() {
     case "$1" in
-        vmess) printf '%s' "vmess-ws vmess-grpc vmess-slowdns vmess-httpupgrade vmess-xhttp" ;;
-        vless) printf '%s' "vless-ws vless-grpc vless-slowdns vless-dnstt vless-httpupgrade vless-xhttp" ;;
-        trojan) printf '%s' "trojan-ws trojan-grpc trojan-slowdns trojan-httpupgrade trojan-xhttp" ;;
+        vmess) printf '%s' "vmess-ws vmess-grpc vmess-slowdns vmess-ws-slowdns vmess-httpupgrade vmess-xhttp" ;;
+        vless) printf '%s' "vless-ws vless-grpc vless-slowdns vless-ws-slowdns vless-dnstt vless-httpupgrade vless-xhttp" ;;
+        trojan) printf '%s' "trojan-ws trojan-grpc trojan-slowdns trojan-ws-slowdns trojan-httpupgrade trojan-xhttp" ;;
         shadowsocks|ss) printf '%s' "ss-ws ss-grpc" ;;
         *) printf '%s' "" ;;
     esac

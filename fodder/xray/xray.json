@@ -549,6 +549,91 @@
       }
     },
     {
+      "tag": "vless-ws-slowdns",
+      "listen": "127.0.0.1",
+      "port": 10090,
+      "protocol": "vless",
+      "settings": {
+        "decryption": "none",
+        "clients": [
+          {
+            "id": "00000000-0000-0000-0000-000000000000"
+          }
+          // __RZ_CLIENTS__
+        ]
+      },
+      "streamSettings": {
+        "network": "ws",
+        "wsSettings": {
+          "path": "/vless",
+          "acceptProxyProtocol": false
+        }
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ]
+      }
+    },
+    {
+      "tag": "vmess-ws-slowdns",
+      "listen": "127.0.0.1",
+      "port": 10091,
+      "protocol": "vmess",
+      "settings": {
+        "clients": [
+          {
+            "id": "00000000-0000-0000-0000-000000000000"
+          }
+          // __RZ_CLIENTS__
+        ]
+      },
+      "streamSettings": {
+        "network": "ws",
+        "wsSettings": {
+          "path": "/vmess",
+          "acceptProxyProtocol": false
+        }
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ]
+      }
+    },
+    {
+      "tag": "trojan-ws-slowdns",
+      "listen": "127.0.0.1",
+      "port": 10092,
+      "protocol": "trojan",
+      "settings": {
+        "clients": [
+          {
+            "password": "00000000-0000-0000-0000-000000000000"
+          }
+          // __RZ_CLIENTS__
+        ]
+      },
+      "streamSettings": {
+        "network": "ws",
+        "wsSettings": {
+          "path": "/trojan",
+          "acceptProxyProtocol": false
+        }
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ]
+      }
+    },
+    {
       "tag": "api",
       "listen": "127.0.0.1",
       "port": 10085,

@@ -148,9 +148,9 @@ expire_xray_proto() {
                     # bila tag-nya ada (pola sama seperti dell<proto>).
                     _extra_tags=""
                     case "$proto" in
-                        vless) _extra_tags="vless-slowdns vless-dnstt vless-httpupgrade vless-xhttp" ;;
-                        vmess) _extra_tags="vmess-slowdns vmess-httpupgrade vmess-xhttp" ;;
-                        trojan) _extra_tags="trojan-slowdns trojan-httpupgrade trojan-xhttp" ;;
+                        vless) _extra_tags="vless-slowdns vless-ws-slowdns vless-dnstt vless-httpupgrade vless-xhttp" ;;
+                        vmess) _extra_tags="vmess-slowdns vmess-ws-slowdns vmess-httpupgrade vmess-xhttp" ;;
+                        trojan) _extra_tags="trojan-slowdns trojan-ws-slowdns trojan-httpupgrade trojan-xhttp" ;;
                     esac
                     for _tag in $_extra_tags; do
                         if type rz_xray_has_tag >/dev/null 2>&1 && rz_xray_has_tag "$_tag"; then
@@ -204,9 +204,9 @@ expire_xray_trial_proto() {
                     rz_xray_del "${tag_base}-grpc" "$cid" 2>/dev/null || true
                     _extra_tags=""
                     case "$proto" in
-                        vless) _extra_tags="vless-slowdns vless-dnstt vless-httpupgrade vless-xhttp" ;;
-                        vmess) _extra_tags="vmess-slowdns vmess-httpupgrade vmess-xhttp" ;;
-                        trojan) _extra_tags="trojan-slowdns trojan-httpupgrade trojan-xhttp" ;;
+                        vless) _extra_tags="vless-slowdns vless-ws-slowdns vless-dnstt vless-httpupgrade vless-xhttp" ;;
+                        vmess) _extra_tags="vmess-slowdns vmess-ws-slowdns vmess-httpupgrade vmess-xhttp" ;;
+                        trojan) _extra_tags="trojan-slowdns trojan-ws-slowdns trojan-httpupgrade trojan-xhttp" ;;
                     esac
                     for _tag in $_extra_tags; do
                         if type rz_xray_has_tag >/dev/null 2>&1 && rz_xray_has_tag "$_tag"; then

@@ -11,13 +11,15 @@
 #   HP --UDP 53--> dnstt-server (1FTunnel, /root/slowdns-1ftunnel)
 #      |- domain HC (slow-...) -----> slowdns Go 127.0.0.1:5301
 #      |                                -> sslh 127.0.0.1:2222
-#      |- domain x1ft.<domain> ------> -xray-route -> WS 10001/10002/10003
+#      |- domain x1ft.<domain> ------> -xray-route -> WS-SlowDNS 10090/10091/10092 (tanpa PROXY)
 #      '- domain ns1ft.<domain> -----> sslh 127.0.0.1:2222 (SSH)
 #   sslh 127.0.0.1:2222: SSH -> Dropbear 127.0.0.1:2223,
 #                        non-SSH -> Xray slowdns-mux 127.0.0.1:10089
 #   Xray: vless/vmess/trojan-slowdns (10086/10087/10088) + slowdns-mux
-#   dokodemo-door 10089 — SUDAH ada di template fodder/xray/xray.json,
-#   installer ini TIDAK menambah inbound Xray, hanya memverifikasi.
+#   dokodemo-door 10089 + *-ws-slowdns (10090/10091/10092, WS tanpa
+#   PROXY protocol khusus stream SlowDNS) — ada di template
+#   fodder/xray/xray.json; di config lama installer ini MENAMBAHKAN
+#   *-ws-slowdns (clone client dari *-ws) bila belum ada.
 #
 # Binary dnstt-server 1FTunnel + slowdns Go DIBUNDEL di repo sebagai
 # base64 dipecah bagian (fodder/slowdns-1ftunnel/*.b64.part*),
@@ -466,6 +468,83 @@ echo "Menyiapkan keypair ..."
 buat_keypair "$DNSTT_BIN" "$DNSTT_DIR" "1FTunnel" || exit 1
 buat_keypair "$HC_BIN" "$HC_DIR" "HC loopback" || exit 1
 
+
+# Pastikan inbound *-ws-slowdns (WS tanpa PROXY protocol, khusus stream
+# SlowDNS 1FTunnel) ada di config Xray. Fresh install sudah punya dari
+# template; config lama ditambahi di sini (clone client dari *-ws,
+# marker dipertahankan, tulis atomik + validasi JSON). Return 0 bila
+# config berubah (Xray perlu restart), 1 bila sudah lengkap, 2 gagal.
+pastikan_inbound_ws_slowdns() {
+    RZ_XRAY_CONFIG="$XRAY_CONFIG" python3 - <<'PYEOF'
+import json, os, re, sys, tempfile
+cfg = os.environ["RZ_XRAY_CONFIG"]
+try:
+    text = open(cfg).read()
+except OSError as e:
+    print("config Xray tidak terbaca: %s" % e, file=sys.stderr); sys.exit(2)
+specs = [("vless", 10090, "/vless"), ("vmess", 10091, "/vmess"),
+         ("trojan", 10092, "/trojan")]
+blocks = []
+for proto, port, path in specs:
+    tag = proto + "-ws-slowdns"
+    if re.search(r'"tag"\s*:\s*"%s"' % re.escape(tag), text):
+        continue
+    m = re.search(r'"tag"\s*:\s*"%s-ws"' % proto, text)
+    clients = ""
+    if m:
+        mi = text.find("// __RZ_CLIENTS__", m.start())
+        lb = text.rfind("[", 0, mi); rb = text.find("]", mi)
+        if 0 <= lb < mi < rb:
+            clients = text[lb + 1:rb].strip("\n")
+    if not clients:
+        clients = ('          {"%s": "00000000-0000-0000-0000-000000000000"}\n'
+                   '          // __RZ_CLIENTS__'
+                   % ("password" if proto == "trojan" else "id"))
+    dec = '"decryption": "none", ' if proto == "vless" else ""
+    blocks.append(
+        '    {"tag": "%s", "listen": "127.0.0.1", "port": %d, '
+        '"protocol": "%s", "settings": {%s"clients": [\n%s\n        ]}, '
+        '"streamSettings": {"network": "ws", "wsSettings": '
+        '{"path": "%s", "acceptProxyProtocol": false}}, '
+        '"sniffing": {"enabled": true, "destOverride": ["http", "tls"]}}'
+        % (tag, port, proto, dec, clients, path))
+if not blocks:
+    sys.exit(1)
+mi = text.find('"inbounds"')
+lb = text.find("[", mi)
+if mi < 0 or lb < 0:
+    print("array inbounds tidak ditemukan", file=sys.stderr); sys.exit(2)
+new = text[:lb + 1] + "\n" + ",\n".join(blocks) + "," + text[lb + 1:]
+stripped = "\n".join(ln for ln in new.splitlines()
+                     if not ln.strip().startswith("//"))
+try:
+    json.loads(stripped)
+except ValueError as e:
+    print("hasil edit bukan JSON valid: %s" % e, file=sys.stderr); sys.exit(2)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cfg) or ".", prefix=".rz-cfg-")
+try:
+    with os.fdopen(fd, "w") as f:
+        f.write(new)
+    os.chmod(tmp, os.stat(cfg).st_mode & 0o7777)
+    os.replace(tmp, cfg)
+except BaseException:
+    try: os.unlink(tmp)
+    except OSError: pass
+    raise
+print("inbound *-ws-slowdns ditambahkan (%d)" % len(blocks))
+PYEOF
+}
+
+echo "Memastikan inbound WS-SlowDNS (tanpa PROXY) di Xray ..."
+pastikan_inbound_ws_slowdns
+_rc_inbound=$?
+if [ "$_rc_inbound" = "0" ]; then
+    _rz_systemctl restart xray 2>/dev/null || true
+elif [ "$_rc_inbound" != "1" ]; then
+    echo -e "${RED}GAGAL memastikan inbound *-ws-slowdns di $XRAY_CONFIG.${RESET}"
+    exit 1
+fi
+
 # ==================================================================
 # LANGKAH 5 — Service systemd dari template, ganti placeholder.
 # ==================================================================
@@ -533,7 +612,7 @@ fi
 if ! _rz_ss_udp53; then
     GAGAL_VERIFIKASI="${GAGAL_VERIFIKASI}\n  - UDP 53 TIDAK mendengarkan (cek: ss -uln | grep 53 — mungkin systemd-resolved masih pegang 53)"
 fi
-for tag in vless-slowdns vmess-slowdns trojan-slowdns slowdns-mux vless-dnstt; do
+for tag in vless-slowdns vmess-slowdns trojan-slowdns vless-ws-slowdns vmess-ws-slowdns trojan-ws-slowdns slowdns-mux vless-dnstt; do
     if type rz_xray_has_tag >/dev/null 2>&1; then
         RZ_XRAY_CONFIG="$XRAY_CONFIG" rz_xray_has_tag "$tag" || \
             GAGAL_VERIFIKASI="${GAGAL_VERIFIKASI}\n  - inbound Xray '$tag' TIDAK ADA di $XRAY_CONFIG"
