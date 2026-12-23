@@ -44,8 +44,9 @@ if ! type rz_header >/dev/null 2>&1; then
 fi
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
-SSH_DB="/etc/xray/ssh/.ssh.db"
-TRIAL_DB="/etc/xray/ssh/.trial.db"
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+SSH_DB="$RZ_XRAY_DIR/ssh/.ssh.db"
+TRIAL_DB="$RZ_XRAY_DIR/ssh/.trial.db"
 
 clear
 rz_header "HAPUS AKUN SSH"
@@ -95,12 +96,17 @@ if [[ ! "$confirm" =~ ^[yY]$ ]]; then
     exit 0
 fi
 
-userdel -f "$user" 2>/dev/null
+# userdel gagal tapi user sistem masih ada = akun masih bisa login;
+# jangan hapus DB dan jangan bilang berhasil (audit 23 Des 2026).
+if id "$user" >/dev/null 2>&1 && ! userdel -f "$user" 2>/dev/null; then
+    echo -e "${RED}Gagal menghapus user sistem '$user' — akun TIDAK dihapus, DB dipertahankan.${RESET}"
+    exit 1
+fi
 rz_db_del ssh "$user"
 [ -f "$TRIAL_DB" ] && sed -i "/^### $user /d" "$TRIAL_DB"
 # Bersihkan juga baris limit IP / kuota / kunci milik user ini.
 if type rz_ssh_cleanup_user >/dev/null 2>&1; then rz_ssh_cleanup_user "$user"; fi
-rm -f "/etc/xray/log-createssh-${user}.log"
+rm -f "$RZ_XRAY_DIR/log-createssh-${user}.log"
 
 echo
 echo -e "${GREEN}Akun SSH '$user' berhasil dihapus.${RESET}"

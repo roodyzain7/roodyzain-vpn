@@ -211,7 +211,14 @@ ssh_bersih() {
 }
 
 selesai_hapus() {  # <proto-label> <user> <keterangan>
-    hapus_lockfile_limitip "$2"
+    # Cleanup limitip hanya bila nama itu tidak lagi ada di DB Xray
+    # mana pun: exp SSH/Hysteria2 bernama sama dengan akun Xray aktif
+    # tidak boleh membuka kunci limitip akun Xray itu.
+    if type rz_xray_cleanup_user >/dev/null 2>&1; then
+        rz_xray_cleanup_user "$2"
+    else
+        hapus_lockfile_limitip "$2"
+    fi
     log "EXPIRED $1 user=$2 $3"
     TOTAL_REMOVED=$((TOTAL_REMOVED + 1))
 }

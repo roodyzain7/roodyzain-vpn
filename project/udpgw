@@ -252,8 +252,11 @@ build_bin() {
     if ( mkdir -p "${UDPGW_SRC}/build" && cd "${UDPGW_SRC}/build" \
             && timeout 300 cmake .. $flags >>"$UDPGW_LOG" 2>&1 \
             && timeout 600 make -j"$(nproc 2>/dev/null || echo 2)" badvpn-udpgw >>"$UDPGW_LOG" 2>&1 ); then
-        install -m 0755 "${UDPGW_SRC}/build/udpgw/badvpn-udpgw" "$UDPGW_BIN" \
-            && echo "badvpn-udpgw terpasang: $UDPGW_BIN"
+        if ! install -m 0755 "${UDPGW_SRC}/build/udpgw/badvpn-udpgw" "$UDPGW_BIN"; then
+            echo -e "${RED}Gagal memasang binary hasil build ke $UDPGW_BIN.${RESET}"
+            return 1
+        fi
+        echo "badvpn-udpgw terpasang: $UDPGW_BIN"
         rm -rf "${UDPGW_SRC}/build"
         return 0
     fi
@@ -283,6 +286,12 @@ start_ports() {
 
 manage_ports() {
     local action="$1" p fail=0
+    # start/restart: tulis ulang unit yang hilang sebagian dulu
+    # (audit 23 Des 2026: dulu hanya unit 7100 dicek, port lain yang
+    # unitnya hilang gagal tanpa jalan pulih selain install ulang).
+    if [ "$action" != "stop" ] && have_bin; then
+        write_units >/dev/null || { echo -e "${RED}Gagal menulis unit systemd.${RESET}"; return 1; }
+    fi
     if [ ! -f "$(unit_file 7100)" ]; then
         echo -e "${RED}Unit badvpn-<port> belum ada — jalankan 'udpgw install' dulu.${RESET}"
         return 1

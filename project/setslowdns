@@ -127,11 +127,15 @@ if ! grep -q -- "-hc-domain $new_domain" "$SLOWDNS_1FT_SERVICE" \
 fi
 
 timeout 60 systemctl daemon-reload
-timeout 60 systemctl restart slowdns-1ftunnel slowdns-hc-loopback
+restart_ok=1
+timeout 60 systemctl restart slowdns-1ftunnel slowdns-hc-loopback || restart_ok=0
 sleep 2
 
-if systemctl is-active --quiet slowdns-1ftunnel && systemctl is-active --quiet slowdns-hc-loopback; then
-    printf '%s\n' "$new_domain" > "$SLOWDNS_DOMAIN_FILE" 2>/dev/null || true
+if [ "$restart_ok" = "1" ] && systemctl is-active --quiet slowdns-1ftunnel && systemctl is-active --quiet slowdns-hc-loopback; then
+    if ! printf '%s\n' "$new_domain" > "$SLOWDNS_DOMAIN_FILE" 2>/dev/null; then
+        echo -e "${RED}Gagal menyimpan $SLOWDNS_DOMAIN_FILE — domain di service sudah berubah, catat manual: $new_domain${RESET}"
+        exit 1
+    fi
     echo -e "${GREEN}Domain SlowDNS diubah menjadi: $new_domain${RESET}"
     if ss -uln 2>/dev/null | grep -q ":53 "; then
         echo -e "${GREEN}SlowDNS aktif (UDP 53 mendengarkan).${RESET}"

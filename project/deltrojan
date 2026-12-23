@@ -35,8 +35,11 @@ if [ -n "$id" ]; then
     if rz_xray_has_tag "trojan-xhttp"; then
         rz_xray_del "trojan-xhttp" "$id" || echo "Peringatan: akun tidak ditemukan di trojan-xhttp."
     fi
+else
+    echo "Peringatan: id akun tidak ada di DB — config Xray tidak dibersihkan."
 fi
 rz_db_del "$PROTO" "$user"
+if type rz_xray_cleanup_user >/dev/null 2>&1; then rz_xray_cleanup_user "$user"; fi
 rz_xray_restart
 
 rz_footer

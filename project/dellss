@@ -26,8 +26,11 @@ esac
 if [ -n "$id" ]; then
     rz_xray_del "ss-ws" "$id" || echo "Peringatan: akun tidak ditemukan di ss-ws."
     rz_xray_del "ss-grpc" "$id" || echo "Peringatan: akun tidak ditemukan di ss-grpc."
+else
+    echo "Peringatan: id akun tidak ada di DB — config Xray tidak dibersihkan."
 fi
 rz_db_del "$PROTO" "$user"
+if type rz_xray_cleanup_user >/dev/null 2>&1; then rz_xray_cleanup_user "$user"; fi
 rz_xray_restart
 
 rz_footer

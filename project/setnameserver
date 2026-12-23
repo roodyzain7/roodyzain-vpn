@@ -131,6 +131,21 @@ for d in "$new_hc" "$new_x1ft" "$new_ns1ft" "$new_dnstt"; do
     fi
 done
 
+# Keempat nameserver harus BEDA: nilai sama membuat routing binary
+# gabungan ambigu (domain yang sama untuk dua jalur).
+for _a in "$new_hc" "$new_x1ft" "$new_ns1ft" "$new_dnstt"; do
+    [ -z "$_a" ] && continue
+    _n=0
+    for _b in "$new_hc" "$new_x1ft" "$new_ns1ft" "$new_dnstt"; do
+        [ "$_a" = "$_b" ] && _n=$((_n + 1))
+    done
+    if [ "$_n" -gt 1 ]; then
+        echo -e "${RED}Nameserver tidak boleh sama: $_a dipakai lebih dari sekali.${RESET}"
+        exit 1
+    fi
+done
+unset _a _b _n
+
 if [ "$new_hc" = "$cur_hc" ] && [ "$new_x1ft" = "$cur_x1ft" ] && [ "$new_ns1ft" = "$cur_ns1ft" ] && [ "$new_dnstt" = "$cur_dnstt" ]; then
     echo -e "${YELLOW}Semua nameserver sudah sama, tidak ada yang diubah.${RESET}"
     exit 0
@@ -143,6 +158,15 @@ cp "$SLOWDNS_HC_SERVICE" "${SLOWDNS_HC_SERVICE}.bak-setnameserver" || { echo -e 
 restore_services() {
     cp "${SLOWDNS_1FT_SERVICE}.bak-setnameserver" "$SLOWDNS_1FT_SERVICE" 2>/dev/null || true
     cp "${SLOWDNS_HC_SERVICE}.bak-setnameserver" "$SLOWDNS_HC_SERVICE" 2>/dev/null || true
+    # dnsttSettings.domain yang sempat disinkron ke nilai baru ikut
+    # dikembalikan, kalau tidak unit lama + config Xray baru tidak
+    # cocok dan DNSTT DeemXray ditolak diam-diam (audit 23 Des 2026).
+    if [ -n "${cur_dnstt:-}" ] && [ -n "${new_dnstt:-}" ] && [ "$new_dnstt" != "$cur_dnstt" ] \
+        && type rz_sync_dnstt_domain >/dev/null 2>&1; then
+        if rz_sync_dnstt_domain "$cur_dnstt" "$XRAY_CONFIG"; then
+            timeout 60 systemctl restart xray 2>/dev/null || true
+        fi
+    fi
     timeout 60 systemctl daemon-reload 2>/dev/null || true
     timeout 60 systemctl restart slowdns-1ftunnel slowdns-hc-loopback 2>/dev/null || true
 }
@@ -210,13 +234,16 @@ if [ -n "$new_dnstt" ]; then
 fi
 
 timeout 60 systemctl daemon-reload
-timeout 60 systemctl restart slowdns-1ftunnel slowdns-hc-loopback
+# RC restart WAJIB dicek: service lama yang masih aktif membuat
+# is-active true walau restart gagal (proses lama, domain lama).
+restart_ok=1
+timeout 60 systemctl restart slowdns-1ftunnel slowdns-hc-loopback || restart_ok=0
 if [ "$xray_restart" = "1" ]; then
-    timeout 60 systemctl restart xray || { echo -e "${RED}Gagal restart xray sesudah sinkron dnsttSettings.domain.${RESET}"; exit 1; }
+    timeout 60 systemctl restart xray || { echo -e "${RED}Gagal restart xray sesudah sinkron dnsttSettings.domain. Service dikembalikan.${RESET}"; restore_services; exit 1; }
 fi
 sleep 2
 
-if systemctl is-active --quiet slowdns-1ftunnel && systemctl is-active --quiet slowdns-hc-loopback; then
+if [ "$restart_ok" = "1" ] && systemctl is-active --quiet slowdns-1ftunnel && systemctl is-active --quiet slowdns-hc-loopback; then
     if [ -n "$new_hc" ] && ! printf '%s\n' "$new_hc" > "$SLOWDNS_DOMAIN_FILE" 2>/dev/null; then
         echo -e "${RED}Gagal menyimpan $SLOWDNS_DOMAIN_FILE.${RESET}"; exit 1
     fi
