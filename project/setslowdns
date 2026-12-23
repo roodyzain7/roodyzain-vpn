@@ -102,8 +102,8 @@ cp "$SLOWDNS_HC_SERVICE" "${SLOWDNS_HC_SERVICE}.bak-setslowdns" || { echo -e "${
 restore_services() {
     cp "${SLOWDNS_1FT_SERVICE}.bak-setslowdns" "$SLOWDNS_1FT_SERVICE" 2>/dev/null || true
     cp "${SLOWDNS_HC_SERVICE}.bak-setslowdns" "$SLOWDNS_HC_SERVICE" 2>/dev/null || true
-    systemctl daemon-reload 2>/dev/null || true
-    systemctl restart slowdns-1ftunnel slowdns-hc-loopback 2>/dev/null || true
+    timeout 60 systemctl daemon-reload 2>/dev/null || true
+    timeout 60 systemctl restart slowdns-1ftunnel slowdns-hc-loopback 2>/dev/null || true
 }
 
 # Ganti -hc-domain di service 1FTunnel dan argumen domain di service HC
@@ -127,8 +127,8 @@ if ! grep -q -- "-hc-domain $new_domain" "$SLOWDNS_1FT_SERVICE" \
     exit 1
 fi
 
-systemctl daemon-reload
-systemctl restart slowdns-1ftunnel slowdns-hc-loopback
+timeout 60 systemctl daemon-reload
+timeout 60 systemctl restart slowdns-1ftunnel slowdns-hc-loopback
 sleep 2
 
 if systemctl is-active --quiet slowdns-1ftunnel && systemctl is-active --quiet slowdns-hc-loopback; then

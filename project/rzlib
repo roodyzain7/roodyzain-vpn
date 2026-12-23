@@ -358,6 +358,28 @@ rz_proto_dir()  { printf '%s/%s' "$RZ_XRAY_DIR" "$1"; }
 rz_db_file()    { printf '%s/.%s.db' "$(rz_proto_dir "$1")" "$1"; }
 rz_trial_file() { printf '%s/.trial.db' "$(rz_proto_dir "$1")"; }
 
+# rz_db_aman <file...> — file DB akun berisi password/UUID: paksa
+# mode 600 (audit 23 Des 2026: dulu touch+chmod --reference
+# mempertahankan 644, user lokal lain bisa membaca password akun).
+rz_db_aman() {
+    local f
+    for f in "$@"; do
+        [ -n "$f" ] && [ -e "$f" ] && chmod 600 "$f" 2>/dev/null || true
+    done
+    return 0
+}
+
+# rz_systemctl <args...> — systemctl mutasi dengan timeout 60 dtk
+# (audit anti-gantung: systemctl restart service macet bisa
+# menggantung menu/cron selamanya). Tanpa perintah timeout: polos.
+rz_systemctl() {
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 60 systemctl "$@"
+    else
+        systemctl "$@"
+    fi
+}
+
 # rz_db_add <proto> <user> <exp YYYY-MM-DD> <id>
 rz_db_add() {
     local proto="$1" user="$2" exp="$3" id="$4"
@@ -367,10 +389,10 @@ rz_db_add() {
     touch "$db"
     tmp="$(mktemp "${db}.tmp.XXXXXX")"
     grep -v "^### ${user} " "$db" > "$tmp" 2>/dev/null || true
-    chmod --reference="$db" "$tmp" 2>/dev/null || true
-    chmod --reference="$db" "$tmp" 2>/dev/null || true
+    chmod 600 "$tmp" 2>/dev/null || true
     mv "$tmp" "$db"
     echo "### $user $exp $id" >> "$db"
+    rz_db_aman "$db"
 }
 
 # rz_trial_add <proto> <user> <epoch> <id>
@@ -382,10 +404,10 @@ rz_trial_add() {
     touch "$db"
     tmp="$(mktemp "${db}.tmp.XXXXXX")"
     grep -v "^### ${user} " "$db" > "$tmp" 2>/dev/null || true
-    chmod --reference="$db" "$tmp" 2>/dev/null || true
-    chmod --reference="$db" "$tmp" 2>/dev/null || true
+    chmod 600 "$tmp" 2>/dev/null || true
     mv "$tmp" "$db"
     echo "### $user $epoch $id" >> "$db"
+    rz_db_aman "$db"
 }
 
 # rz_db_del <proto> <user> — hapus dari DB utama DAN DB trial bila ada.
@@ -395,8 +417,7 @@ rz_db_del() {
         if [ -f "$db" ]; then
             tmp="$(mktemp "${db}.tmp.XXXXXX")"
             grep -v "^### ${user} " "$db" > "$tmp" 2>/dev/null || true
-            chmod --reference="$db" "$tmp" 2>/dev/null || true
-            chmod --reference="$db" "$tmp" 2>/dev/null || true
+            chmod 600 "$tmp" 2>/dev/null || true
             mv "$tmp" "$db"
         fi
     done
@@ -435,7 +456,7 @@ rz_db_set_exp() {
     db="$(rz_db_file "$proto")"
     [ -f "$db" ] || return 1
     tmp="$(mktemp "${db}.tmp.XXXXXX")"
-    chmod --reference="$db" "$tmp" 2>/dev/null || true
+    chmod 600 "$tmp" 2>/dev/null || true
     awk -v u="$user" -v e="$exp" '$1 == "###" && $2 == u { $3 = e } { print }' "$db" > "$tmp" \
         && mv "$tmp" "$db" || { rm -f "$tmp"; return 1; }
 }
@@ -889,7 +910,7 @@ rz_proto_inbounds() {
 # bunuh proses lama lalu jalankan ulang. Tidak pernah menggagalkan script.
 rz_xray_restart() {
     if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-        systemctl restart xray 2>/dev/null \
+        rz_systemctl restart xray 2>/dev/null \
             || echo "Peringatan: systemctl restart xray gagal." >&2
     elif command -v xray >/dev/null 2>&1; then
         pkill -x xray 2>/dev/null || true

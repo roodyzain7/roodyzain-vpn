@@ -115,7 +115,7 @@ _unduh() {
     command -v tar >/dev/null 2>&1 || { echo -e "  ${RED}tar tidak ditemukan di server ini.${RESET}"; return 1; }
     echo "  Mengunduh tarball dari GitHub..."
     echo "  URL: $RZ_TARBALL_URL"
-    if ! curl -fsSL --max-time 120 -o "$dir/repo.tar.gz" "$RZ_TARBALL_URL"; then
+    if ! curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 120 -o "$dir/repo.tar.gz" "$RZ_TARBALL_URL"; then
         echo -e "  ${RED}Gagal mengunduh tarball.${RESET}"
         echo "  Periksa koneksi internet / URL repo, lalu coba lagi."
         echo "  Tidak ada file yang berubah."
@@ -214,7 +214,8 @@ _buat_backup() {
     local ikut_setup="$1" stamp b setup_status="tidak"
     stamp="$(date +%Y%m%d-%H%M%S)"
     RZ_BACKUP_DIR="$RZ_BACKUP_ROOT/roodyzain-backup-$stamp"
-    mkdir -p "$RZ_BACKUP_DIR" || {
+    [ -e "$RZ_BACKUP_DIR" ] && RZ_BACKUP_DIR="${RZ_BACKUP_DIR}-$$"
+    mkdir -p "$RZ_BACKUP_DIR" && chmod 700 "$RZ_BACKUP_DIR" || {
         echo -e "  ${RED}Gagal membuat direktori backup: $RZ_BACKUP_DIR${RESET}"
         return 1
     }
@@ -244,7 +245,8 @@ _buat_backup() {
         echo "BARU:"
         if [ "${#DIFF_BARU[@]}" -gt 0 ]; then printf '%s\n' "${DIFF_BARU[@]}"; fi
         echo "SETUP=$setup_status"
-    } > "$RZ_BACKUP_DIR/MANIFEST.txt"
+    } > "$RZ_BACKUP_DIR/MANIFEST.txt" || return 1
+    chmod 600 "$RZ_BACKUP_DIR/MANIFEST.txt" 2>/dev/null || true
     return 0
 }
 
@@ -252,14 +254,26 @@ _buat_backup() {
 _salin() {
     local ikut_setup="$1" b
     for b in "${DIFF_BEDA[@]}" "${DIFF_BARU[@]}"; do
-        cp -p "$RZ_SRC_DIR/project/$b" "$RZ_BIN_DIR/$b" || return 1
-        chmod +x "$RZ_BIN_DIR/$b" 2>/dev/null || true
+        _salin_atomik "$RZ_SRC_DIR/project/$b" "$RZ_BIN_DIR/$b" || return 1
     done
     if [ "$ikut_setup" = "1" ] && [ -f "$RZ_SRC_DIR/setup.sh" ]; then
-        cp -p "$RZ_SRC_DIR/setup.sh" "$RZ_SETUP_DEST" || return 1
-        chmod +x "$RZ_SETUP_DEST" 2>/dev/null || true
+        _salin_atomik "$RZ_SRC_DIR/setup.sh" "$RZ_SETUP_DEST" || return 1
     fi
     return 0
+}
+
+# _salin_atomik <sumber> <tujuan>: salin ke tmp di direktori tujuan
+# lalu mv (atomik) — cp langsung menimpa script yang sedang berjalan
+# di tengah baca (audit 23 Des 2026). Mode +x dipertahankan.
+_salin_atomik() {
+    local src="$1" dst="$2" tmp
+    tmp="$(mktemp "$(dirname "$dst")/.rz-update.XXXXXX" 2>/dev/null)" || return 1
+    if cp -p "$src" "$tmp" 2>/dev/null && chmod +x "$tmp" 2>/dev/null \
+        && mv -f "$tmp" "$dst"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
 }
 
 # _manifest_section <dir> <NAMA>: cetak isi seksi DIGANTI/BARU dari MANIFEST.txt.
@@ -455,8 +469,7 @@ _rollback_dir() {
     while IFS= read -r f; do
         [ -n "$f" ] || continue
         if [ -f "$dir/$f" ]; then
-            if cp -p "$dir/$f" "$RZ_BIN_DIR/$f" 2>/dev/null; then
-                chmod +x "$RZ_BIN_DIR/$f" 2>/dev/null || true
+            if _salin_atomik "$dir/$f" "$RZ_BIN_DIR/$f"; then
                 ok=$((ok + 1))
             else
                 echo -e "  ${RED}Gagal mengembalikan: $f${RESET}"
@@ -479,7 +492,7 @@ _rollback_dir() {
     case "$setup_status" in
         diganti)
             if [ -f "$dir/setup.sh" ]; then
-                cp -p "$dir/setup.sh" "$RZ_SETUP_DEST" 2>/dev/null || echo -e "  ${RED}Gagal mengembalikan setup.sh${RESET}"
+                _salin_atomik "$dir/setup.sh" "$RZ_SETUP_DEST" || echo -e "  ${RED}Gagal mengembalikan setup.sh${RESET}"
             fi
             ;;
         baru) rm -f "$RZ_SETUP_DEST" 2>/dev/null || true ;;
