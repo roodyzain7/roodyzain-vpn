@@ -821,8 +821,26 @@ if [ "$LEWATI_TERBIT" = false ]; then
     info "Menerbitkan sertifikat (mode standalone, ECC)..."
     # timeout membunuh acme.sh bisa melewatkan post-hook — nyalakan lagi
     # HAProxy+Nginx sebelum gagal agar TLS pembeli tidak tertinggal mati.
-    timeout 300 /root/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --server letsencrypt --force --pre-hook "systemctl stop haproxy nginx" --post-hook "systemctl start haproxy nginx" \
-        || { timeout 120 systemctl start haproxy nginx 2>/dev/null || true; gagal "Gagal menerbitkan sertifikat untuk ${DOMAIN}. Periksa: (1) domain sudah mengarah ke IP VPS ini, (2) port 80 tidak dipakai service lain, (3) firewall VPS membuka port 80."; }
+    if ! timeout 300 /root/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --server letsencrypt --force --pre-hook "systemctl stop haproxy nginx" --post-hook "systemctl start haproxy nginx"; then
+        # Cadangan ZeroSSL otomatis (23 Des 2026): Let's Encrypt kena
+        # rate limit 5 sertifikat/domain sama/7 hari bikin instalasi
+        # panel noob gagal total padahal DNS/port benar. Pola sama
+        # seperti project/domain2, tapi TANPA prompt email — installer
+        # panel jalan background, tidak ada yang menjawab prompt.
+        # Email akun: RZ_ACME_EMAIL, lalu /etc/xray/acme-email, terakhir
+        # admin@<domain>; disimpan supaya renew/domain2 memakai yang sama.
+        peringatan "Let's Encrypt gagal (bisa rate limit), mencoba ZeroSSL..."
+        ACME_EMAIL="${RZ_ACME_EMAIL:-}"
+        [ -z "$ACME_EMAIL" ] && [ -s /etc/xray/acme-email ] && ACME_EMAIL="$(head -n 1 /etc/xray/acme-email)"
+        [ -z "$ACME_EMAIL" ] && ACME_EMAIL="admin@${DOMAIN}"
+        mkdir -p /etc/xray
+        printf '%s\n' "$ACME_EMAIL" > /etc/xray/acme-email
+        chmod 600 /etc/xray/acme-email
+        timeout 120 /root/.acme.sh/acme.sh --register-account -m "$ACME_EMAIL" --server zerossl >/dev/null 2>&1 || true
+        timeout 300 /root/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --server zerossl --force --pre-hook "systemctl stop haproxy nginx" --post-hook "systemctl start haproxy nginx" \
+            || { timeout 120 systemctl start haproxy nginx 2>/dev/null || true; gagal "Gagal menerbitkan sertifikat untuk ${DOMAIN} (Let's Encrypt dan ZeroSSL sama-sama gagal). Periksa: (1) domain sudah mengarah ke IP VPS ini, (2) port 80 tidak dipakai service lain, (3) firewall VPS membuka port 80."; }
+        ok "Sertifikat diterbitkan lewat ZeroSSL (cadangan)."
+    fi
 fi
 
 # Pasang sertifikat + perintah reload yang dipakai acme.sh tiap renew:
