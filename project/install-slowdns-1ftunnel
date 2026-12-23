@@ -113,7 +113,12 @@ _rz_systemctl() {
         echo "[TEST] systemctl $*"
         return 0
     fi
-    systemctl "$@"
+    # Timeout 60 dtk: systemctl macet tidak boleh menggantung installer.
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 60 systemctl "$@"
+    else
+        systemctl "$@"
+    fi
 }
 
 _rz_apt_install_sslh() {
@@ -163,11 +168,14 @@ derive_prefixed() {
 # Cari folder template service (2 file .service).
 cari_template_dir() {
     local d
+    # Urutan: env > fodder repo (paling segar) > /usr/share salinan
+    # setup.sh (bisa BASI sesudah selfupdate project/* saja — audit
+    # 23 Des 2026: bundel lama vs SHA baru di installer ini).
     for d in "$TEMPLATE_DIR" \
-             "/usr/share/roodyzain/slowdns-1ftunnel" \
              "$RZ_SCRIPT_DIR/../fodder/slowdns-1ftunnel" \
              "$RZ_SCRIPT_DIR/../../fodder/slowdns-1ftunnel" \
-             "/root/roodyzain-vpn/fodder/slowdns-1ftunnel"; do
+             "/root/roodyzain-vpn/fodder/slowdns-1ftunnel" \
+             "/usr/share/roodyzain/slowdns-1ftunnel"; do
         [ -n "$d" ] && [ -f "$d/slowdns-1ftunnel.service" ] \
             && [ -f "$d/slowdns-hc-loopback.service" ] \
             && { printf '%s' "$d"; return 0; }
@@ -189,7 +197,9 @@ rakit_binary_bundle() {
     ls "$dir/$nama.b64.part"* >/dev/null 2>&1 || return 1
     tmp="$(mktemp /tmp/rz-$nama.XXXXXX 2>/dev/null)" || return 1
     echo "  Merangkai binary $nama dari bundel repo ($dir) ..."
-    if ! cat "$dir/$nama.b64.part"* | base64 -d > "$tmp" 2>/dev/null; then
+    cat "$dir/$nama.b64.part"* | base64 -d > "$tmp" 2>/dev/null
+    local _ps=("${PIPESTATUS[@]}")
+    if [ "${_ps[0]}" != "0" ] || [ "${_ps[1]}" != "0" ]; then
         echo -e "${RED}GAGAL merangkai binary $nama (base64 rusak).${RESET}"
         rm -f "$tmp"
         return 1
@@ -203,12 +213,17 @@ rakit_binary_bundle() {
         return 1
     fi
     mkdir -p "$(dirname "$tujuan")" || { rm -f "$tmp"; return 1; }
-    if install -m 755 "$tmp" "$tujuan"; then
+    # Atomik: tmp di direktori tujuan lalu mv — binary yang sedang
+    # jalan tidak tertimpa setengah.
+    local tmp2
+    tmp2="$(mktemp "$(dirname "$tujuan")/.rz-bin.XXXXXX" 2>/dev/null)" \
+        || { rm -f "$tmp"; return 1; }
+    if install -m 755 "$tmp" "$tmp2" && mv -f "$tmp2" "$tujuan"; then
         rm -f "$tmp"
         echo -e "  ${GREEN}Binary $nama terpasang dari bundel repo (SHA-256 cocok).${RESET}"
         return 0
     fi
-    rm -f "$tmp"
+    rm -f "$tmp" "$tmp2"
     return 1
 }
 
@@ -222,7 +237,7 @@ buat_keypair() {
     fi
     echo "  Membuat keypair fresh $nama ..."
     mkdir -p "$dir"
-    if ! (cd "$dir" && "$bin" -gen-key -privkey-file server.key -pubkey-file server.pub >/dev/null 2>&1); then
+    if ! (cd "$dir" && timeout 60 "$bin" -gen-key -privkey-file server.key -pubkey-file server.pub >/dev/null 2>&1); then
         echo -e "${RED}GAGAL: '$bin -gen-key' tidak berhasil di $dir.${RESET}"
         echo "  Buat manual: cd $dir && $bin -gen-key -privkey-file server.key -pubkey-file server.pub"
         echo "  (pastikan server.key + server.pub terbentuk, lalu jalankan"
@@ -404,10 +419,18 @@ fi
 
 SHA_AKTUAL="$(sha256sum "$DNSTT_BIN" 2>/dev/null | awk '{print $1}')"
 if [ "$SHA_AKTUAL" != "$DNSTT_SHA256" ]; then
+    # Binary terpasang basi/beda versi: coba rakit ulang dari bundel
+    # repo dulu (dulu langsung dilewati padahal bundelnya benar).
+    echo -e "${YELLOW}Binary dnstt-server terpasang beda SHA (basi?) — merakit ulang dari bundel repo...${RESET}"
+    if rakit_binary_bundle dnstt-server "$DNSTT_SHA256" "$DNSTT_BIN"; then
+        SHA_AKTUAL="$(sha256sum "$DNSTT_BIN" 2>/dev/null | awk '{print $1}')"
+    fi
+fi
+if [ "$SHA_AKTUAL" != "$DNSTT_SHA256" ]; then
     lewati "SHA-256 dnstt-server TIDAK COCOK — binary ditolak (bukan binary yang diharapkan).
   Diharapkan: $DNSTT_SHA256
   Ditemukan : ${SHA_AKTUAL:-"(gagal hitung)"}
-  Hapus $DNSTT_BIN lalu pasang ulang (dirangkai dari bundel repo), atau
+  Bundel di VPS juga tidak cocok (basi vs repo — jalankan selfupdate/setup ulang), atau hapus $DNSTT_BIN lalu pasang ulang, atau
   salin binary dnstt-server 1FTunnel v1.20260501.0+sc-fast28 yang benar."
 fi
 echo -e "${GREEN}Binary dnstt-server OK (SHA-256 cocok).${RESET}"
@@ -422,6 +445,14 @@ if [ ! -x "$HC_BIN" ]; then
   $HC_BIN, lalu pasang ulang."
 fi
 SHA_HC="$(sha256sum "$HC_BIN" 2>/dev/null | awk '{print $1}')"
+if [ "$SHA_HC" != "$SLOWDNS_SHA256" ]; then
+    # Binary terpasang basi/beda versi: coba rakit ulang dari bundel
+    # repo dulu (dulu langsung dilewati padahal bundelnya benar).
+    echo -e "${YELLOW}Binary slowdns terpasang beda SHA (basi?) — merakit ulang dari bundel repo...${RESET}"
+    if rakit_binary_bundle slowdns "$SLOWDNS_SHA256" "$HC_BIN"; then
+        SHA_HC="$(sha256sum "$HC_BIN" 2>/dev/null | awk '{print $1}')"
+    fi
+fi
 if [ "$SHA_HC" != "$SLOWDNS_SHA256" ]; then
     lewati "SHA-256 slowdns Go TIDAK COCOK — binary ditolak (bukan binary yang diharapkan).
   Diharapkan: $SLOWDNS_SHA256
@@ -439,6 +470,14 @@ if [ ! -x "$GABUNG_BIN" ]; then
   Bagian bundel (slowdns-roodyzain.b64.part*) juga tidak ditemukan."
 fi
 SHA_GABUNG="$(sha256sum "$GABUNG_BIN" 2>/dev/null | awk '{print $1}')"
+if [ "$SHA_GABUNG" != "$GABUNG_SHA256" ]; then
+    # Binary terpasang basi/beda versi: coba rakit ulang dari bundel
+    # repo dulu (dulu langsung dilewati padahal bundelnya benar).
+    echo -e "${YELLOW}Binary slowdns-roodyzain terpasang beda SHA (basi?) — merakit ulang dari bundel repo...${RESET}"
+    if rakit_binary_bundle slowdns-roodyzain "$GABUNG_SHA256" "$GABUNG_BIN"; then
+        SHA_GABUNG="$(sha256sum "$GABUNG_BIN" 2>/dev/null | awk '{print $1}')"
+    fi
+fi
 if [ "$SHA_GABUNG" != "$GABUNG_SHA256" ]; then
     lewati "SHA-256 slowdns-roodyzain TIDAK COCOK — binary ditolak.
   Diharapkan: $GABUNG_SHA256
@@ -543,7 +582,11 @@ echo "Memastikan inbound WS-SlowDNS (tanpa PROXY) di Xray ..."
 pastikan_inbound_ws_slowdns
 _rc_inbound=$?
 if [ "$_rc_inbound" = "0" ]; then
-    _rz_systemctl restart xray 2>/dev/null || true
+    if ! _rz_systemctl restart xray 2>/dev/null; then
+        echo -e "${RED}GAGAL restart xray sesudah menambah inbound *-ws-slowdns — inbound baru belum aktif.${RESET}"
+        echo "  Cek: systemctl status xray --no-pager ; xray run -test -config $XRAY_CONFIG"
+        exit 1
+    fi
 elif [ "$_rc_inbound" != "1" ]; then
     echo -e "${RED}GAGAL memastikan inbound *-ws-slowdns di $XRAY_CONFIG.${RESET}"
     exit 1
@@ -591,10 +634,16 @@ fi
 printf 'RUN=yes\nDAEMON_OPTS="%s"\n' "$SSLH_OPTS" > "$SSLH_DEFAULT" \
     || { echo -e "${RED}Gagal menulis $SSLH_DEFAULT.${RESET}"; exit 1; }
 
-_rz_systemctl daemon-reload
-_rz_systemctl enable slowdns-1ftunnel.service >/dev/null 2>&1
-_rz_systemctl enable slowdns-hc-loopback.service >/dev/null 2>&1
-_rz_systemctl enable sslh.service >/dev/null 2>&1
+_rz_systemctl daemon-reload || { echo -e "${RED}GAGAL systemctl daemon-reload.${RESET}"; exit 1; }
+# Enable dicek satu-satu (dulu senyap: service jalan sekarang tapi
+# tidak nyala sesudah reboot, verifikasi tetap "sukses").
+for _svc in slowdns-1ftunnel.service slowdns-hc-loopback.service sslh.service; do
+    if ! _rz_systemctl enable "$_svc" >/dev/null 2>&1; then
+        echo -e "${RED}GAGAL enable $_svc (tidak akan nyala sesudah reboot).${RESET}"
+        echo "  Cek: systemctl status $_svc --no-pager"
+        exit 1
+    fi
+done
 _rz_systemctl restart slowdns-1ftunnel slowdns-hc-loopback sslh 2>/dev/null \
     || { echo -e "${RED}GAGAL start service SlowDNS/sslh.${RESET}"; echo "  Cek: systemctl status slowdns-1ftunnel slowdns-hc-loopback sslh --no-pager"; echo "        journalctl -u slowdns-1ftunnel -n 50 ; journalctl -u sslh -n 50"; exit 1; }
 sleep 2
@@ -633,8 +682,11 @@ if [ -n "$GAGAL_VERIFIKASI" ]; then
     exit 1
 fi
 
-printf '%s\n' "$HC_DOMAIN" > "$SLOWDNS_DOMAIN_FILE" 2>/dev/null || true
-printf '%s\n' "$DNSTT_DOMAIN" > "$DNSTT_DOMAIN_FILE" 2>/dev/null || true
+if ! printf '%s\n' "$HC_DOMAIN" > "$SLOWDNS_DOMAIN_FILE" 2>/dev/null \
+    || ! printf '%s\n' "$DNSTT_DOMAIN" > "$DNSTT_DOMAIN_FILE" 2>/dev/null; then
+    echo -e "${RED}GAGAL menyimpan domain ke $SLOWDNS_DOMAIN_FILE / $DNSTT_DOMAIN_FILE — output akun bisa menampilkan nameserver lama.${RESET}"
+    exit 1
+fi
 
 clear
 rz_header "SLOWDNS 1FTUNNEL TERPASANG"

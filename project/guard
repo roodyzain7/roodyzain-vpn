@@ -260,8 +260,17 @@ guard_on() {
     save_conf
     ensure_chain
     if [ -z "${RZ_GUARD_NO_CRON:-}" ]; then
-        printf '* * * * * root flock -n /var/lock/rz-guard.lock /usr/bin/guard scan >/dev/null 2>&1\n' > "$CRON_FILE"
+        if ! printf '* * * * * root flock -n /var/lock/rz-guard.lock /usr/bin/guard scan >/dev/null 2>&1\n' > "$CRON_FILE" \
+            || ! grep -qs 'guard scan' "$CRON_FILE"; then
+            echo -e "${RED}GAGAL menulis cron guard ke $CRON_FILE — guard TIDAK terjadwal.${RESET}"
+            return 1
+        fi
         chmod 644 "$CRON_FILE"
+        if ! timeout 60 systemctl restart cron 2>/dev/null \
+            && ! timeout 60 service cron restart 2>/dev/null; then
+            echo -e "${RED}Cron guard tertulis, tapi restart service cron GAGAL — jadwal belum tentu jalan. Cek: systemctl status cron${RESET}"
+            return 1
+        fi
     fi
     echo -e "Guard: ${GREEN}AKTIF${RESET} (pantau tiap menit, blokir IP > $IP_CONN_MAX koneksi / brute-force SSH, notif Telegram bila settelegram aktif)"
 }

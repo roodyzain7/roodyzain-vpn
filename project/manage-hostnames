@@ -24,14 +24,27 @@ if ! type rz_header >/dev/null 2>&1; then
 fi
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
-DOMAIN_FILE="/etc/xray/domain"
+DOMAIN_FILE="${RZ_DOMAIN_FILE:-/etc/xray/domain}"
+# Sertifikat HAProxy yang BENAR-BENAR dibaca haproxy.cfg (setup.sh):
+# /etc/haproxy/roodyzain.pem. Audit 23 Des 2026: script ini dulu
+# menulis /etc/xray/xray.crt + /etc/haproxy/yha.pem yang tidak dibaca
+# siapa pun — ganti domain "sukses" tapi HAProxy tetap menyajikan
+# sertifikat domain LAMA. Path bisa di-override untuk tes mock.
+HAPROXY_DIR="${RZ_HAPROXY_DIR:-/etc/haproxy}"
+CERT_CRT="$HAPROXY_DIR/roodyzain.crt"
+CERT_KEY="$HAPROXY_DIR/roodyzain.key"
+CERT_PEM="$HAPROXY_DIR/roodyzain.pem"
+# reloadcmd acme.sh saat renew cron: gabung crt+key ke .pem secara
+# ATOMIK + terjaga — cat langsung ke .pem mengosongkan .pem bila
+# crt/key hilang/kosong (HAProxy gagal start sesudah renew).
+CERT_RELOADCMD="[ -s $CERT_CRT ] && [ -s $CERT_KEY ] && cat $CERT_CRT $CERT_KEY > $CERT_PEM.tmp && chmod 600 $CERT_PEM.tmp && mv $CERT_PEM.tmp $CERT_PEM; timeout 60 systemctl reload haproxy || true"
 ACME_SH="/root/.acme.sh/acme.sh"
 [ -x "$ACME_SH" ] || ACME_SH="$HOME/.acme.sh/acme.sh"
 
 clear
 rz_header "GANTI DOMAIN"
 
-old_domain="$(rz_domain)"
+old_domain="$([ -s "$DOMAIN_FILE" ] && head -n 1 "$DOMAIN_FILE" || rz_domain)"
 echo "Domain saat ini: $old_domain"
 echo
 
@@ -68,27 +81,65 @@ fi
 
 echo
 echo "Mengupdate domain ke: $new_domain"
-printf '%s\n' "$new_domain" > "$DOMAIN_FILE"
 
 # Sertifikat diterbitkan ulang untuk domain baru via acme.sh.
 # (Perintah di bawah memakai mode standalone; haproxy/nginx dihentikan
 # sebentar agar port 80 bebas, lalu dinyalakan lagi.)
+# File domain baru ditulis SESUDAH sertifikat berhasil, supaya gagal
+# terbit tidak meninggalkan domain baru dengan sertifikat domain lama.
 if [ -x "$ACME_SH" ]; then
     echo "Menerbitkan ulang sertifikat untuk $new_domain ..."
-    systemctl stop haproxy nginx 2>/dev/null
+    timeout 60 systemctl stop haproxy nginx 2>/dev/null
     timeout 60 "$ACME_SH" --set-default-ca --server letsencrypt >/dev/null 2>&1
-    if timeout 300 "$ACME_SH" --issue -d "$new_domain" --standalone -k ec-256 --pre-hook "systemctl stop haproxy nginx" --post-hook "systemctl start haproxy nginx" >/dev/null 2>&1; then
-        "$ACME_SH" --installcert -d "$new_domain" \
-            --fullchainpath /etc/xray/xray.crt \
-            --keypath /etc/xray/xray.key --ecc >/dev/null 2>&1
-        cat /etc/xray/xray.crt /etc/xray/xray.key > /etc/haproxy/yha.pem 2>/dev/null
-        echo -e "${GREEN}Sertifikat baru diterbitkan untuk $new_domain.${RESET}"
+    issued=0
+    if timeout 300 "$ACME_SH" --issue -d "$new_domain" --standalone -k ec-256 --force --pre-hook "timeout 60 systemctl stop haproxy nginx" --post-hook "timeout 60 systemctl start haproxy nginx" >/dev/null 2>&1; then
+        issued=1
     else
-        echo -e "${RED}Gagal menerbitkan sertifikat untuk $new_domain. Domain sudah diganti di $DOMAIN_FILE, perbaiki DNS lalu jalankan ulang script ini.${RESET}"
-        systemctl start haproxy nginx 2>/dev/null
+        # Cadangan ZeroSSL otomatis (23 Des 2026, sama seperti setup.sh
+        # dan domain2): Let's Encrypt kena rate limit 5 sertifikat
+        # domain sama/7 hari. Tanpa prompt email — panel menjalankan
+        # script ini non-interaktif (stdin domain + "y"), prompt akan
+        # menelan "y" itu sebagai email. Email akun: RZ_ACME_EMAIL,
+        # lalu /etc/xray/acme-email, terakhir admin@<domain>.
+        echo -e "${YELLOW}Let's Encrypt gagal (bisa rate limit), mencoba ZeroSSL...${RESET}"
+        acme_email="${RZ_ACME_EMAIL:-}"
+        [ -z "$acme_email" ] && [ -s /etc/xray/acme-email ] && acme_email="$(head -n 1 /etc/xray/acme-email)"
+        [ -z "$acme_email" ] && acme_email="admin@$new_domain"
+        mkdir -p /etc/xray && printf '%s\n' "$acme_email" > /etc/xray/acme-email
+        chmod 600 /etc/xray/acme-email
+        timeout 120 "$ACME_SH" --register-account -m "$acme_email" --server zerossl >/dev/null 2>&1 || true
+        if timeout 300 "$ACME_SH" --issue -d "$new_domain" --standalone -k ec-256 --server zerossl --force --pre-hook "timeout 60 systemctl stop haproxy nginx" --post-hook "timeout 60 systemctl start haproxy nginx" >/dev/null 2>&1; then
+            issued=1
+            echo -e "${GREEN}Sertifikat diterbitkan lewat ZeroSSL (cadangan).${RESET}"
+        fi
+    fi
+    # Pasang cert ke path HAProxy + verifikasi SEBELUM file domain
+    # diganti: install-cert gagal / crt-key kosong / cert tidak cocok
+    # domain baru = domain TIDAK diganti, .pem lama tidak disentuh.
+    cert_ok=0
+    if [ "$issued" = "1" ] \
+        && timeout 120 "$ACME_SH" --install-cert -d "$new_domain" --ecc \
+            --fullchain-file "$CERT_CRT" --key-file "$CERT_KEY" \
+            --reloadcmd "$CERT_RELOADCMD" >/dev/null 2>&1 \
+        && [ -s "$CERT_CRT" ] && [ -s "$CERT_KEY" ] \
+        && openssl x509 -in "$CERT_CRT" -noout -checkhost "$new_domain" 2>/dev/null \
+            | grep -q "does match certificate" \
+        && cat "$CERT_CRT" "$CERT_KEY" > "$CERT_PEM.tmp" \
+        && chmod 600 "$CERT_PEM.tmp" && mv "$CERT_PEM.tmp" "$CERT_PEM"; then
+        cert_ok=1
+    else
+        rm -f "$CERT_PEM.tmp"
+    fi
+    if [ "$cert_ok" = "1" ]; then
+        printf '%s\n' "$new_domain" > "$DOMAIN_FILE"
+        echo -e "${GREEN}Sertifikat baru diterbitkan + terpasang di $CERT_PEM untuk $new_domain.${RESET}"
+    else
+        echo -e "${RED}Gagal menerbitkan/memasang sertifikat untuk $new_domain (Let's Encrypt dan ZeroSSL sama-sama gagal, atau cert hasil tidak cocok domain). Domain TIDAK diganti (tetap $old_domain), perbaiki DNS lalu jalankan ulang script ini.${RESET}"
+        timeout 60 systemctl start haproxy nginx 2>/dev/null
         exit 1
     fi
 else
+    printf '%s\n' "$new_domain" > "$DOMAIN_FILE"
     echo -e "${YELLOW}acme.sh tidak ditemukan di $ACME_SH — sertifikat TIDAK diterbitkan ulang. Terbitkan manual lalu restart haproxy.${RESET}"
 fi
 
@@ -100,9 +151,9 @@ if [ -n "$old_domain" ] && [ "$old_domain" != "$new_domain" ]; then
     done
 fi
 
-systemctl restart haproxy 2>/dev/null && echo "haproxy: OK" || echo "haproxy: GAGAL restart"
-systemctl restart xray 2>/dev/null && echo "xray: OK" || echo "xray: GAGAL restart"
-systemctl start nginx 2>/dev/null
+timeout 60 systemctl restart haproxy 2>/dev/null && echo "haproxy: OK" || echo "haproxy: GAGAL restart"
+timeout 60 systemctl restart xray 2>/dev/null && echo "xray: OK" || echo "xray: GAGAL restart"
+timeout 60 systemctl start nginx 2>/dev/null
 
 echo
 echo -e "${GREEN}Domain berhasil diganti menjadi $new_domain.${RESET}"

@@ -74,7 +74,14 @@ fi
 AUTOFIX_STATE="${RZ_XRAY_DIR}/autofix-state"
 
 # Service inti yang diperiksa (urutan tampil di laporan).
-SERVICES="xray haproxy nginx ssh dropbear ws-stunnel hysteria2 openvpn-server@server badvpn-udpgw@7100 badvpn-udpgw@7200 badvpn-udpgw@7300 badvpn-udpgw@7400 badvpn-udpgw@7500 badvpn-udpgw@7600"
+SERVICES="xray haproxy nginx ssh dropbear ws-stunnel"
+# Service OPSIONAL (audit 23 Des 2026): hanya diperiksa bila unitnya
+# ada — dulu hysteria2/openvpn/udpgw yang tidak pernah dipasang
+# dilaporkan OFF/gagal selamanya. fail2ban + cron ikut di sini supaya
+# matinya tidak senyap (brute-force + cron renew/exp berhenti diam).
+# Khusus badvpn-udpgw mode interaktif tetap masuk daftar OFF supaya
+# tawaran install di Tahap 3 jalan; mode --check/--auto dilewati.
+SERVICES_OPSIONAL="hysteria2 openvpn-server@server fail2ban cron badvpn-udpgw@7100 badvpn-udpgw@7200 badvpn-udpgw@7300 badvpn-udpgw@7400 badvpn-udpgw@7500 badvpn-udpgw@7600"
 
 # --- Helper status ---
 
@@ -160,7 +167,7 @@ EOF
             || cp "$RZ_UDP_CUSTOM_UNIT" "$RZ_UDP_CUSTOM_UNIT.bak-udphc" 2>/dev/null
         if sed -i "/^\[Service\]/a WorkingDirectory=$RZ_UDP_CUSTOM_DIR" "$RZ_UDP_CUSTOM_UNIT" 2>/dev/null; then
             echo "    Unit udp-custom ditambal WorkingDirectory=$RZ_UDP_CUSTOM_DIR"
-            systemctl daemon-reload >/dev/null 2>&1 || true
+            timeout 60 systemctl daemon-reload >/dev/null 2>&1 || true
         fi
     fi
     return 0
@@ -170,6 +177,9 @@ EOF
 # — sama seperti install-slowdns-1ftunnel. Download yang SHA-nya tidak
 # cocok DITOLAK, jangan dipakai.
 DNSTT_SHA256="${RZ_DNSTT_SHA256:-f23b4453a07c128f130e3a01ad01bf63b172897ffa72f9df9a951f930c331b24}"
+# SHA slowdns Go — sama seperti install-slowdns-1ftunnel. Dulu unduhan
+# cadangan hanya cek dnstt; slowdns basi/rusak dari URL lama lolos.
+SLOWDNS_SHA256="${RZ_SLOWDNS_SHA256:-4a455c89e219cc7d045beaf425f3870a023056bbe593aeb9be55f2f2948f98b7}"
 
 # URL cadangan download binary SlowDNS (di-host di sg1, path acak) —
 # hanya untuk install lama yang belum punya bagian bundel repo.
@@ -201,8 +211,8 @@ _slowdns_fetch_binaries() {
     dnstt_tmp="$(mktemp /tmp/rz-dnstt-server.XXXXXX 2>/dev/null)" || return 1
     hc_tmp="$(mktemp /tmp/rz-slowdns.XXXXXX 2>/dev/null)" || { rm -f "$dnstt_tmp"; return 1; }
     echo "    Mengunduh binary SlowDNS dari $url ..."
-    if ! curl -fsSL --max-time 120 "$url/dnstt-server" -o "$dnstt_tmp" \
-        || ! curl -fsSL --max-time 120 "$url/slowdns" -o "$hc_tmp"; then
+    if ! curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 120 "$url/dnstt-server" -o "$dnstt_tmp" \
+        || ! curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 120 "$url/slowdns" -o "$hc_tmp"; then
         echo -e "    ${RED}GAGAL mengunduh binary SlowDNS (cek URL / koneksi).${RESET}"
         rm -f "$dnstt_tmp" "$hc_tmp"
         return 1
@@ -215,8 +225,11 @@ _slowdns_fetch_binaries() {
         rm -f "$dnstt_tmp" "$hc_tmp"
         return 1
     fi
-    if [ ! -s "$hc_tmp" ]; then
-        echo -e "    ${RED}Binary slowdns Go kosong / gagal diunduh.${RESET}"
+    sha="$(sha256sum "$hc_tmp" 2>/dev/null | awk '{print $1}')"
+    if [ ! -s "$hc_tmp" ] || [ "$sha" != "$SLOWDNS_SHA256" ]; then
+        echo -e "    ${RED}SHA-256 slowdns Go TIDAK COCOK/kosong — binary ditolak (unduhan basi?).${RESET}"
+        echo "    Diharapkan: $SLOWDNS_SHA256"
+        echo "    Ditemukan : ${sha:-"(gagal hitung)"}"
         rm -f "$dnstt_tmp" "$hc_tmp"
         return 1
     fi
@@ -301,6 +314,112 @@ _diag_cmd() {  # $1=nama service
 # Baris laporan "nama : STATUS" dengan padding rapi.
 _report_line() {  # $1=nama, $2=status-teks, $3=warna
     printf '  %-24s : %b%s%b\n' "$1" "$3" "$2" "$RESET"
+}
+
+# --- Perbaikan config (bukan restart): iptables Dropbear, cron renew
+# .pem, unit mati ws.service. Idempotent; hanya bicara bila mengubah
+# atau gagal. Kegagalan dicatat FAILED (tidak senyap). ---
+_rz_dropbear_ports() {
+    local f="${RZ_DROPBEAR_DEFAULT:-/etc/default/dropbear}" p
+    [ -f "$f" ] || return 0
+    { sed -n 's/^DROPBEAR_PORT=//p' "$f" | tr -d '"'"'"' ';
+      grep -oE -- '-p[[:space:]]+[^[:space:]"]+' "$f" | awk '{print $2}';
+    } | while IFS= read -r p; do
+        case "$p" in
+            127.*|localhost:*) ;;  # port lokal SlowDNS, bukan publik
+            *:*) p="${p##*:}"; case "$p" in *[!0-9]*|"") ;; *) echo "$p" ;; esac ;;
+            *[!0-9]*|"") ;;
+            *) echo "$p" ;;
+        esac
+    done | sort -un
+}
+
+# setup.sh hanya membuka iptables 109+143, padahal Dropbear juga
+# listen 222/444/2082/2086/2095/8443 — di VPS policy DROP port itu
+# tidak terjangkau. Buka semua port publik Dropbear dari config-nya.
+_repair_dropbear_iptables() {
+    local ports port berubah=0 gagal=0
+    ports="$(_rz_dropbear_ports | tr '\n' ' ')"
+    [ -n "$ports" ] || return 0
+    if ! command -v iptables >/dev/null 2>&1; then
+        _report_line "iptables Dropbear" "GAGAL (iptables tidak ada)" "$RED"
+        FAILED=$((FAILED + 1)); FAILED_LIST="$FAILED_LIST iptables-dropbear"
+        return 0
+    fi
+    for port in $ports; do
+        if iptables -C INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null; then
+            continue
+        fi
+        if iptables -I INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null; then
+            berubah=1
+        else
+            gagal=1
+        fi
+    done
+    if [ "$gagal" -eq 1 ]; then
+        _report_line "iptables Dropbear" "MASIH GAGAL (iptables menolak — container?)" "$RED"
+        echo "    Buka manual port Dropbear ($ports) di firewall provider."
+        FAILED=$((FAILED + 1)); FAILED_LIST="$FAILED_LIST iptables-dropbear"
+    elif [ "$berubah" -eq 1 ]; then
+        if command -v netfilter-persistent >/dev/null 2>&1; then
+            timeout 60 netfilter-persistent save >/dev/null 2>&1 \
+                || echo -e "    ${YELLOW}Peringatan: netfilter-persistent save gagal — aturan iptables bisa hilang saat reboot.${RESET}"
+        fi
+        _report_line "iptables Dropbear" "FIXED (port $ports dibuka)" "$GREEN"
+        FIXED=$((FIXED + 1)); FIXED_LIST="$FIXED_LIST iptables-dropbear"
+    fi
+}
+
+# Baris cron renew lama: cat crt key > roodyzain.pem mengosongkan
+# .pem bila crt/key hilang. Tambal cron + reloadcmd acme.sh tersimpan
+# jadi gabung atomik terjaga (pola domain2/manage-hostnames).
+_repair_cron_renew_pem() {
+    # Pola lama WAJIB diikuti spasi/;/akhir baris: hasil tambalan
+    # mengandung "... > roodyzain.pem.tmp" yang memuat pola lama
+    # sebagai substring — tanpa jangkar ini fix menambal berulang
+    # (.pem.tmp.tmp) dan melaporkan gagal (ketahuan di tes mock).
+    local lama_re='cat /etc/haproxy/roodyzain\.crt /etc/haproxy/roodyzain\.key > /etc/haproxy/roodyzain\.pem([[:space:];]|$)'
+    local baru='[ -s /etc/haproxy/roodyzain.crt ] \&\& [ -s /etc/haproxy/roodyzain.key ] \&\& cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem.tmp \&\& chmod 600 /etc/haproxy/roodyzain.pem.tmp \&\& mv /etc/haproxy/roodyzain.pem.tmp /etc/haproxy/roodyzain.pem\1'
+    local f berubah=0
+    for f in "${RZ_CRON_FILE:-/etc/cron.d/roodyzain}" \
+             /root/.acme.sh/*/*.conf "$HOME"/.acme.sh/*/*.conf; do
+        [ -f "$f" ] || continue
+        grep -qE "$lama_re" "$f" 2>/dev/null || continue
+        if sed -i -E "s#$lama_re#$baru#g" "$f" 2>/dev/null \
+            && ! grep -qE "$lama_re" "$f" 2>/dev/null; then
+            berubah=1
+        else
+            _report_line "cron renew .pem" "MASIH GAGAL menambal $f" "$RED"
+            FAILED=$((FAILED + 1)); FAILED_LIST="$FAILED_LIST cron-renew-pem"
+            return 0
+        fi
+    done
+    if [ "$berubah" -eq 1 ]; then
+        _report_line "cron renew .pem" "FIXED (gabung .pem atomik)" "$GREEN"
+        FIXED=$((FIXED + 1)); FIXED_LIST="$FIXED_LIST cron-renew-pem"
+    fi
+}
+
+# Unit mati ws.service (ws.py lama, digantikan ws-stunnel): bila
+# keduanya ada, ws.service berebut port 10015. Matikan + hapus unit
+# lama — hanya bila ws-stunnel memang ada sebagai pengganti.
+_repair_ws_dead_unit() {
+    local dir="${RZ_SYSTEMD_DIR:-/etc/systemd/system}"
+    [ -f "$dir/ws.service" ] || return 0
+    if [ ! -f "$dir/ws-stunnel.service" ]; then
+        _report_line "ws.service (lama)" "ADA tapi ws-stunnel tidak ada — dibiarkan" "$YELLOW"
+        return 0
+    fi
+    timeout 60 systemctl stop ws.service >/dev/null 2>&1 || true
+    timeout 60 systemctl disable ws.service >/dev/null 2>&1 || true
+    if rm -f "$dir/ws.service" && [ ! -e "$dir/ws.service" ]; then
+        timeout 60 systemctl daemon-reload >/dev/null 2>&1 || true
+        _report_line "ws.service (lama)" "FIXED (unit mati dihapus)" "$GREEN"
+        FIXED=$((FIXED + 1)); FIXED_LIST="$FIXED_LIST ws.service"
+    else
+        _report_line "ws.service (lama)" "MASIH GAGAL dihapus" "$RED"
+        FAILED=$((FAILED + 1)); FAILED_LIST="$FAILED_LIST ws.service"
+    fi
 }
 
 # --- Mode --auto: notifikasi Telegram anti-spam ---
@@ -394,6 +513,30 @@ for svc in $SERVICES; do
         OFF_LIST="$OFF_LIST $svc"
     fi
 done
+for svc in $SERVICES_OPSIONAL; do
+    if ! _unit_exists "$svc"; then
+        case "$svc" in
+            badvpn-udpgw@*)
+                # Interaktif: tawarkan install (Tahap 3). Cek/auto: lewati.
+                if [ "$CHECK_ONLY" -eq 0 ] && [ "$AUTO_MODE" -eq 0 ]; then
+                    _report_line "$svc" "BELUM TERPASANG (opsional)" "$YELLOW"
+                    OFF_LIST="$OFF_LIST $svc"
+                fi
+                ;;
+            *)
+                _report_line "$svc" "tidak terpasang (opsional)" "$YELLOW"
+                ;;
+        esac
+        continue
+    fi
+    if _svc_on "$svc"; then
+        _report_line "$svc" "ON" "$GREEN"
+        ON_COUNT=$((ON_COUNT + 1))
+    else
+        _report_line "$svc" "OFF" "$RED"
+        OFF_LIST="$OFF_LIST $svc"
+    fi
+done
 
 # SLOWDNS dicek terpisah (bukan service systemd sendiri).
 SLOWDNS_BAD=0
@@ -450,21 +593,15 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
     exit 1
 fi
 
-# --- Tahap 2: semua ON -> selesai tanpa restart ---
+# --- Tahap 2: semua ON -> lewati restart, tapi perbaikan config
+# (iptables Dropbear/cron renew/ws.service) tetap dijalankan di bawah.
+SEMUA_ON=0
 if [ -z "$OFF_LIST" ] && [ "$SLOWDNS_BAD" -eq 0 ] && [ "$UDP_CUSTOM_BAD" -eq 0 ]; then
-    echo
-    echo -e "${GREEN}Semua service ON — tidak ada yang perlu diperbaiki.${RESET}"
-    # Mode --auto: semua sudah ON (pulih sendiri / diperbaiki manual) —
-    # hapus jejak gagal lama supaya OFF berikutnya dinotifikasi lagi
-    # sebagai kejadian baru. Tetap tanpa notifikasi.
-    if [ "$AUTO_MODE" -eq 1 ]; then
-        rm -f "$AUTOFIX_STATE" 2>/dev/null || true
-    fi
-    rz_footer
-    exit 0
+    SEMUA_ON=1
 fi
 
 # --- Tahap 3: restart hanya yang OFF, satu per satu ---
+if [ "$SEMUA_ON" -eq 0 ]; then
 echo
 echo "Memperbaiki service yang OFF..."
 
@@ -506,7 +643,7 @@ for svc in $OFF_LIST; do
         continue
     fi
     printf '  %-24s : restart... ' "$svc"
-    if systemctl restart "$svc" 2>/dev/null && _wait_on "$svc"; then
+    if timeout 60 systemctl restart "$svc" 2>/dev/null && _wait_on "$svc"; then
         echo -e "${GREEN}FIXED (ON)${RESET}"
         FIXED=$((FIXED + 1))
         FIXED_LIST="$FIXED_LIST $svc"
@@ -533,7 +670,7 @@ if [ "$SLOWDNS_BAD" -eq 1 ]; then
     else
         if _unit_exists slowdns-1ftunnel; then
             printf '  %-24s : restart slowdns... ' "SLOWDNS (UDP 53)"
-            if systemctl restart slowdns-1ftunnel slowdns-hc-loopback 2>/dev/null && _wait_on slowdns-1ftunnel && _slowdns_on; then
+            if timeout 60 systemctl restart slowdns-1ftunnel slowdns-hc-loopback 2>/dev/null && _wait_on slowdns-1ftunnel && _slowdns_on; then
                 echo -e "${GREEN}FIXED (ON)${RESET}"
                 FIXED=$((FIXED + 1))
                 FIXED_LIST="$FIXED_LIST SLOWDNS"
@@ -585,7 +722,7 @@ if [ "$SLOWDNS_BAD" -eq 1 ]; then
             fi
         elif _svc_on xray; then
             printf '  %-24s : restart xray... ' "SLOWDNS (UDP 53)"
-            if systemctl restart xray 2>/dev/null && _wait_on xray && _slowdns_on; then
+            if timeout 60 systemctl restart xray 2>/dev/null && _wait_on xray && _slowdns_on; then
                 echo -e "${GREEN}FIXED (ON)${RESET}"
                 FIXED=$((FIXED + 1))
                 FIXED_LIST="$FIXED_LIST SLOWDNS"
@@ -618,7 +755,7 @@ if [ "$UDP_CUSTOM_BAD" -eq 1 ]; then
     else
         _udpcustom_ensure_config
         printf '  %-24s : restart... ' "UDP HC (udp-custom)"
-        if systemctl restart udp-custom 2>/dev/null && _wait_on udp-custom; then
+        if timeout 60 systemctl restart udp-custom 2>/dev/null && _wait_on udp-custom; then
             echo -e "${GREEN}FIXED (ON)${RESET}"
             FIXED=$((FIXED + 1))
             FIXED_LIST="$FIXED_LIST udp-custom"
@@ -629,6 +766,23 @@ if [ "$UDP_CUSTOM_BAD" -eq 1 ]; then
             FAILED_LIST="$FAILED_LIST udp-custom"
         fi
     fi
+fi
+
+fi  # SEMUA_ON=0
+
+# Perbaikan config idempotent (juga saat semua service ON).
+_repair_dropbear_iptables
+_repair_cron_renew_pem
+_repair_ws_dead_unit
+
+if [ "$SEMUA_ON" -eq 1 ] && [ "$FIXED" -eq 0 ] && [ "$FAILED" -eq 0 ]; then
+    echo
+    echo -e "${GREEN}Semua service ON — tidak ada yang perlu diperbaiki.${RESET}"
+    if [ "$AUTO_MODE" -eq 1 ]; then
+        rm -f "$AUTOFIX_STATE" 2>/dev/null || true
+    fi
+    rz_footer
+    exit 0
 fi
 
 # --- Ringkasan ---
