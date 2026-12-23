@@ -172,7 +172,7 @@ _nx_banner() {
     _nx_box_row ""
     _nx_box_row "R O O D Y Z A I N"
     _nx_box_row ""
-    _nx_box_row "-  VPN PANEL  |  v1.0.0  -"
+    _nx_box_row "-  VPN TERMINAL  |  v1.0.0  -"
     _nx_box_row ""
     printf '%b│%b%s%b│%b\n' "$BLUE" "$CYAN" "$bot" "$RESET" "$RESET"
 }
