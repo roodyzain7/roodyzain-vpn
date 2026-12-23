@@ -3,13 +3,13 @@
 # Dipakai bila saat install domain SlowDNS dilewati (default slow.<domain>)
 # atau ingin diganti tanpa instal ulang.
 #
-# Desain baru (cara sg1, 11 Des 2026): SlowDNS TIDAK lagi di dalam config
-# Xray (inbound vless-dnstt sudah dihapus — 3 inbound DNSTT tidak bisa
-# berbagi UDP 53). Domain HC tinggal di DUA service systemd:
-#   - slowdns-1ftunnel.service : flag -hc-domain <domain>
+# Domain HC tinggal di DUA service systemd (inbound vless-dnstt
+# 127.0.0.1:5353 di config Xray adalah jalur DNSTT DeemXray terpisah,
+# diatur item ke-4 setnameserver, bukan di sini):
+#   - slowdns-1ftunnel.service : flag -hc-domain <domain> (binary gabungan)
 #   - slowdns-hc-loopback.service : argumen domain di akhir ExecStart
 # Script ini mengganti domain di kedua service, lalu restart keduanya.
-# Domain 1FTunnel (x1ft.<domain> / ns1ft.<domain>) diturunkan dari domain
+# Domain 1FTunnel (x1ft-<domain> / ns1ft-<domain>) diturunkan dari domain
 # UTAMA dan TIDAK ikut diganti di sini.
 #
 # Bila service SlowDNS belum terpasang (instalasi lama / 1FTunnel belum
@@ -47,12 +47,11 @@ valid_domain() {
         && [[ "$d" =~ \.[a-z]{2,}$ ]]
 }
 
-# Ambil domain SlowDNS HC saat ini, langsung dari service dnstt-server
-# (sumber kebenaran — JANGAN pakai fallback hardcode di rzlib bila service
-# tidak ada, karena itu bisa menampilkan domain yang bukan domain live).
+# Ambil domain SlowDNS HC saat ini, langsung dari service SlowDNS
+# (sumber kebenaran; rzlib tidak punya fallback hardcode lagi).
 cur_domain=""
 if [ -f "$SLOWDNS_1FT_SERVICE" ]; then
-    cur_domain="$(sed -nE 's/.*-hc-domain[[:space:]]+([^[:space:]]+).*/\1/p' "$SLOWDNS_1FT_SERVICE" 2>/dev/null | head -1)"
+    cur_domain="$(awk '/^ExecStart=/ { for (i=1;i<=NF;i++) if ($i=="-hc-domain") { print $(i+1); exit } }' "$SLOWDNS_1FT_SERVICE" 2>/dev/null)"
 fi
 
 # Domain bisa diisi lewat argumen: setslowdns slow-id.roodyzain.web.id

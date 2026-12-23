@@ -2,8 +2,7 @@
 # ROODYZAIN — fix: periksa dan perbaiki otomatis service yang OFF.
 #
 # Memeriksa service inti (xray, haproxy, nginx, ssh, dropbear,
-# ws-stunnel, hysteria2, openvpn-server@server, badvpn-udpgw@7100..
-# 7600) plus SLOWDNS (dnstt-server 1FTunnel, UDP 53) dan UDP HC
+# ws-stunnel, hysteria2, openvpn-server@server, badvpn-7100..7600) plus SLOWDNS (binary gabungan, UDP 53) dan UDP HC
 # (udp-custom, hanya bila binary/unitnya ada). Bila semuanya ON, tidak
 # melakukan apa-apa. Bila ada yang OFF, restart HANYA service yang
 # OFF itu lalu cek ulang. Satu-satunya config yang dibuat: config
@@ -79,9 +78,9 @@ SERVICES="xray haproxy nginx ssh dropbear ws-stunnel"
 # ada — dulu hysteria2/openvpn/udpgw yang tidak pernah dipasang
 # dilaporkan OFF/gagal selamanya. fail2ban + cron ikut di sini supaya
 # matinya tidak senyap (brute-force + cron renew/exp berhenti diam).
-# Khusus badvpn-udpgw mode interaktif tetap masuk daftar OFF supaya
+# Khusus badvpn-<port> mode interaktif tetap masuk daftar OFF supaya
 # tawaran install di Tahap 3 jalan; mode --check/--auto dilewati.
-SERVICES_OPSIONAL="hysteria2 openvpn-server@server fail2ban cron badvpn-udpgw@7100 badvpn-udpgw@7200 badvpn-udpgw@7300 badvpn-udpgw@7400 badvpn-udpgw@7500 badvpn-udpgw@7600"
+SERVICES_OPSIONAL="hysteria2 openvpn-server@server fail2ban cron badvpn-7100 badvpn-7200 badvpn-7300 badvpn-7400 badvpn-7500 badvpn-7600"
 
 # --- Helper status ---
 
@@ -284,7 +283,7 @@ _slowdns_install_from_url() {
 }
 
 # Unit systemd ada atau tidak (berlaku untuk unit biasa maupun
-# instance template seperti badvpn-udpgw@7100).
+# unit per port seperti badvpn-7100).
 # (Jangan pakai `systemctl list-unit-files <nama>`: polanya glob, jadi
 # "hysteria2" tidak cocok dengan "hysteria2.service".)
 _unit_exists() {
@@ -516,7 +515,7 @@ done
 for svc in $SERVICES_OPSIONAL; do
     if ! _unit_exists "$svc"; then
         case "$svc" in
-            badvpn-udpgw@*)
+            badvpn-*)
                 # Interaktif: tawarkan install (Tahap 3). Cek/auto: lewati.
                 if [ "$CHECK_ONLY" -eq 0 ] && [ "$AUTO_MODE" -eq 0 ]; then
                     _report_line "$svc" "BELUM TERPASANG (opsional)" "$YELLOW"
@@ -615,7 +614,7 @@ if [ "$AUTO_MODE" -eq 0 ]; then
     UDPGW_MISSING=0
     for svc in $OFF_LIST; do
         case "$svc" in
-            badvpn-udpgw@*) _unit_exists "$svc" || UDPGW_MISSING=1 ;;
+            badvpn-*) _unit_exists "$svc" || UDPGW_MISSING=1 ;;
         esac
     done
     if [ "$UDPGW_MISSING" -eq 1 ] && type udpgw >/dev/null 2>&1; then
@@ -635,7 +634,7 @@ for svc in $OFF_LIST; do
     if ! _unit_exists "$svc"; then
         _report_line "$svc" "MASIH GAGAL (unit belum terpasang)" "$RED"
         case "$svc" in
-            badvpn-udpgw@*) echo "    Pasang dulu dengan: udpgw install" ;;
+            badvpn-*) echo "    Pasang dulu dengan: udpgw install" ;;
             *)              echo "    Unit systemd $svc tidak ditemukan di server ini." ;;
         esac
         FAILED=$((FAILED + 1))

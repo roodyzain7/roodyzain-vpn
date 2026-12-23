@@ -1,7 +1,7 @@
 # SlowDNS cara sg1 — template service + binary bundel + installer otomatis
 
-Desain ini live di VPS 126 sejak 11 Des 2026 (VLESS/VMess/Trojan +
-SSH lewat SlowDNS). Installer otomatisnya ada di
+VLESS/VMess/Trojan + SSH lewat SlowDNS, plus DNSTT DeemXray (VLESS).
+Installer otomatisnya ada di
 `project/install-slowdns-1ftunnel` (FITUR 1, 12 Des 2026) — dipanggil
 setup.sh di akhir instalasi (Section 15b) dan bisa dijalankan ulang
 dari menu Features [16]. Sejak 14 Des 2026 binary-nya dibundel di
@@ -12,29 +12,34 @@ memakai installer ini bila SlowDNS belum terpasang.
 ## Arsitektur
 
 ```
-HP --UDP 53--> dnstt-server (1FTunnel, /root/slowdns-1ftunnel)
-   |- domain HC (slow-...) -----> slowdns Go loopback 127.0.0.1:5301
-   |                                -> sslh 127.0.0.1:2222
-   |- domain x1ft.<domain> ------> -xray-route -> WS 10001/10002/10003
-   '- domain ns1ft.<domain> -----> sslh 127.0.0.1:2222 (SSH)
+HP --UDP 53--> slowdns-roodyzain (binary gabungan HC+1FTunnel+DNSTT)
+   |- domain HC (slow-...) -----> sslh 127.0.0.1:2222
+   |   (loopback HC slowdns Go 127.0.0.1:5301 juga dipasang)
+   |- domain x1ft-<domain> -----> -xray-route -> WS-SlowDNS 10090/10091/10092
+   |- domain dnstt.<domain> ----> Xray vless-dnstt 127.0.0.1:5353
+   '- domain ns1ft-<domain> ----> sslh 127.0.0.1:2222 (SSH)
 
 sslh 127.0.0.1:2222: SSH -> Dropbear 127.0.0.1:2223,
                      non-SSH -> Xray slowdns-mux 127.0.0.1:10089
-Xray: vless-slowdns 10086, vmess-slowdns 10087, trojan-slowdns 10088,
-      slowdns-mux dokodemo-door 10089 (sniffing + routing per protokol)
+Xray: *-slowdns 10086/10087/10088, slowdns-mux 10089,
+      *-ws-slowdns 10090/10091/10092 (tanpa PROXY), vless-dnstt 5353
+      (dnsttSettings.domain disinkronkan installer/setnameserver)
 ```
 
 ## Placeholder di template service
 
 - `__RZ_SLOWDNS_DOMAIN__` — domain HC, mis. `slow-id.roodyzain.web.id`
   (juga disimpan di `/etc/xray/slowdns-domain` oleh setup.sh).
-- `__RZ_DOMAIN__` — domain utama VPS, mis. `id.roodyzain.web.id`.
-  Domain 1FTunnel diturunkan darinya: `x1ft.<domain>`, `ns1ft.<domain>`.
+- `__RZ_DOMAIN__` — domain utama VPS, mis. `id.roodyzain.web.id`
+  (placeholder di template; installer mengganti penuh jadi bentuk
+  strip `x1ft-<domain>` / `ns1ft-<domain>`).
+- `__RZ_DNSTT_DOMAIN__` — domain DNSTT DeemXray, mis. `dnstt.<domain>`
+  (juga disimpan di `/etc/xray/dnstt-domain`).
 
 ## Binary — dibundel di repo sebagai base64 (keputusan pemilik 14 Des 2026)
 
 Mengikuti pola binary Xray custom (`fodder/xray/xray-dnstt.b64.part*`):
-kedua binary dipecah jadi bagian base64 di folder ini, installer
+ketiga binary dipecah jadi bagian base64 di folder ini, installer
 merangkainya bila binary belum ada dan memverifikasi SHA-256 sebelum
 memakai. setup.sh Section 15b menyalin template + bagian bundel ke
 `/usr/share/roodyzain/slowdns-1ftunnel/` supaya `fix` / menu
@@ -46,9 +51,14 @@ Features [16] bisa memasang ulang tanpa repo lokal.
 - `slowdns` (Go, HC loopback):
   `slowdns.b64.part00` -> `/root/slowdns/slowdns`.
   SHA-256: `4a455c89e219cc7d045beaf425f3870a023056bbe593aeb9be55f2f2948f98b7`.
-- Salin manual kedua binary ke path tujuan tetap bisa (cadangan bila
-  bagian bundel tidak ada) — SHA-256 keduanya tetap diverifikasi,
-  binary yang tidak cocok ditolak.
+- `slowdns-roodyzain` (binary gabungan pemegang UDP 53):
+  `slowdns-roodyzain.b64.part00`–`part13` ->
+  `/root/slowdns-1ftunnel/slowdns-roodyzain`. SHA-256 dicatat +
+  diverifikasi installer (GABUNG_SHA256 di install-slowdns-1ftunnel).
+- Salin manual binary ke path tujuan tetap bisa (cadangan bila
+  bagian bundel tidak ada) — SHA-256 semuanya tetap diverifikasi,
+  binary yang tidak cocok ditolak. Keypair setengah ada tidak
+  ditimpa installer; server.key mode 600.
 - Keypair FRESH per VPS (jangan salin private key dari VPS lain):
   `dnstt-server -gen-key -privkey-file server.key -pubkey-file server.pub`
   untuk 1FTunnel, dan cara yang sama untuk slowdns HC (keypair terpisah).
@@ -66,11 +76,11 @@ Features [16] bisa memasang ulang tanpa repo lokal.
 4. Salin kedua service dari folder ini ke
    `/etc/systemd/system/`, ganti placeholder, `daemon-reload`,
    `enable --now` keduanya.
-5. Record DNS: NS `<hc-domain>` -> `<domain-utama>`,
-   NS `x1ft.<domain>` -> `<domain-utama>`,
-   NS `ns1ft.<domain>` -> `<domain-utama>`.
-6. `setslowdns` mengganti domain HC di kedua service (bukan di
-   config Xray lagi).
+5. Record DNS: NS `<hc-domain>`, NS `x1ft-<domain>`,
+   NS `ns1ft-<domain>`, NS `<dnstt-domain>` -> `<domain-utama>`.
+6. `setslowdns` mengganti domain HC; `setnameserver` mengganti
+   keempat nameserver (HC/x1ft/ns1ft/dnstt) + sinkron
+   dnsttSettings.domain config Xray.
 
 ## Yang sudah selesai
 

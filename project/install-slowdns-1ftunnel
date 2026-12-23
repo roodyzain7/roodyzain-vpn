@@ -7,12 +7,14 @@
 # komponen ini sama sekali (hanya template service di
 # fodder/slowdns-1ftunnel/ + README manual). Script ini menutup gap itu.
 #
-# Arsitektur (live di sg1 / 126 / 182 sejak 11 Des 2026):
-#   HP --UDP 53--> dnstt-server (1FTunnel, /root/slowdns-1ftunnel)
-#      |- domain HC (slow-...) -----> slowdns Go 127.0.0.1:5301
-#      |                                -> sslh 127.0.0.1:2222
-#      |- domain x1ft.<domain> ------> -xray-route -> WS-SlowDNS 10090/10091/10092 (tanpa PROXY)
-#      '- domain ns1ft.<domain> -----> sslh 127.0.0.1:2222 (SSH)
+# Arsitektur:
+#   HP --UDP 53--> slowdns-roodyzain (binary gabungan HC+1FTunnel+DNSTT)
+#      |- domain HC (slow-...) -----> sslh 127.0.0.1:2222
+#      |   (loopback HC slowdns Go 127.0.0.1:5301 juga dipasang)
+#      |- domain x1ft-<domain> -----> -xray-route -> WS-SlowDNS 10090/10091/10092 (tanpa PROXY)
+#      |- domain dnstt.<domain> ----> Xray vless-dnstt 127.0.0.1:5353
+#      |   (dnsttSettings.domain config Xray disinkronkan ke domain ini)
+#      '- domain ns1ft-<domain> ----> sslh 127.0.0.1:2222 (SSH)
 #   sslh 127.0.0.1:2222: SSH -> Dropbear 127.0.0.1:2223,
 #                        non-SSH -> Xray slowdns-mux 127.0.0.1:10089
 #   Xray: vless/vmess/trojan-slowdns (10086/10087/10088) + slowdns-mux
@@ -44,7 +46,9 @@
 # SlowDNS bisa dipasang belakangan lewat menu Features [16].
 # Keypair FRESH per VPS (dnstt-server -gen-key + slowdns -gen-key,
 # masing-masing dengan -privkey-file server.key -pubkey-file server.pub);
-# keypair yang sudah ada TIDAK dibuat ulang (pasang ulang aman).
+# keypair lengkap yang sudah ada TIDAK dibuat ulang (pasang ulang
+# aman); keypair SETENGAH ada (key tanpa pub / sebaliknya) TIDAK
+# ditimpa — installer berhenti jujur. server.key selalu mode 600.
 # Public key dibaca dari file .pub — JANGAN hardcode, JANGAN baca .key.
 #
 # Keputusan bind UDP 53: template memakai -udp 0.0.0.0:53 dan itu yang
@@ -144,6 +148,19 @@ _rz_ss_udp53() {
     ss -uln 2>/dev/null | grep -q ":53 "
 }
 
+# _rz_ss_listen <tcp|udp> <port> — 0 bila ada yang listen di port itu.
+_rz_ss_listen() {
+    if [ "$TEST_MODE" = "1" ]; then
+        echo "[TEST] cek listen $1/$2 dilewati"
+        return 0
+    fi
+    if [ "$1" = "udp" ]; then
+        ss -uln 2>/dev/null | awk -v p=":$2" 'NR>1 && $4 ~ p"$" {f=1} END{exit !f}'
+    else
+        ss -tln 2>/dev/null | awk -v p=":$2" 'NR>1 && $4 ~ p"$" {f=1} END{exit !f}'
+    fi
+}
+
 # Validasi format domain (sama seperti setslowdns/setnameserver).
 valid_domain() {
     local d="$1"
@@ -232,8 +249,16 @@ rakit_binary_bundle() {
 buat_keypair() {
     local bin="$1" dir="$2" nama="$3"
     if [ -s "$dir/server.key" ] && [ -s "$dir/server.pub" ]; then
+        chmod 600 "$dir/server.key" 2>/dev/null || true
         echo "  Keypair $nama sudah ada, tidak dibuat ulang."
         return 0
+    fi
+    if [ -e "$dir/server.key" ] || [ -e "$dir/server.pub" ]; then
+        echo -e "${RED}GAGAL: keypair $nama SETENGAH ada di $dir (server.key/server.pub tidak lengkap).${RESET}"
+        echo "  Tidak ditimpa supaya public key yang sudah dibagikan tidak berubah diam-diam."
+        echo "  Periksa/pulihkan pasangan keypair itu manual, atau hapus KEDUANYA"
+        echo "  (public key baru harus dibagikan ulang ke klien), lalu jalankan ulang."
+        return 1
     fi
     echo "  Membuat keypair fresh $nama ..."
     mkdir -p "$dir"
@@ -249,6 +274,7 @@ buat_keypair() {
         echo "  Periksa cara -gen-key binary ini, lalu jalankan ulang installer."
         return 1
     fi
+    chmod 600 "$dir/server.key" || { echo -e "${RED}GAGAL chmod 600 $dir/server.key.${RESET}"; return 1; }
     echo -e "  Keypair $nama baru dibuat. ${GREEN}Public key:${RESET} $(cat "$dir/server.pub" 2>/dev/null)"
     return 0
 }
@@ -257,10 +283,10 @@ buat_keypair() {
 # 2222 harus bebas untuk sslh; Dropbear pindah ke 2223.
 pindah_dropbear() {
     if [ ! -f "$DROPBEAR_DEFAULT" ]; then
-        echo -e "${YELLOW}PERINGATAN: $DROPBEAR_DEFAULT tidak ditemukan — pemindahan port Dropbear dilewati.${RESET}"
-        echo "  Pastikan Dropbear mendengar di 127.0.0.1:2223 (target sslh --ssh),"
-        echo "  kalau tidak SSH lewat SlowDNS tidak jalan."
-        return 0
+        echo -e "${RED}GAGAL: $DROPBEAR_DEFAULT tidak ditemukan — Dropbear belum terpasang/terkonfigurasi.${RESET}"
+        echo "  sslh mengarah SSH ke 127.0.0.1:2223; tanpa Dropbear di sana SSH lewat SlowDNS mati."
+        echo "  Pasang Dropbear dulu (setup.sh), lalu jalankan ulang installer ini."
+        return 1
     fi
     if grep -q "127\.0\.0\.1:2223" "$DROPBEAR_DEFAULT" \
         && ! grep -q "127\.0\.0\.1:2222" "$DROPBEAR_DEFAULT"; then
@@ -268,10 +294,10 @@ pindah_dropbear() {
         return 0
     fi
     if ! grep -q "127\.0\.0\.1:2222" "$DROPBEAR_DEFAULT"; then
-        echo -e "${YELLOW}PERINGATAN: pola '-p 127.0.0.1:2222' tidak ditemukan di $DROPBEAR_DEFAULT.${RESET}"
-        echo "  Pemindahan Dropbear dilewati — cek manual port internal Dropbear"
-        echo "  (sslh mengarah ke 127.0.0.1:2223)."
-        return 0
+        echo -e "${RED}GAGAL: pola '-p 127.0.0.1:2222' tidak ditemukan di $DROPBEAR_DEFAULT.${RESET}"
+        echo "  Port internal Dropbear tidak bisa dipastikan 2223 (target sslh --ssh)."
+        echo "  Cek manual $DROPBEAR_DEFAULT, set '-p 127.0.0.1:2223', lalu jalankan ulang."
+        return 1
     fi
     if [ ! -f "${DROPBEAR_DEFAULT}.bak-install-slowdns" ]; then
         cp "$DROPBEAR_DEFAULT" "${DROPBEAR_DEFAULT}.bak-install-slowdns" \
@@ -558,7 +584,7 @@ lb = text.find("[", mi)
 if mi < 0 or lb < 0:
     print("array inbounds tidak ditemukan", file=sys.stderr); sys.exit(2)
 new = text[:lb + 1] + "\n" + ",\n".join(blocks) + "," + text[lb + 1:]
-stripped = "\n".join(ln for ln in new.splitlines()
+stripped = "\n".join(ln for ln in new.replace("// __RZ_CLIENTS__", "").splitlines()
                      if not ln.strip().startswith("//"))
 try:
     json.loads(stripped)
@@ -589,6 +615,30 @@ if [ "$_rc_inbound" = "0" ]; then
     fi
 elif [ "$_rc_inbound" != "1" ]; then
     echo -e "${RED}GAGAL memastikan inbound *-ws-slowdns di $XRAY_CONFIG.${RESET}"
+    exit 1
+fi
+
+# Sinkron dnsttSettings.domain config Xray dengan domain DNSTT
+# (ganti domain DNSTT tanpa ini = DeemXray ditolak Xray diam-diam).
+echo "Menyinkronkan dnsttSettings.domain ke $DNSTT_DOMAIN ..."
+if type rz_sync_dnstt_domain >/dev/null 2>&1; then
+    rz_sync_dnstt_domain "$DNSTT_DOMAIN" "$XRAY_CONFIG"
+    case $? in
+        0)
+            if ! _rz_systemctl restart xray 2>/dev/null; then
+                echo -e "${RED}GAGAL restart xray sesudah sinkron dnsttSettings.domain.${RESET}"
+                exit 1
+            fi
+            echo "  dnsttSettings.domain diperbarui + xray direstart."
+            ;;
+        1) echo "  dnsttSettings.domain sudah $DNSTT_DOMAIN." ;;
+        *)
+            echo -e "${RED}GAGAL menyinkronkan dnsttSettings.domain di $XRAY_CONFIG (inbound vless-dnstt/dnsttSettings tidak ada).${RESET}"
+            exit 1
+            ;;
+    esac
+else
+    echo -e "${RED}GAGAL: rzlib lama tanpa rz_sync_dnstt_domain — perbarui script dulu (selfupdate).${RESET}"
     exit 1
 fi
 
@@ -665,6 +715,15 @@ fi
 if ! _rz_ss_udp53; then
     GAGAL_VERIFIKASI="${GAGAL_VERIFIKASI}\n  - UDP 53 TIDAK mendengarkan (cek: ss -uln | grep 53 — mungkin systemd-resolved masih pegang 53)"
 fi
+# Port jalur SlowDNS wajib listen: 5301/udp loopback HC, 2222/tcp
+# sslh, 2223/tcp Dropbear, 10089-10092/tcp mux+WS-SlowDNS Xray,
+# 5353/udp vless-dnstt Xray.
+for _lp in "udp 5301" "tcp 2222" "tcp 2223" "tcp 10089" "tcp 10090" "tcp 10091" "tcp 10092" "udp 5353"; do
+    set -- $_lp
+    if ! _rz_ss_listen "$1" "$2"; then
+        GAGAL_VERIFIKASI="${GAGAL_VERIFIKASI}\n  - $1/$2 TIDAK mendengarkan (cek: ss -tuln | grep :$2)"
+    fi
+done
 for tag in vless-slowdns vmess-slowdns trojan-slowdns vless-ws-slowdns vmess-ws-slowdns trojan-ws-slowdns slowdns-mux vless-dnstt; do
     if type rz_xray_has_tag >/dev/null 2>&1; then
         RZ_XRAY_CONFIG="$XRAY_CONFIG" rz_xray_has_tag "$tag" || \
@@ -707,7 +766,7 @@ echo "    NS $NS1FT_DOMAIN -> $DOMAIN"
 echo "  Kalau belum, SlowDNS tidak akan konek dari HP."
 echo
 echo "  Ganti domain HC belakangan : setslowdns"
-echo "  Ganti ketiga nameserver    : setnameserver"
+echo "  Ganti keempat nameserver   : setnameserver"
 echo "  Tuning buffer UDP (RTO)   : tuneslowdns"
 rz_footer
 exit 0

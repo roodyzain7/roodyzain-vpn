@@ -1,19 +1,25 @@
 #!/bin/bash
 # ROODYZAIN — backup: backup & restore konfigurasi via tar.
 # Backup: tar czf /root/roodyzain-backup-YYYYMMDD-HHMM.tar.gz berisi
-#   /etc/xray, config+sertifikat HAProxy, config Nginx, unit systemd
-#   ROODYZAIN, /etc/default/dropbear+sslh, fail2ban, cron ROODYZAIN,
-#   keypair SlowDNS (/root/slowdns*), config hysteria2/openvpn/
-#   udp-custom (bila ada; yang tidak ada dilewati dengan peringatan).
-#   Audit 23 Des 2026: dulu hanya 3 path — restore kehilangan cert,
-#   unit, dan public key SlowDNS (klien lama tidak bisa connect).
-#   File backup mode 600 (berisi password akun + private key).
-# Restore: pilih file backup di /root, ekstrak ke /, lalu restart
-#   xray + haproxy + nginx.
+#   /etc/xray, akun SSH (/etc/passwd+shadow+group+gshadow), .acme.sh,
+#   config+sertifikat HAProxy, config Nginx, banner Dropbear,
+#   sshd_config(+d), sysctl ROODYZAIN, aturan iptables tersimpan,
+#   SEMUA unit systemd ROODYZAIN (termasuk badvpn-7100..7600),
+#   /etc/default/dropbear+sslh, fail2ban, cron ROODYZAIN, keypair
+#   SlowDNS (/root/slowdns*), config hysteria2/openvpn/udp-custom
+#   (bila ada; yang tidak ada dilewati dengan peringatan). Symlink/
+#   hardlink di-dereference saat backup supaya arsip tidak memuat
+#   link (restore menolak link). File backup mode 600.
+# Restore: validasi arsip (tolak path absolut/../, symlink, hardlink,
+#   setuid/setgid, device/fifo) -> ekstrak ke staging + validasi isi
+#   -> backup keadaan sekarang dulu (pre-restore) -> salin ke / ->
+#   daemon-reload + sysctl + iptables-restore -> enable+restart+
+#   verifikasi SEMUA service ROODYZAIN yang unitnya ada.
 # Kirim ke Telegram (`backup send-telegram`, cron Minggu 03:30):
-#   cari backup terbaru di /root, buat salinan kirim yang
-#   MENGECUALIKAN telegram.conf (berisi TOKEN BOT — tidak boleh
-#   keluar dari VPS), lalu kirim sebagai dokumen via Bot API
+#   cari backup terbaru di /root, buat salinan kirim TANPA
+#   telegram.conf (TOKEN BOT), SEMUA private key (*.key, *.pem,
+#   key.pem, ta.key, pki/private), shadow/gshadow, dan .acme.sh —
+#   tidak boleh keluar dari VPS — lalu kirim sebagai dokumen via Bot API
 #   sendDocument (rz_tg_send_document di rzlib). Bila Telegram belum
 #   dikonfigurasi, pengiriman dilewati (exit 0) dan backup lokal
 #   tetap ada. Bila pengiriman gagal, backup lokal TIDAK dihapus.
@@ -72,27 +78,69 @@ RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
 # Batas ukuran file kirim Telegram: Bot API sendDocument maks 50 MB,
 # dipakai 49 MB (51380224 byte) supaya ada margin.
 RZ_TG_MAX_FILE_BYTES=51380224
+# Akar restore (default /; override hanya untuk tes mock).
+RZ_RESTORE_ROOT="${RZ_RESTORE_ROOT:-/}"
+# Semua service ROODYZAIN: restore/features restart+enable+verifikasi
+# yang unitnya ada. BadVPN satu skema: badvpn-<port> 7100..7600.
+RZ_ALL_SERVICES="xray haproxy nginx ssh dropbear ws-stunnel ws sslh slowdns-1ftunnel slowdns-hc-loopback hysteria2 udp-custom openvpn-server@server fail2ban cron badvpn-7100 badvpn-7200 badvpn-7300 badvpn-7400 badvpn-7500 badvpn-7600"
+
+# validasi_arsip <tar.gz> — 0 bila aman diekstrak: tanpa path
+# absolut/../, symlink, hardlink, setuid/setgid, device, fifo.
+validasi_arsip() {
+    local file="$1" listing
+    listing="$(tar tzvf "$file" 2>/dev/null)" || return 1
+    [ -n "$listing" ] || return 1
+    # Tipe entri: hanya file biasa (-) dan direktori (d).
+    if printf '%s\n' "$listing" | grep -qvE '^[-d]'; then
+        echo -e "${RED}Arsip ditolak: berisi symlink/hardlink/device/fifo.${RESET}" >&2
+        return 1
+    fi
+    # setuid/setgid pada posisi exec pemilik/grup.
+    if printf '%s\n' "$listing" | grep -qE '^[-d][rwx-]{2}[sS]|^[-d][rwx-]{5}[sS]'; then
+        echo -e "${RED}Arsip ditolak: berisi file setuid/setgid.${RESET}" >&2
+        return 1
+    fi
+    if tar tzf "$file" 2>/dev/null | grep -qE '^/|(^|/)\.\.(/|$)'; then
+        echo -e "${RED}Arsip ditolak: berisi path absolut/../.${RESET}" >&2
+        return 1
+    fi
+    return 0
+}
 
 do_backup() {
     local stamp file targets=() paths=()
     stamp="$(date +%Y%m%d-%H%M)"
     file="$RZ_BACKUP_DIR/roodyzain-backup-${stamp}.tar.gz"
     # RZ_BACKUP_PATHS (dipisah spasi) hanya untuk pengujian; default
-    # tiga sumber di bawah.
+    # daftar lengkap di bawah.
     if [ -n "${RZ_BACKUP_PATHS:-}" ]; then
         read -ra paths <<< "$RZ_BACKUP_PATHS"
     else
         paths=(/etc/xray
+               /etc/passwd /etc/shadow /etc/group /etc/gshadow
+               /root/.acme.sh
                /etc/haproxy/haproxy.cfg /etc/haproxy/roodyzain.pem
                /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key
                /etc/nginx/nginx.conf /etc/nginx/conf.d/xray.conf
+               /etc/dropbear/banner /etc/default/dropbear /etc/default/sslh
+               /etc/ssh/sshd_config /etc/ssh/sshd_config.d
+               /etc/sysctl.d/99-roodyzain-bbr.conf /etc/sysctl.d/dnstt.conf
+               /etc/sysctl.d/99-roodyzain.conf
+               /etc/sysctl.d/zz-roodyzain-udp-buffer.conf
+               /etc/iptables/rules.v4 /etc/iptables/rules.v6
                /etc/systemd/system/xray.service
                /etc/systemd/system/ws-stunnel.service
+               /etc/systemd/system/ws.service
                /etc/systemd/system/slowdns-1ftunnel.service
                /etc/systemd/system/slowdns-hc-loopback.service
                /etc/systemd/system/hysteria2.service
                /etc/systemd/system/udp-custom.service
-               /etc/default/dropbear /etc/default/sslh
+               /etc/systemd/system/badvpn-7100.service
+               /etc/systemd/system/badvpn-7200.service
+               /etc/systemd/system/badvpn-7300.service
+               /etc/systemd/system/badvpn-7400.service
+               /etc/systemd/system/badvpn-7500.service
+               /etc/systemd/system/badvpn-7600.service
                /etc/fail2ban/jail.local
                /etc/cron.d/roodyzain /etc/cron.d/roodyzain-guard
                /root/slowdns /root/slowdns-1ftunnel
@@ -112,7 +160,7 @@ do_backup() {
     # Tulis ke .tmp lalu mv: send-telegram tidak pernah memilih
     # tarball setengah jadi. umask 077 + chmod 600: isi backup
     # password akun + private key, tidak boleh terbaca user lain.
-    if (umask 077; tar czf "$file.tmp" "${targets[@]}" 2>/dev/null) \
+    if (umask 077; tar --dereference -czf "$file.tmp" "${targets[@]}" 2>/dev/null) \
         && chmod 600 "$file.tmp" && mv "$file.tmp" "$file"; then
         echo -e "${GREEN}Backup tersimpan: $file${RESET}"
         ls -lh "$file"
@@ -149,34 +197,111 @@ do_restore() {
     local file="${files[$((pil - 1))]}"
     read -r -p "Restore akan MENIMPA konfigurasi saat ini dari '$file'. Lanjut? [y/N]: " confirm
     [[ "$confirm" =~ ^[yY]$ ]] || { echo "Dibatalkan."; return 0; }
-    # Tolak tarball berisi path absolut/../ (backup dari sumber lain
-    # tidak boleh menulis di luar root restore).
-    if tar tzf "$file" 2>/dev/null | grep -qE '^/|(^|/)\.\.(/|$)'; then
-        echo -e "${RED}Backup ditolak: berisi path absolut/../ yang berbahaya.${RESET}"
+
+    # 1) Validasi arsip SEBELUM menyentuh sistem.
+    validasi_arsip "$file" || return 1
+
+    # 2) Ekstrak ke staging + validasi isi.
+    local staging
+    staging="$(mktemp -d /tmp/roodyzain-restore.XXXXXX)" || return 1
+    # shellcheck disable=SC2064
+    trap "rm -rf '$staging'" RETURN
+    if ! tar xzf "$file" -C "$staging" --no-same-owner 2>/dev/null; then
+        echo -e "${RED}Gagal mengekstrak backup ke staging.${RESET}"
         return 1
     fi
-    if tar xzf "$file" -C / 2>/dev/null; then
-        echo -e "${GREEN}File backup diekstrak.${RESET}"
+    if [ -n "$(find "$staging" -type l -print -quit 2>/dev/null)" ]; then
+        echo -e "${RED}Restore ditolak: staging berisi symlink.${RESET}"
+        return 1
+    fi
+    if [ -f "$staging/etc/xray/config.json" ]; then
+        if ! python3 - "$staging/etc/xray/config.json" <<'PYEOF'
+import json, sys
+text = open(sys.argv[1]).read()
+stripped = "\n".join(ln for ln in text.replace("// __RZ_CLIENTS__", "").splitlines()
+                     if not ln.strip().startswith("//"))
+json.loads(stripped)
+PYEOF
+        then
+            echo -e "${RED}Restore ditolak: config Xray di backup bukan JSON valid.${RESET}"
+            return 1
+        fi
+    fi
+    if [ -f "$staging/etc/passwd" ] && ! grep -q '^root:' "$staging/etc/passwd"; then
+        echo -e "${RED}Restore ditolak: /etc/passwd di backup tidak memuat root.${RESET}"
+        return 1
+    fi
+    if [ -f "$staging/etc/shadow" ] && ! grep -q '^root:' "$staging/etc/shadow"; then
+        echo -e "${RED}Restore ditolak: /etc/shadow di backup tidak memuat root.${RESET}"
+        return 1
+    fi
+
+    # 3) Backup keadaan sekarang dulu (yang akan ditimpa).
+    local stamp pre targets=() top
+    stamp="$(date +%Y%m%d-%H%M%S)"
+    pre="$RZ_BACKUP_DIR/roodyzain-pre-restore-${stamp}.tar.gz"
+    # Backup per entri tingkat-2 (etc/xray, root/.acme.sh, dst).
+    while IFS= read -r top; do
+        [ -e "$RZ_RESTORE_ROOT/$top" ] && targets+=("$top")
+    done < <(cd "$staging" && find . -mindepth 2 -maxdepth 2 | sed 's|^\./||' | sort -u)
+    if [ "${#targets[@]}" -gt 0 ]; then
+        if ! (umask 077; tar --dereference -czf "$pre.tmp" -C "$RZ_RESTORE_ROOT" "${targets[@]}" 2>/dev/null) \
+            || ! chmod 600 "$pre.tmp" || ! mv "$pre.tmp" "$pre"; then
+            rm -f "$pre.tmp"
+            echo -e "${RED}Gagal membuat backup pre-restore — restore dibatalkan.${RESET}"
+            return 1
+        fi
+        echo "Backup keadaan sekarang: $pre"
     else
-        echo -e "${RED}Gagal mengekstrak backup.${RESET}"
+        pre="(tidak ada file lama yang ditimpa)"
+        echo "Tidak ada file lama yang ditimpa — backup pre-restore tidak dibuat."
+    fi
+
+    # 4) Salin staging ke akar restore (merge: file yang tidak ada di
+    # backup tidak dihapus).
+    mkdir -p "$RZ_RESTORE_ROOT"
+    if ! cp -a "$staging/." "$RZ_RESTORE_ROOT/" 2>/dev/null; then
+        echo -e "${RED}Gagal menyalin hasil restore ke $RZ_RESTORE_ROOT (backup pre-restore: $pre).${RESET}"
         return 1
     fi
-    # Unit systemd ikut ter-restore -> daemon-reload dulu.
+    echo -e "${GREEN}File backup terpasang.${RESET}"
+
+    # 5) Terapkan sysctl + iptables tersimpan bila ikut ter-restore.
+    if ls "$RZ_RESTORE_ROOT"/etc/sysctl.d/*roodyzain* "$RZ_RESTORE_ROOT"/etc/sysctl.d/dnstt.conf >/dev/null 2>&1; then
+        timeout 60 sysctl --system >/dev/null 2>&1 \
+            || echo -e "${YELLOW}Peringatan: sysctl --system gagal — nilai sysctl belum tentu terpakai.${RESET}"
+    fi
+    if [ -f "$RZ_RESTORE_ROOT/etc/iptables/rules.v4" ] && command -v iptables-restore >/dev/null 2>&1; then
+        timeout 60 iptables-restore < "$RZ_RESTORE_ROOT/etc/iptables/rules.v4" 2>/dev/null \
+            || echo -e "${YELLOW}Peringatan: iptables-restore rules.v4 gagal.${RESET}"
+    fi
+    if [ -f "$RZ_RESTORE_ROOT/etc/iptables/rules.v6" ] && command -v ip6tables-restore >/dev/null 2>&1; then
+        timeout 60 ip6tables-restore < "$RZ_RESTORE_ROOT/etc/iptables/rules.v6" 2>/dev/null \
+            || echo -e "${YELLOW}Peringatan: ip6tables-restore rules.v6 gagal.${RESET}"
+    fi
+
+    # 6) daemon-reload + enable + restart + verifikasi SEMUA service
+    # ROODYZAIN yang unitnya ada.
     timeout 60 systemctl daemon-reload 2>/dev/null || true
-    local gagal=0
-    for svc in xray haproxy nginx; do
-        if timeout 60 systemctl restart "$svc" 2>/dev/null; then
-            echo -e "$svc: ${GREEN}OK${RESET}"
+    local gagal=0 svc
+    for svc in $RZ_ALL_SERVICES; do
+        timeout 60 systemctl cat "$svc" >/dev/null 2>&1 || continue
+        if ! timeout 60 systemctl enable "$svc" >/dev/null 2>&1; then
+            echo -e "$svc: ${RED}GAGAL enable${RESET}"; gagal=1; continue
+        fi
+        if timeout 60 systemctl restart "$svc" 2>/dev/null \
+            && timeout 60 systemctl is-active --quiet "$svc" 2>/dev/null; then
+            echo -e "$svc: ${GREEN}OK (enable+restart+aktif)${RESET}"
         else
-            echo -e "$svc: ${RED}GAGAL restart${RESET}"
+            echo -e "$svc: ${RED}GAGAL restart/tidak aktif${RESET}"
             gagal=1
         fi
     done
     if [ "$gagal" -eq 1 ]; then
-        echo -e "${RED}Restore file selesai, tapi ada service GAGAL restart — cek journalctl di atas.${RESET}"
+        echo -e "${RED}Restore file selesai, tapi ada service GAGAL — cek journalctl. Backup pre-restore: $pre${RESET}"
         return 1
     fi
-    echo -e "${GREEN}Restore selesai.${RESET}"
+    echo -e "${GREEN}Restore selesai (backup pre-restore: $pre).${RESET}"
     return 0
 }
 
@@ -230,18 +355,24 @@ do_send_telegram() {
         return 1
     }
     trap 'rm -rf "$tmpdir"' RETURN
-    if ! tar xzf "$file" -C "$tmpdir" 2>/dev/null; then
+    if ! validasi_arsip "$file"; then
+        echo -e "${RED}Backup tidak aman diekstrak — pengiriman dibatalkan.${RESET}"
+        return 1
+    fi
+    if ! tar xzf "$file" -C "$tmpdir" --no-same-owner 2>/dev/null; then
         echo -e "${RED}Gagal membaca backup untuk disiapkan.${RESET}"
         return 1
     fi
-    # HAPUS config Telegram dari salinan kirim — di dalamnya ada TOKEN
-    # BOT. Hapus semua file bernama telegram.conf di mana pun letaknya.
-    find "$tmpdir" -name 'telegram.conf' -delete 2>/dev/null
-    # Private key juga tidak keluar VPS lewat Telegram (backup lokal
-    # tetap lengkap; cert bisa diterbitkan ulang acme.sh, keypair
-    # SlowDNS dibuat ulang + pubkey baru dibagikan ke klien).
-    find "$tmpdir" \( -name 'server.key' -o -name 'roodyzain.key' \
-        -o -name 'roodyzain.pem' \) -delete 2>/dev/null
+    # HAPUS dari salinan kirim: telegram.conf (TOKEN BOT), SEMUA
+    # private key (*.key termasuk server.key/ta.key, *.pem termasuk
+    # key.pem/roodyzain.pem, isi pki/private OpenVPN), hash password
+    # (shadow/gshadow), dan seluruh .acme.sh (account key + cert key).
+    # Backup lokal tetap lengkap.
+    find "$tmpdir" -type d -name '.acme.sh' -prune -exec rm -rf {} + 2>/dev/null
+    find "$tmpdir" -type d -path '*/pki/private' -prune -exec rm -rf {} + 2>/dev/null
+    find "$tmpdir" \( -name 'telegram.conf' -o -name '*.key' -o -name '*.key.*' \
+        -o -name '*.pem' -o -name 'ta.key' -o -name 'shadow' \
+        -o -name 'gshadow' \) -delete 2>/dev/null
     # Bangun ulang tarball kirim dari isi hasil ekstrak (jalur
     # etc/... dipertahankan supaya restore tetap bisa ekstrak ke /).
     mapfile -t tops < <(tar tzf "$file" 2>/dev/null | cut -d/ -f1 | sort -u)
@@ -254,10 +385,10 @@ do_send_telegram() {
         echo -e "${RED}Gagal membuat salinan kirim.${RESET}"
         return 1
     fi
-    # VERIFIKASI: salinan kirim TIDAK BOLEH berisi telegram.conf.
-    # Bila masih ada, batalkan — jangan kirim apa pun.
-    if tar tzf "$sendfile" 2>/dev/null | grep -qE 'telegram\.conf|server\.key|roodyzain\.(key|pem)$'; then
-        echo -e "${RED}BATAL: salinan kirim masih berisi telegram.conf/private key — tidak dikirim.${RESET}"
+    # VERIFIKASI luas: salinan kirim tidak boleh berisi satu pun pola
+    # rahasia di atas. Bila masih ada, batalkan — jangan kirim apa pun.
+    if tar tzf "$sendfile" 2>/dev/null | grep -qiE '(^|/)telegram\.conf$|\.key($|\.)|\.pem$|(^|/)ta\.key$|pki/private|(^|/)(shadow|gshadow)$|(^|/)\.acme\.sh(/|$)'; then
+        echo -e "${RED}BATAL: salinan kirim masih berisi telegram.conf/private key/shadow/.acme.sh — tidak dikirim.${RESET}"
         return 1
     fi
     # Caption: tanggal + jumlah akun (baris ### di DB) + ukuran file.
