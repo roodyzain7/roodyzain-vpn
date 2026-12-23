@@ -87,7 +87,7 @@ write_unit() {
         rm -f "$tmp"
         echo "Unit ditulis: $UNIT"
     fi
-    have_systemd && systemctl daemon-reload >/dev/null 2>&1
+    have_systemd && timeout 60 systemctl daemon-reload >/dev/null 2>&1
     return 0
 }
 
@@ -234,7 +234,7 @@ start_ports() {
     fi
     local p fail=0 started=""
     for p in $UDPGW_PORTS; do
-        if systemctl enable --now "${UDPGW_NAME}@${p}.service" >/dev/null 2>&1; then
+        if timeout 60 systemctl enable --now "${UDPGW_NAME}@${p}.service" >/dev/null 2>&1; then
             started="$started $p"
         else
             echo -e "${RED}Port $p gagal dihidupkan.${RESET}"
@@ -257,9 +257,9 @@ manage_ports() {
     fi
     for p in $UDPGW_PORTS; do
         case "$action" in
-            start)   systemctl enable --now "${UDPGW_NAME}@${p}.service" >/dev/null 2>&1 ;;
-            stop)    systemctl disable --now "${UDPGW_NAME}@${p}.service" >/dev/null 2>&1 ;;
-            restart) systemctl restart "${UDPGW_NAME}@${p}.service" >/dev/null 2>&1 ;;
+            start)   timeout 60 systemctl enable --now "${UDPGW_NAME}@${p}.service" >/dev/null 2>&1 ;;
+            stop)    timeout 60 systemctl disable --now "${UDPGW_NAME}@${p}.service" >/dev/null 2>&1 ;;
+            restart) timeout 60 systemctl restart "${UDPGW_NAME}@${p}.service" >/dev/null 2>&1 ;;
         esac
         if [ $? -ne 0 ]; then
             echo -e "${RED}Port $p: $action gagal.${RESET}"

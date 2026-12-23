@@ -64,7 +64,7 @@ warp_install_wgcf() {
     url="https://github.com/ViRb3/wgcf/releases/download/v${WGCF_VERSION}/wgcf_${WGCF_VERSION}_linux_${arch}"
     tmp="$(mktemp)"
     echo "Mengunduh wgcf ${WGCF_VERSION} (${arch})..."
-    if ! curl -fsSL --max-time 120 -o "$tmp" "$url"; then
+    if ! curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 120 -o "$tmp" "$url"; then
         rm -f "$tmp"
         echo -e "${RED}Gagal mengunduh wgcf dari GitHub.${RESET}"
         return 1
@@ -325,7 +325,7 @@ warp_restart_xray() {
             return 1
         fi
     fi
-    if systemctl restart xray 2>/dev/null; then
+    if timeout 60 systemctl restart xray 2>/dev/null; then
         sleep 2
         if systemctl is-active --quiet xray; then
             echo -e "Xray restart: ${GREEN}OK${RESET}"
@@ -334,7 +334,7 @@ warp_restart_xray() {
     fi
     echo -e "${RED}Xray gagal restart — config dikembalikan, Xray direstart ulang.${RESET}"
     [ -f "$RZ_XRAY_CONFIG.bak-warp" ] && cp "$RZ_XRAY_CONFIG.bak-warp" "$RZ_XRAY_CONFIG"
-    systemctl restart xray 2>/dev/null
+    timeout 60 systemctl restart xray 2>/dev/null
     return 1
 }
 

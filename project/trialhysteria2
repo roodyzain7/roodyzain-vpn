@@ -82,6 +82,10 @@ if op in ("add", "del"):
     with open(cfg, "w") as f:
         yaml.safe_dump(data, f, sort_keys=False, default_flow_style=False,
                        allow_unicode=True)
+    try:
+        os.chmod(cfg, 0o600)
+    except OSError:
+        pass
 PYEOF
 }
 
@@ -94,6 +98,7 @@ hy2_db_add() {
     chmod --reference="$HY2_DB" "$tmp" 2>/dev/null || true
     mv "$tmp" "$HY2_DB"
     printf '### %s %s %s\n' "$user" "$exp" "$pass" >> "$HY2_DB"
+    chmod 600 "$HY2_DB" 2>/dev/null || true
 }
 
 hy2_trial_add() {
@@ -105,6 +110,7 @@ hy2_trial_add() {
     chmod --reference="$HY2_TRIAL_DB" "$tmp" 2>/dev/null || true
     mv "$tmp" "$HY2_TRIAL_DB"
     printf '### %s %s %s\n' "$user" "$epoch" "$pass" >> "$HY2_TRIAL_DB"
+    chmod 600 "$HY2_TRIAL_DB" 2>/dev/null || true
 }
 
 hy2_user_exists() {
@@ -117,7 +123,7 @@ hy2_user_exists() {
 
 hy2_restart() {
     if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-        systemctl restart hysteria2 2>/dev/null \
+        timeout 60 systemctl restart hysteria2 2>/dev/null \
             || echo "Peringatan: systemctl restart hysteria2 gagal." >&2
     else
         echo "Peringatan: systemd tidak tersedia, lewati restart hysteria2." >&2

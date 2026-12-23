@@ -85,7 +85,7 @@ EOF
 }
 
 _restart_slowdns() {
-    systemctl restart slowdns-1ftunnel slowdns-hc-loopback 2>/dev/null || true
+    timeout 60 systemctl restart slowdns-1ftunnel slowdns-hc-loopback 2>/dev/null || true
     sleep 2
     local ok=1
     systemctl is-active --quiet slowdns-1ftunnel 2>/dev/null || ok=0
