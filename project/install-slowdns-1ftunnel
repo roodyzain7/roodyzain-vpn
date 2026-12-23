@@ -121,8 +121,12 @@ _rz_apt_install_sslh() {
         echo "[TEST] apt-get install -y sslh (dilewati)"
         return 0
     fi
-    DEBIAN_FRONTEND=noninteractive timeout 300 apt-get update -qq \
-        && DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y sslh
+    # Lock::Timeout: apt bisa sedang dipegang cloud-init/
+    # unattended-upgrades di VPS fresh — tunggu, jangan langsung gagal.
+    DEBIAN_FRONTEND=noninteractive timeout 300 apt-get \
+        -o DPkg::Lock::Timeout=300 update -qq \
+        && DEBIAN_FRONTEND=noninteractive timeout 300 apt-get \
+        -o DPkg::Lock::Timeout=300 install -y sslh
 }
 
 _rz_ss_udp53() {

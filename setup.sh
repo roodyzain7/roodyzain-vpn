@@ -629,8 +629,12 @@ judul "Menyiapkan paket sistem"
 apt() {
     local _batas=300
     [ "$1" = "install" ] && _batas=900
+    # DPkg::Lock::Timeout=300 (audit fresh 23 Des 2026): VPS baru
+    # sering apt-nya sedang dipegang cloud-init/unattended-upgrades;
+    # tunggu lock lepas daripada langsung gagal "Could not get lock".
     DEBIAN_FRONTEND=noninteractive \
-        timeout "$_batas" apt-get -o Dpkg::Options::="--force-confdef" \
+        timeout "$_batas" apt-get -o DPkg::Lock::Timeout=300 \
+                        -o Dpkg::Options::="--force-confdef" \
                         -o Dpkg::Options::="--force-confold" "$@"
 }
 
@@ -644,7 +648,8 @@ timeout 300 dpkg --configure -a 2>/dev/null || true
 
 info "Memperbarui daftar paket..."
 # Timeout sudah di dalam fungsi apt() (update 300 dtk, install 900 dtk).
-apt update -y || gagal "apt update gagal/timeout 300 dtk. Periksa jaringan/mirror, lalu ulangi instalasi."
+apt update -y || apt update -y \
+    || gagal "apt update gagal/timeout 300 dtk (sudah dicoba 2x). Periksa jaringan/mirror, lalu ulangi instalasi."
 
 # Pre-seed jawaban iptables-persistent (best-effort): supaya dialog
 # "Save current IPv4 rules?" tidak pernah muncul, apa pun frontend-nya.
@@ -743,7 +748,20 @@ judul "Menginstal Xray core"
 if [ -x /usr/local/bin/xray ]; then
     info "Xray sudah terinstal — unduhan dilewati."
 else
-    curl -fsSL --max-time 120 -o /tmp/xray-install.sh https://github.com/XTLS/Xray-install/raw/main/install-release.sh && timeout 300 bash /tmp/xray-install.sh install
+    # Coba ulang (audit fresh 23 Des 2026): GitHub hiccup sesaat dulu
+    # langsung menggagalkan instalasi sesudah apt belasan menit.
+    for _coba in 1 2 3; do
+        if curl -fsSL --retry 2 --retry-delay 2 --max-time 120 \
+                -o /tmp/xray-install.sh \
+                https://github.com/XTLS/Xray-install/raw/main/install-release.sh \
+            && timeout 300 bash /tmp/xray-install.sh install \
+            && [ -x /usr/local/bin/xray ]; then
+            break
+        fi
+        [ "$_coba" -lt 3 ] && peringatan "Instal Xray resmi gagal (percobaan ${_coba}/3), coba lagi..."
+        sleep 3
+    done
+    unset _coba
 fi
 
 if [ ! -x /usr/local/bin/xray ]; then
@@ -797,13 +815,47 @@ ok "Xray terinstal: $(/usr/local/bin/xray version 2>/dev/null | head -n 1)"
 judul "Menerbitkan sertifikat TLS untuk ${DOMAIN}"
 
 # acme.sh TIDAK dibundel di repo — diambil dari installer resminya.
+# Coba ulang + cadangan tarball GitHub (audit fresh 23 Des 2026):
+# dulu get.acme.sh hiccup sekali = instalasi mati total di sini.
 if [ ! -x /root/.acme.sh/acme.sh ]; then
     info "Menginstal acme.sh..."
-    curl -fsSL --max-time 120 https://get.acme.sh | timeout 180 sh
+    for _coba in 1 2 3; do
+        curl -fsSL --retry 2 --retry-delay 2 --max-time 120 \
+            https://get.acme.sh 2>/dev/null | timeout 180 sh >/dev/null 2>&1 || true
+        [ -x /root/.acme.sh/acme.sh ] && break
+        [ "$_coba" -lt 3 ] && peringatan "Instal acme.sh gagal (percobaan ${_coba}/3), coba lagi..."
+        sleep 3
+    done
+    unset _coba
+    if [ ! -x /root/.acme.sh/acme.sh ]; then
+        peringatan "get.acme.sh gagal — mencoba tarball acme.sh dari GitHub..."
+        rm -rf /tmp/acme-src && mkdir -p /tmp/acme-src
+        if curl -fsSL --retry 2 --retry-delay 2 --max-time 120 \
+                -o /tmp/acme-src/acme.tar.gz \
+                https://github.com/acmesh-official/acme.sh/archive/refs/heads/master.tar.gz \
+            && tar xzf /tmp/acme-src/acme.tar.gz -C /tmp/acme-src \
+            && timeout 180 bash /tmp/acme-src/acme.sh-master/acme.sh \
+                --install --home /root/.acme.sh >/dev/null 2>&1; then
+            ok "acme.sh terpasang dari tarball GitHub."
+        fi
+        rm -rf /tmp/acme-src
+    fi
+    [ -x /root/.acme.sh/acme.sh ] \
+        || gagal "acme.sh gagal diinstal (get.acme.sh + GitHub sama-sama gagal). Periksa jaringan ke internet, lalu ulangi instalasi."
 fi
 
-# Port 80 harus kosong saat mode standalone — hentikan dulu bila ada
-# service yang sudah memakainya.
+# Port 80/443 harus kosong saat mode standalone dan nanti milik
+# HAProxy. Image provider sering membawa apache2/lighttpd/caddy
+# yang sudah jalan memegang 80 — dulu sertifikat gagal dua CA lalu
+# HAProxy gagal bind. VPS ini khusus ROODYZAIN: matikan + disable.
+for _web in apache2 lighttpd caddy; do
+    if systemctl is-active --quiet "$_web" 2>/dev/null; then
+        peringatan "${_web} sedang jalan memegang port web — dimatikan (port 80/443 milik HAProxy ROODYZAIN)."
+        timeout 120 systemctl stop "$_web" 2>/dev/null || true
+        systemctl disable "$_web" >/dev/null 2>&1 || true
+    fi
+done
+unset _web
 timeout 120 systemctl stop haproxy nginx 2>/dev/null || true
 
 LEWATI_TERBIT=false
@@ -811,9 +863,15 @@ if [ -f /etc/haproxy/roodyzain.pem ]; then
     # Sertifikat lama masih berlaku >= 1 hari: jangan terbitkan ulang.
     # (acme.sh --issue mengembalikan kode 1 dalam kondisi ini, dan itu
     # bukan kegagalan — jadi dicek dulu di sini.)
-    if openssl x509 -in /etc/haproxy/roodyzain.pem -noout -checkend 86400 2>/dev/null; then
+    # Wajib cocok domain juga (audit fresh 23 Des 2026): sertifikat
+    # lama domain LAIN yang masih berlaku dulu ikut dilewati, lalu
+    # HAProxy menyajikan sertifikat salah domain / install-cert gagal.
+    # -checkhost selalu exit 0 walau tidak cocok -> parse outputnya.
+    if openssl x509 -in /etc/haproxy/roodyzain.pem -noout -checkend 86400 2>/dev/null \
+        && openssl x509 -in /etc/haproxy/roodyzain.pem -noout \
+            -checkhost "$DOMAIN" 2>/dev/null | grep -q "does match certificate"; then
         LEWATI_TERBIT=true
-        info "Sertifikat lama masih berlaku — penerbitan dilewati."
+        info "Sertifikat lama masih berlaku untuk ${DOMAIN} — penerbitan dilewati."
     fi
 fi
 
@@ -846,13 +904,38 @@ fi
 # Pasang sertifikat + perintah reload yang dipakai acme.sh tiap renew:
 # gabungkan cert + key menjadi satu file .pem untuk HAProxy.
 mkdir -p /etc/haproxy
-/root/.acme.sh/acme.sh --install-cert -d "$DOMAIN" --ecc \
+RZ_CERT_TERPASANG=0
+if /root/.acme.sh/acme.sh --install-cert -d "$DOMAIN" --ecc \
     --fullchain-file /etc/haproxy/roodyzain.crt \
     --key-file /etc/haproxy/roodyzain.key \
-    --reloadcmd "cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem; systemctl reload haproxy || true" \
-    || gagal "Gagal memasang sertifikat ke /etc/haproxy/."
+    --reloadcmd "cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem; systemctl reload haproxy || true"; then
+    RZ_CERT_TERPASANG=1
+else
+    # Sertifikat lama valid+cocok tapi acme.sh tidak mengenalnya
+    # (home acme.sh hilang/baru): pem yang ada tetap bisa dipakai,
+    # jangan gagalkan instalasi. Renew otomatis mungkin tidak jalan
+    # sampai sertifikat diterbitkan ulang — catat sebagai opsional.
+    if [ "$LEWATI_TERBIT" = true ] \
+        && openssl x509 -in /etc/haproxy/roodyzain.pem -noout \
+            -checkend 86400 >/dev/null 2>&1 \
+        && openssl x509 -in /etc/haproxy/roodyzain.pem -noout \
+            -checkhost "$DOMAIN" 2>/dev/null | grep -q "does match certificate"; then
+        peringatan "acme.sh tidak mengenal sertifikat lama — pem lama tetap dipakai, renew otomatis belum tentu jalan."
+        catat_gagal_opsional "Renew otomatis sertifikat" "Jalankan ulang setup.sh sesudah sertifikat lama kedaluwarsa, atau terbitkan ulang lewat menu ganti domain."
+    else
+        gagal "Gagal memasang sertifikat ke /etc/haproxy/."
+    fi
+fi
 
-cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem
+# Gabung ulang hanya bila crt/key hasil install-cert ada; jalur
+# sertifikat lama di atas pem-nya sudah utuh, jangan ditimpa kosong.
+if [ "$RZ_CERT_TERPASANG" = "1" ] && [ -s /etc/haproxy/roodyzain.crt ] \
+    && [ -s /etc/haproxy/roodyzain.key ]; then
+    cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem
+fi
+unset RZ_CERT_TERPASANG
+[ -s /etc/haproxy/roodyzain.pem ] \
+    || gagal "File sertifikat /etc/haproxy/roodyzain.pem kosong/tidak ada."
 chmod 600 /etc/haproxy/roodyzain.pem
 ok "Sertifikat tersimpan di /etc/haproxy/roodyzain.pem"
 
@@ -1080,39 +1163,50 @@ if [ -f /etc/ssh/sshd_config ]; then
 fi
 
 # --- OpenVPN ---
-# PKI dibuat dengan easy-rsa (batch, tanpa prompt). Config server
-# diutamakan dari fodder/openvpn/server.conf (TCP); bila tidak ada,
-# ditulis inline (UDP) sebagai cadangan.
-info "Membuat PKI OpenVPN (easy-rsa)..."
-rm -rf /etc/openvpn/easy-rsa
-cp -r /usr/share/easy-rsa /etc/openvpn/easy-rsa
-cd /etc/openvpn/easy-rsa
-export EASYRSA_BATCH=1
-export EASYRSA_REQ_CN="ROODYZAIN-CA"
-./easyrsa init-pki >/dev/null 2>&1
-./easyrsa build-ca nopass >/dev/null 2>&1
-# build-server-full TIDAK mendukung EASYRSA_REQ_CN eksternal (error:
-# "does not support setting an external commonName") — lepas dulu
-# supaya CN server diambil dari argumen ("server"). Tanpa ini,
-# instalasi gagal diam-diam di Debian 12 (easy-rsa 3.1.0) karena
-# output dibuang ke /dev/null dan set -e menghentikan script.
-unset EASYRSA_REQ_CN
-./easyrsa build-server-full server nopass >/dev/null 2>&1
-info "Membuat parameter Diffie-Hellman (bisa 1-2 menit, mohon tunggu)..."
-timeout 600 ./easyrsa gen-dh >/dev/null 2>&1
-openvpn --genkey secret /etc/openvpn/ta.key
-cd "$REPO_DIR"
+# Best-effort (audit fresh 23 Des 2026): gen-dh di 1 CPU lambat bisa
+# lewat timeout 600, easy-rsa layout beda, atau /dev/net/tun tidak
+# ada (VPS container/NAT) — dulu semua itu membunuh instalasi total
+# padahal Xray/panel/SSH sudah siap. Gagal OpenVPN = catatan
+# opsional, instalasi utama lanjut.
+OPENVPN_SIAP=false
+if [ ! -e /dev/net/tun ]; then
+    peringatan "/dev/net/tun tidak ada — OpenVPN dilewati (VPS container/NAT tanpa TUN)."
+    catat_gagal_opsional "OpenVPN" "Aktifkan TUN di panel provider VPS, lalu jalankan ulang setup.sh."
+elif (
+    set -e
+    # PKI dibuat dengan easy-rsa (batch, tanpa prompt). Config server
+    # diutamakan dari fodder/openvpn/server.conf (TCP); bila tidak ada,
+    # ditulis inline (UDP) sebagai cadangan.
+    info "Membuat PKI OpenVPN (easy-rsa)..."
+    rm -rf /etc/openvpn/easy-rsa
+    cp -r /usr/share/easy-rsa /etc/openvpn/easy-rsa || exit 1
+    cd /etc/openvpn/easy-rsa || exit 1
+    export EASYRSA_BATCH=1
+    export EASYRSA_REQ_CN="ROODYZAIN-CA"
+    ./easyrsa init-pki >/dev/null 2>&1 || exit 1
+    ./easyrsa build-ca nopass >/dev/null 2>&1 || exit 1
+    # build-server-full TIDAK mendukung EASYRSA_REQ_CN eksternal (error:
+    # "does not support setting an external commonName") — lepas dulu
+    # supaya CN server diambil dari argumen ("server"). Tanpa ini,
+    # instalasi gagal diam-diam di Debian 12 (easy-rsa 3.1.0) karena
+    # output dibuang ke /dev/null dan set -e menghentikan script.
+    unset EASYRSA_REQ_CN
+    ./easyrsa build-server-full server nopass >/dev/null 2>&1 || exit 1
+    info "Membuat parameter Diffie-Hellman (bisa 1-2 menit, mohon tunggu)..."
+    timeout 600 ./easyrsa gen-dh >/dev/null 2>&1 || exit 1
+    openvpn --genkey secret /etc/openvpn/ta.key || exit 1
+    cd "$REPO_DIR"
 
-mkdir -p /etc/openvpn/server
-if [ -f "${REPO_DIR}/fodder/openvpn/server.conf" ]; then
-    cp /etc/openvpn/easy-rsa/pki/ca.crt /etc/openvpn/server/ca.crt
-    cp /etc/openvpn/easy-rsa/pki/issued/server.crt /etc/openvpn/server/server.crt
-    cp /etc/openvpn/easy-rsa/pki/private/server.key /etc/openvpn/server/server.key
-    cp /etc/openvpn/easy-rsa/pki/dh.pem /etc/openvpn/server/dh.pem
-    cp /etc/openvpn/ta.key /etc/openvpn/server/ta.key
-    cp "${REPO_DIR}/fodder/openvpn/server.conf" /etc/openvpn/server/server.conf
-else
-    cat > /etc/openvpn/server/server.conf <<'EOF'
+    mkdir -p /etc/openvpn/server || exit 1
+    if [ -f "${REPO_DIR}/fodder/openvpn/server.conf" ]; then
+        cp /etc/openvpn/easy-rsa/pki/ca.crt /etc/openvpn/server/ca.crt || exit 1
+        cp /etc/openvpn/easy-rsa/pki/issued/server.crt /etc/openvpn/server/server.crt || exit 1
+        cp /etc/openvpn/easy-rsa/pki/private/server.key /etc/openvpn/server/server.key || exit 1
+        cp /etc/openvpn/easy-rsa/pki/dh.pem /etc/openvpn/server/dh.pem || exit 1
+        cp /etc/openvpn/ta.key /etc/openvpn/server/ta.key || exit 1
+        cp "${REPO_DIR}/fodder/openvpn/server.conf" /etc/openvpn/server/server.conf || exit 1
+    else
+        cat > /etc/openvpn/server/server.conf <<'EOF'
 port 1194
 proto udp
 dev tun
@@ -1138,9 +1232,16 @@ status /var/log/openvpn-status.log
 verb 3
 explicit-exit-notify 1
 EOF
+    fi
+
+); then
+    OPENVPN_SIAP=true
+else
+    peringatan "OpenVPN gagal disiapkan — dilewati, instalasi utama lanjut."
+    catat_gagal_opsional "OpenVPN" "Cek easy-rsa/OpenVPN, lalu jalankan ulang setup.sh."
+    cd "$REPO_DIR" || true
 fi
-OPENVPN_SIAP=true
-ok "Dropbear (109/143), SSH (22), dan OpenVPN (1194/TCP) siap."
+ok "Dropbear (109/143) dan SSH (22) siap."
 
 # ------------------------------------------------------------------
 # 12. Sysctl + iptables (buka port yang dipakai)
@@ -1180,10 +1281,21 @@ sysctl --system >/dev/null 2>&1 || true
 
 # Buka port yang dipakai ROODYZAIN (tambah bila belum ada), lalu simpan
 # supaya aturan bertahan setelah reboot.
+RZ_IPTABLES_GAGAL=0
 tambah_aturan() { # tambah_aturan <proto> <port>
     local proto="$1" port="$2"
     if ! iptables -C INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null; then
-        iptables -I INPUT -p "$proto" --dport "$port" -j ACCEPT
+        # Best-effort (audit fresh 23 Des 2026): VPS container tanpa
+        # CAP_NET_ADMIN iptables-nya menolak — dulu set -e membunuh
+        # instalasi di sini padahal port bisa saja sudah terbuka
+        # dari firewall provider. Peringatkan sekali, lanjut.
+        if ! iptables -I INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null; then
+            if [ "$RZ_IPTABLES_GAGAL" = "0" ]; then
+                RZ_IPTABLES_GAGAL=1
+                peringatan "iptables menolak aturan (VPS container?) — buka port 22/80/443/8080/53/1194 manual di firewall provider bila belum terbuka."
+                catat_gagal_opsional "Aturan iptables" "Buka port ROODYZAIN di firewall/security group provider."
+            fi
+        fi
     fi
 }
 for p in 22 80 443 8080 109 143; do tambah_aturan tcp "$p"; done
@@ -1410,9 +1522,21 @@ fi
 for svc in "${LAYANAN[@]}"; do
     echo -ne "Menyalakan ${svc}...\r"
     if ! systemctl enable "$svc" >/dev/null 2>&1; then
+        # OpenVPN opsional (TUN bisa tidak ada di VPS container/NAT):
+        # gagalnya dicatat, bukan menggagalkan instalasi panel/Xray.
+        if [ "$svc" = "openvpn-server@server.service" ]; then
+            peringatan "OpenVPN gagal enable — dilewati."
+            catat_gagal_opsional "OpenVPN" "Aktifkan TUN di panel provider, lalu jalankan ulang setup.sh."
+            continue
+        fi
         gagal "systemctl enable ${svc} gagal. Periksa: journalctl -u ${svc} -n 50"
     fi
     if ! timeout 120 systemctl restart "$svc" >/dev/null 2>&1; then
+        if [ "$svc" = "openvpn-server@server.service" ]; then
+            peringatan "OpenVPN gagal start — dilewati."
+            catat_gagal_opsional "OpenVPN" "Cek: journalctl -u openvpn-server@server -n 50 ; pastikan /dev/net/tun ada, lalu jalankan ulang setup.sh."
+            continue
+        fi
         gagal "systemctl restart ${svc} gagal. Periksa: systemctl status ${svc} --no-pager ; journalctl -u ${svc} -n 50"
     fi
 done
@@ -1488,6 +1612,13 @@ if [ -x /usr/bin/install-slowdns-1ftunnel ]; then
         || peringatan "SlowDNS 1FTunnel belum aktif — pasang belakangan lewat menu Features [16] (install-slowdns-1ftunnel)."
 else
     peringatan "install-slowdns-1ftunnel tidak ditemukan di /usr/bin — SlowDNS dilewati."
+fi
+# apt sslh bisa ikut menarik apache2 (tercatat 12 Des 2026) yang
+# sesudah reboot bisa merebut port 80 dari HAProxy — matikan lagi.
+if systemctl is-active --quiet apache2 2>/dev/null; then
+    peringatan "apache2 ikut terpasang/berjalan — dimatikan (port 80 milik HAProxy)."
+    timeout 120 systemctl stop apache2 2>/dev/null || true
+    systemctl disable apache2 >/dev/null 2>&1 || true
 fi
 # Installer SlowDNS bisa exit 0 walau DILEWATI (bundel tidak lolos
 # SHA) — jadi status akhir diverifikasi dari service-nya langsung,
