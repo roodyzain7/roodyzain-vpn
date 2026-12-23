@@ -150,17 +150,44 @@ print(n)
 PYEOF
 }
 
+# rz_proto_tags <proto> — semua tag inbound protokol itu di template
+# baru, TERMASUK *-ws-proxy dan *-ws-slowdns/xhttp/dnstt. rzlib
+# rz_proto_inbounds tidak memuat ws-proxy (mirror terpisah di
+# rz_xray_add), jadi daftar di sini eksplisit lengkap.
+rz_proto_tags() {
+    case "$1" in
+        vmess)       echo "vmess-ws vmess-ws-proxy vmess-grpc vmess-httpupgrade vmess-xhttp vmess-slowdns vmess-ws-slowdns" ;;
+        vless)       echo "vless-ws vless-ws-proxy vless-grpc vless-httpupgrade vless-xhttp vless-slowdns vless-ws-slowdns vless-dnstt" ;;
+        trojan)      echo "trojan-ws trojan-ws-proxy trojan-grpc trojan-httpupgrade trojan-xhttp trojan-slowdns trojan-ws-slowdns" ;;
+        shadowsocks) echo "ss-ws ss-ws-proxy ss-grpc" ;;
+        *)           echo "" ;;
+    esac
+}
+
 # rz_gabung_client_lama <config-lama> <config-baru>
-# Sisipkan client ber-email config lama ke config baru per tag
-# inbound, tepat sebelum marker // __RZ_CLIENTS__ (pola rzlib).
-# Semua dibangun di memori + divalidasi JSON dulu; config baru hanya
-# ditulis bila seluruhnya valid. Cetak jumlah client yang digabung.
-# Exit 1 (config baru tidak disentuh) bila parse/tag/marker gagal.
+# FAN-OUT (audit terminal 23 Des 2026): dulu client hanya disalin ke
+# tag yang sama persis di config lama — akun lama yang dulu hanya ada
+# di *-ws (install sebelum ws-proxy/xhttp/ws-slowdns ada) tidak masuk
+# inbound baru, jadi jalur baru akun itu mati walau akunnya "selamat".
+# Sekarang client unik per protokol (email+id/password) disisipkan ke
+# SEMUA inbound protokolnya di config baru yang punya marker, lalu
+# diverifikasi per user: tiap user wajib ada di tiap inbound
+# protokolnya. Semua dibangun di memori + divalidasi JSON dulu;
+# config baru hanya ditulis (atomik, mode 600) bila seluruhnya valid.
+# Cetak jumlah client unik yang digabung. Exit 1 (config baru tidak
+# disentuh) bila parse/marker/verifikasi gagal. User terkunci
+# limitip memang tidak ada di config lama, jadi tidak ikut hidup lagi.
 rz_gabung_client_lama() {
     RZ_CFG_LAMA="$1" RZ_CFG_BARU="$2" python3 - <<'PYEOF'
 import json, os, re, sys, tempfile
 
 marker = "// __RZ_CLIENTS__"
+TAGS = {
+    "vmess": "vmess-ws vmess-ws-proxy vmess-grpc vmess-httpupgrade vmess-xhttp vmess-slowdns vmess-ws-slowdns".split(),
+    "vless": "vless-ws vless-ws-proxy vless-grpc vless-httpupgrade vless-xhttp vless-slowdns vless-ws-slowdns vless-dnstt".split(),
+    "trojan": "trojan-ws trojan-ws-proxy trojan-grpc trojan-httpupgrade trojan-xhttp trojan-slowdns trojan-ws-slowdns".split(),
+    "shadowsocks": "ss-ws ss-ws-proxy ss-grpc".split(),
+}
 
 def baca(path):
     with open(path) as f:
@@ -173,64 +200,108 @@ def parse(text):
     )
     return json.loads(stripped)
 
+def normalisasi(proto, c):
+    email = c.get("email")
+    if proto == "vmess":
+        return {"id": c.get("id"), "alterId": c.get("alterId", 0), "email": email}
+    if proto == "vless":
+        out = {"id": c.get("id"), "email": email}
+        if c.get("flow"):
+            out["flow"] = c["flow"]
+        return out
+    if proto == "trojan":
+        return {"password": c.get("password"), "email": email}
+    if proto == "shadowsocks":
+        return {"method": c.get("method") or "aes-128-gcm",
+                "password": c.get("password"), "email": email}
+    return None
+
 try:
     lama = parse(baca(os.environ["RZ_CFG_LAMA"]))
     baru_text = baca(os.environ["RZ_CFG_BARU"])
-    parse(baru_text)
+    baru = parse(baru_text)
 except (OSError, ValueError) as e:
     print("gabung client lama: config tidak bisa di-parse: %s" % e, file=sys.stderr)
     sys.exit(1)
 
-per_tag = {}
+# Client unik per protokol dari config lama (tag lama apa pun).
+per_proto = {}
 for ib in lama.get("inbounds", []):
-    tag = ib.get("tag")
-    if not tag:
+    proto = ib.get("protocol")
+    if proto not in TAGS:
         continue
-    seen = set()
     for c in (ib.get("settings") or {}).get("clients") or []:
         if not (isinstance(c, dict) and c.get("email")):
             continue
         kunci = (c.get("email"), c.get("id") or c.get("password") or "")
-        if kunci in seen:
+        if not kunci[1]:
             continue
-        seen.add(kunci)
-        per_tag.setdefault(tag, []).append(c)
+        per_proto.setdefault(proto, {})[kunci] = normalisasi(proto, c)
+
+# Tag tujuan yang benar-benar ada di config baru.
+tag_baru = {}
+for ib in baru.get("inbounds", []):
+    if ib.get("tag"):
+        tag_baru[ib["tag"]] = ib.get("protocol")
 
 total = 0
-for tag, clients in per_tag.items():
-    m = re.search(r'"tag"\s*:\s*"' + re.escape(tag) + r'"', baru_text)
-    if not m:
-        print("gabung client lama: tag '%s' tidak ada di config baru" % tag, file=sys.stderr)
+for proto, clients_map in per_proto.items():
+    clients = list(clients_map.values())
+    tujuan = [t for t in TAGS[proto] if t in tag_baru]
+    if not tujuan:
+        print("gabung client lama: tidak ada inbound %s di config baru" % proto,
+              file=sys.stderr)
         sys.exit(1)
-    mi = baru_text.find(marker, m.start())
-    if mi < 0:
-        print("gabung client lama: marker tidak ditemukan setelah tag '%s'" % tag, file=sys.stderr)
+    hilang = [t for t in TAGS[proto] if t not in tag_baru]
+    if hilang:
+        print("gabung client lama: inbound %s hilang di config baru: %s"
+              % (proto, ",".join(hilang)), file=sys.stderr)
         sys.exit(1)
-    sisipan = ",\n          ".join(
-        json.dumps(c, separators=(",", ":")) for c in clients
-    )
-    head, tail = baru_text[:mi], baru_text[mi:]
-    h = head.rstrip()
-    if not h.endswith(",") and not h.endswith("["):
-        h += ","
-    baru_text = h + "\n          " + sisipan + "\n          " + tail
+    for tag in tujuan:
+        m = re.search(r'"tag"\s*:\s*"' + re.escape(tag) + r'"', baru_text)
+        mi = baru_text.find(marker, m.start()) if m else -1
+        if mi < 0:
+            print("gabung client lama: marker tidak ditemukan setelah tag '%s'" % tag,
+                  file=sys.stderr)
+            sys.exit(1)
+        sisipan = ",\n          ".join(
+            json.dumps(c, separators=(",", ":")) for c in clients
+        )
+        head, tail = baru_text[:mi], baru_text[mi:]
+        h = head.rstrip()
+        if not h.endswith(",") and not h.endswith("["):
+            h += ","
+        baru_text = h + "\n          " + sisipan + "\n          " + tail
     total += len(clients)
 
 try:
-    parse(baru_text)
+    hasil = parse(baru_text)
 except ValueError as e:
     print("gabung client lama: hasil gabungan bukan JSON valid: %s" % e, file=sys.stderr)
     sys.exit(1)
+
+# Verifikasi per user: tiap client wajib ada di SEMUA inbound
+# protokolnya, tepat satu kali per inbound.
+isi = {}
+for ib in hasil.get("inbounds", []):
+    emails = [c.get("email") for c in (ib.get("settings") or {}).get("clients") or []
+              if isinstance(c, dict) and c.get("email")]
+    isi[ib.get("tag")] = emails
+for proto, clients_map in per_proto.items():
+    for (email, _id) in clients_map:
+        for tag in TAGS[proto]:
+            if isi.get(tag, []).count(email) != 1:
+                print("gabung client lama: verifikasi gagal, user '%s' (%s) "
+                      "tidak tepat satu di inbound '%s'" % (email, proto, tag),
+                      file=sys.stderr)
+                sys.exit(1)
 
 cfg_baru = os.environ["RZ_CFG_BARU"]
 fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cfg_baru) or ".", prefix=".rz-cfg-")
 try:
     with os.fdopen(fd, "w") as f:
         f.write(baru_text)
-    try:
-        os.chmod(tmp, os.stat(cfg_baru).st_mode & 0o7777)
-    except OSError:
-        pass
+    os.chmod(tmp, 0o600)
     os.replace(tmp, cfg_baru)
 except BaseException:
     try:
@@ -239,6 +310,49 @@ except BaseException:
         pass
     raise
 print(total)
+PYEOF
+}
+
+# rz_verifikasi_fanout <config> — tiap email ber-protokol wajib ada
+# tepat satu kali di semua inbound protokolnya. Cetak baris masalah,
+# return 1 bila ada. Dipakai sesudah gabung di langkah 8.
+rz_verifikasi_fanout() {
+    RZ_CFG_UJI="$1" python3 - <<'PYEOF'
+import json, os, sys
+TAGS = {
+    "vmess": "vmess-ws vmess-ws-proxy vmess-grpc vmess-httpupgrade vmess-xhttp vmess-slowdns vmess-ws-slowdns".split(),
+    "vless": "vless-ws vless-ws-proxy vless-grpc vless-httpupgrade vless-xhttp vless-slowdns vless-ws-slowdns vless-dnstt".split(),
+    "trojan": "trojan-ws trojan-ws-proxy trojan-grpc trojan-httpupgrade trojan-xhttp trojan-slowdns trojan-ws-slowdns".split(),
+    "shadowsocks": "ss-ws ss-ws-proxy ss-grpc".split(),
+}
+try:
+    with open(os.environ["RZ_CFG_UJI"]) as f:
+        text = f.read()
+    cfg = json.loads("\n".join(
+        ln for ln in text.splitlines()
+        if not ln.strip().startswith("//") and not ln.strip().startswith("###")))
+except (OSError, ValueError) as e:
+    print("config tidak bisa di-parse: %s" % e)
+    sys.exit(1)
+isi, user_proto = {}, {}
+for ib in cfg.get("inbounds", []):
+    proto, tag = ib.get("protocol"), ib.get("tag")
+    emails = [c.get("email") for c in (ib.get("settings") or {}).get("clients") or []
+              if isinstance(c, dict) and c.get("email")]
+    isi[tag] = emails
+    if proto in TAGS:
+        for e in emails:
+            user_proto.setdefault((proto, e), set()).add(tag)
+masalah = []
+for (proto, email) in sorted(user_proto):
+    for tag in TAGS[proto]:
+        n = isi.get(tag, []).count(email)
+        if n != 1:
+            masalah.append("%s user %s di inbound %s: %d kali (wajib 1)"
+                           % (proto, email, tag, n))
+for m in masalah:
+    print(m)
+sys.exit(1 if masalah else 0)
 PYEOF
 }
 
@@ -253,7 +367,8 @@ rz_backup_sebelum_timpa() {
     chmod 700 "$tujuan" || return 1
     for rel in etc/xray/config.json etc/xray/domain etc/xray/domain2 \
                etc/xray/dnstt-domain etc/xray/slowdns-domain \
-               etc/xray/limitip.db \
+               etc/xray/limitip.db etc/xray/limitip.conf \
+               etc/systemd/resolved.conf \
                etc/haproxy/haproxy.cfg etc/nginx/nginx.conf \
                etc/nginx/conf.d/xray.conf \
                etc/hysteria2/config.yaml etc/ssh/sshd_config \
@@ -273,7 +388,8 @@ rz_backup_sebelum_timpa() {
 $(find "${prefix}/etc/xray" -name '*.db' -type f 2>/dev/null)
 EOF
     fi
-    for rel in etc/openvpn/server etc/openvpn/easy-rsa/pki; do
+    for rel in etc/openvpn/server etc/openvpn/easy-rsa/pki \
+               etc/xray/limitip-state etc/nginx/conf.d; do
         if [ -d "${prefix}/${rel}" ]; then
             mkdir -p "${tujuan}/$(dirname "$rel")" || return 1
             cp -a "${prefix}/${rel}" "${tujuan}/${rel}" || return 1
@@ -370,16 +486,21 @@ rz_deteksi_db_lama() {
     done
 }
 
-# rz_keputusan_reinstall <db-xray> <db-nonxray> <client-lama>
-# Cetak: fresh | gabung | pertahankan | tolak
+# rz_keputusan_reinstall <db-xray> <db-nonxray> <client-lama> [semua-terkunci]
+# Cetak: fresh | gabung | pertahankan | terkunci | tolak
 # - ada client ber-email        -> gabung (wajib dipertahankan)
+# - DB Xray berisi, client 0, SEMUA user DB terkunci limitip
+#                                -> terkunci (lanjut; lockfile tetap,
+#                                   akun tidak dihidupkan lagi)
 # - DB Xray berisi, client 0     -> tolak (akun Xray tak bisa selamat)
 # - hanya SSH/Hysteria2 berisi   -> pertahankan (jangan ditolak)
 # - tidak ada apa-apa            -> fresh
 rz_keputusan_reinstall() {
-    local db_xray="${1:-0}" db_nonxray="${2:-0}" client="${3:-0}"
+    local db_xray="${1:-0}" db_nonxray="${2:-0}" client="${3:-0}" terkunci="${4:-0}"
     if [ "$client" -gt 0 ] 2>/dev/null; then
         echo "gabung"
+    elif [ "$db_xray" = "1" ] && [ "$terkunci" = "1" ]; then
+        echo "terkunci"
     elif [ "$db_xray" = "1" ]; then
         echo "tolak"
     elif [ "$db_nonxray" = "1" ]; then
@@ -567,47 +688,55 @@ rz_preflight_sistem() {
             peringatan "Preflight: NTP belum sinkron — bila jam VPS meleset, penerbitan sertifikat bisa gagal. Cek: timedatectl status"
         fi
     fi
-    # --- port inti: proses asing yang memegang 80/443/8080/53/22/
-    # 109/143/1194 bikin HAProxy/Dropbear/SSH gagal bind di akhir.
-    # Proses ROODYZAIN sendiri (install ulang) + apache2/lighttpd/
-    # caddy (dimatikan installer) + stub systemd-resolved (dimatikan
-    # installer) diizinkan.
-    local ss_out=""
-    if [ -n "${RZ_PF_SS_FILE:-}" ]; then
-        ss_out="$(cat "$RZ_PF_SS_FILE" 2>/dev/null || true)"
-    elif command -v ss >/dev/null 2>&1; then
-        ss_out="$(ss -H -tulnp 2>/dev/null || true)"
+    # --- inode + partisi /var /root /tmp (audit terminal): disk
+    # bebas cukup tapi inode habis / partisi kecil terpisah bikin apt
+    # atau backup gagal di tengah. Partisi sama dengan / dilewati.
+    local inode_bebas partisi part_mb dev_root dev_part batas_mb
+    if [ -n "${RZ_PF_INODE_FREE:-}" ]; then
+        inode_bebas="$RZ_PF_INODE_FREE"
+    else
+        inode_bebas="$(df -Pi / 2>/dev/null | awk 'NR==2 {print $4}')"
     fi
-    if [ -n "$ss_out" ]; then
-        local bentrok
-        bentrok="$(printf '%s\n' "$ss_out" | awk '
-            {
-                proto = $1; lokal = $5
-                n = split(lokal, bagian, ":"); port = bagian[n]
-                kunci = proto "/" port
-                if (!(kunci == "tcp/80" || kunci == "tcp/443" || \
-                      kunci == "tcp/8080" || kunci == "tcp/22" || \
-                      kunci == "tcp/109" || kunci == "tcp/143" || \
-                      kunci == "tcp/1194" || kunci == "udp/53" || \
-                      kunci == "udp/443" || kunci == "udp/1194")) next
-                proc = ""
-                if (match($0, /users:\(\("[^"]+"/)) {
-                    proc = substr($0, RSTART + 9, RLENGTH - 10)
-                }
-                if (proc ~ /^(haproxy|nginx|xray|dropbear|sshd|openvpn|hysteria|sslh|apache2|lighttpd|caddy)$/) next
-                # ss memotong nama proses 15 char: systemd-resolved
-                # tampil sebagai systemd-resolve.
-                if (proc ~ /^(slowdns|dnstt|systemd-resolve)/) next
-                print kunci " dipakai " (proc == "" ? "proses tak dikenal" : proc)
-            }' | sort -u)"
-        if [ -n "$bentrok" ]; then
-            peringatan "Preflight: port inti sudah dipakai proses lain:"
-            printf '  - %s\n' "$bentrok" >&2
-            peringatan "Matikan proses itu dulu, lalu ulangi instalasi."
+    case "${inode_bebas:-}" in ''|*[!0-9]*) inode_bebas=0 ;; esac
+    if [ "$inode_bebas" -lt 10000 ]; then
+        peringatan "Preflight: inode bebas di / hanya ${inode_bebas} (butuh minimal 10000) — bersihkan file kecil/log dulu."
+        gagal_pf=1
+    fi
+    dev_root="$(df -P / 2>/dev/null | awk 'NR==2 {print $1}')"
+    for partisi in /var /root /tmp; do
+        batas_mb=512; [ "$partisi" = "/var" ] && batas_mb=1024
+        case "$partisi" in
+            /var)  part_mb="${RZ_PF_VAR_MB:-}" ;;
+            /root) part_mb="${RZ_PF_ROOT_MB:-}" ;;
+            /tmp)  part_mb="${RZ_PF_TMP_MB:-}" ;;
+        esac
+        if [ -z "$part_mb" ]; then
+            dev_part="$(df -P "$partisi" 2>/dev/null | awk 'NR==2 {print $1}')"
+            [ -n "$dev_part" ] && [ "$dev_part" = "$dev_root" ] && continue
+            part_mb="$(df -Pk "$partisi" 2>/dev/null | awk 'NR==2 {print int($4/1024)}')"
+        fi
+        case "${part_mb:-}" in ''|*[!0-9]*) part_mb=0 ;; esac
+        if [ "$part_mb" -lt "$batas_mb" ]; then
+            peringatan "Preflight: ruang bebas ${partisi} hanya ${part_mb} MB (butuh minimal ${batas_mb} MB di partisi itu)."
             gagal_pf=1
         fi
-    else
-        peringatan "Preflight: perintah ss tidak ada — cek port inti dilewati (iproute2 dipasang saat apt)."
+    done
+    # --- port SEMUA bind template (audit terminal): dulu hanya port
+    # inti publik; proses asing di 1010/10001-10015/222/8443/36712
+    # dll baru ketahuan sebagai service gagal bind di akhir.
+    # Proses ROODYZAIN sendiri (install ulang) + apache2/lighttpd/
+    # caddy (dimatikan installer) + stub resolved diizinkan.
+    RZ_PF_SS_TIDAK_ADA=0
+    local bentrok rc_port=0
+    bentrok="$(rz_cek_port_bentrok)" || rc_port=$?
+    if [ "$rc_port" = "2" ]; then
+        RZ_PF_SS_TIDAK_ADA=1
+        peringatan "Preflight: perintah ss tidak ada — cek port DITUNDA, diulang sesudah apt (iproute2 terpasang)."
+    elif [ "$rc_port" = "1" ]; then
+        peringatan "Preflight: port template ROODYZAIN sudah dipakai proses lain:"
+        printf '  - %s\n' "$bentrok" >&2
+        peringatan "Matikan proses itu dulu, lalu ulangi instalasi."
+        gagal_pf=1
     fi
     [ "$gagal_pf" = "0" ]
 }
@@ -638,6 +767,9 @@ rz_cek_file_repo() {
         "fodder/systemd/badvpn-7100.service"
         "fodder/systemd/badvpn-7200.service"
         "fodder/systemd/badvpn-7300.service"
+        "fodder/systemd/badvpn-7400.service"
+        "fodder/systemd/badvpn-7500.service"
+        "fodder/systemd/badvpn-7600.service"
         "fodder/systemd/udp-custom.service"
         "fodder/systemd/ws-stunnel.service"
         "fodder/systemd/xray.service"
@@ -717,9 +849,18 @@ rz_cek_file_repo() {
 # Script rusak ketahuan sebelum apt/menimpa /usr/bin, bukan saat
 # operator mengetik menu sesudah instalasi "selesai".
 rz_cek_sintaks_repo() {
-    local repo="$1" berkas rusak=0
+    local repo="$1" berkas rusak=0 baris1
     for berkas in "${repo}/menu.sh" "${repo}"/project/*; do
         [ -f "$berkas" ] || continue
+        baris1="$(head -n 1 "$berkas" 2>/dev/null)"
+        case "$baris1" in
+            '#!'*bash*) ;;
+            *) echo "${berkas#"${repo}/"} (shebang bash hilang: ${baris1})"; rusak=1 ;;
+        esac
+        if grep -qU "$(printf '\r')" "$berkas" 2>/dev/null; then
+            echo "${berkas#"${repo}/"} (CRLF — file Windows, bash akan gagal)"
+            rusak=1
+        fi
         if ! bash -n "$berkas" 2>/dev/null; then
             echo "${berkas#"${repo}/"} (sintaks bash rusak)"
             rusak=1
@@ -835,12 +976,516 @@ rz_log_install_baru() {
         "$(date '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null)" "$$" > "$log"
 }
 
+# rz_mulai_tee_log <logfile> — semua output ke terminal + log, tee
+# di-flush per baris (stdbuf -oL) dan ditunggu saat exit supaya
+# baris terakhir (SELESAI/GAGAL) tidak hilang di buffer tee.
+rz_mulai_tee_log() {
+    local log="$1"
+    exec > >(stdbuf -oL tee -a "$log") 2>&1
+    RZ_TEE_PID=$!
+    trap 'rc=$?; exec 1>&- 2>&-; [ -n "${RZ_TEE_PID:-}" ] && wait "$RZ_TEE_PID" 2>/dev/null; exit $rc' EXIT
+}
+
 # rz_proses_hidup <pid> — verifikasi anak background benar-benar
 # jalan sesudah diluncurkan (screen/nohup bisa exit 0 walau anaknya
 # langsung mati).
 rz_proses_hidup() {
     [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null
 }
+
+
+# --- Audit terminal 23 Des 2026: helper tambahan ---
+# Port bind semua template (HAProxy/Nginx/Xray/ws-stunnel/Dropbear/
+# SSH/OpenVPN/Hysteria2/SlowDNS/UDP Custom/BadVPN loopback).
+RZ_PORT_TCP_SEMUA="80 443 8080 22 109 143 222 444 2082 2086 2095 8443 1194 1010 1013 18080 5353 10001 10002 10003 10004 10005 10006 10007 10008 10009 10010 10011 10012 10013 10014 10015 10085 10086 10087 10088 10089 10090 10091 10092 10101 10102 10103 10104 7100 7200 7300 7400 7500 7600"
+RZ_PORT_UDP_SEMUA="53 443 1194 7100 7200 7300 7400 7500 7600 36712"
+# Port listen inti yang wajib hidup di verifikasi akhir.
+RZ_PORT_TCP_INTI="80 443 8080 22 109 143 222 444 2082 2086 2095 8443 1010 1013 18080 5353 10001 10002 10003 10004 10005 10006 10007 10008 10009 10010 10011 10012 10013 10014 10015 10085 10086 10087 10088 10089 10090 10091 10092 10101 10102 10103 10104"
+
+# rz_user_db_xray <prefix> — cetak "proto user" unik dari DB Xray.
+rz_user_db_xray() {
+    local prefix="$1" proto db
+    for proto in vmess vless trojan shadowsocks; do
+        for db in "${prefix}/etc/xray/${proto}/.${proto}.db" \
+                  "${prefix}/etc/xray/${proto}/.trial.db"; do
+            [ -f "$db" ] || continue
+            awk -v p="$proto" '$1 == "###" && $2 != "" { print p, $2 }' "$db" 2>/dev/null
+        done
+    done | sort -u
+}
+
+# rz_semua_xray_terkunci <prefix> — return 0 bila DB Xray berisi dan
+# SETIAP user-nya punya lockfile limitip (client memang sengaja
+# dihapus dari config oleh limitip). Reinstall tidak boleh ditolak
+# dan tidak boleh menghidupkan mereka lagi.
+rz_semua_xray_terkunci() {
+    local prefix="$1" proto user ada=0
+    while read -r proto user; do
+        [ -n "$user" ] || continue
+        ada=1
+        [ -f "${prefix}/etc/xray/limitip-state/locked/${user}" ] || return 1
+    done <<EOF
+$(rz_user_db_xray "$prefix")
+EOF
+    [ "$ada" = "1" ]
+}
+
+# rz_cocok_db_config <prefix> <config> — cocokkan email DB vs config
+# per user+protokol. Cetak baris selisih (DB tanpa client & tidak
+# terkunci; client tanpa DB), return 1 bila ada selisih. Laporan
+# saja — pemanggil tidak menggagalkan instalasi karenanya.
+rz_cocok_db_config() {
+    local prefix="$1" config="$2"
+    RZ_PREFIX_UJI="$prefix" RZ_CFG_UJI="$config" python3 - <<'PYEOF'
+import json, os, sys
+prefix, cfg_path = os.environ["RZ_PREFIX_UJI"], os.environ["RZ_CFG_UJI"]
+db = set()
+for proto in ("vmess", "vless", "trojan", "shadowsocks"):
+    for nama in (".%s.db" % proto, ".trial.db"):
+        try:
+            with open("%s/etc/xray/%s/%s" % (prefix, proto, nama)) as f:
+                for ln in f:
+                    b = ln.split()
+                    if len(b) >= 2 and b[0] == "###":
+                        db.add((proto, b[1]))
+        except OSError:
+            pass
+try:
+    with open(cfg_path) as f:
+        text = f.read()
+    cfg = json.loads("\n".join(
+        ln for ln in text.splitlines()
+        if not ln.strip().startswith("//") and not ln.strip().startswith("###")))
+except (OSError, ValueError):
+    print("config tidak bisa di-parse untuk pencocokan DB")
+    sys.exit(1)
+di_cfg = set()
+for ib in cfg.get("inbounds", []):
+    proto = ib.get("protocol")
+    if proto not in ("vmess", "vless", "trojan", "shadowsocks"):
+        continue
+    for c in (ib.get("settings") or {}).get("clients") or []:
+        if isinstance(c, dict) and c.get("email"):
+            di_cfg.add((proto, c["email"]))
+selisih = []
+for proto, user in sorted(db - di_cfg):
+    lock = "%s/etc/xray/limitip-state/locked/%s" % (prefix, user)
+    if os.path.isfile(lock):
+        selisih.append("%s user %s: di DB, tidak di config (TERKUNCI limitip — wajar)" % (proto, user))
+    else:
+        selisih.append("%s user %s: di DB, TIDAK di config (akun tidak bisa connect)" % (proto, user))
+for proto, user in sorted(di_cfg - db):
+    selisih.append("%s user %s: di config, TIDAK di DB (tidak tercatat masa aktifnya)" % (proto, user))
+for s in selisih:
+    print(s)
+# Terkunci-wajar bukan selisih yang perlu catatan opsional.
+nyata = [s for s in selisih if "TERKUNCI" not in s]
+sys.exit(1 if nyata else 0)
+PYEOF
+}
+
+# rz_cek_port_bentrok — cetak "proto/port dipakai proses" untuk port
+# template yang dipegang proses asing. Return: 0 bersih, 1 bentrok,
+# 2 ss tidak tersedia (pemanggil wajib ulang cek sesudah apt).
+# Override mock: RZ_PF_SS_FILE. Proses ROODYZAIN sendiri + web server
+# yang dimatikan installer + stub resolved diizinkan.
+rz_cek_port_bentrok() {
+    local ss_out=""
+    if [ -n "${RZ_PF_SS_FILE:-}" ]; then
+        [ -f "$RZ_PF_SS_FILE" ] || return 2
+        ss_out="$(cat "$RZ_PF_SS_FILE" 2>/dev/null || true)"
+    elif command -v ss >/dev/null 2>&1; then
+        ss_out="$(timeout 15 ss -H -tulnp 2>/dev/null || true)"
+    else
+        return 2
+    fi
+    [ -n "$ss_out" ] || return 2
+    local bentrok
+    bentrok="$(printf '%s\n' "$ss_out" | RZ_TCP="$RZ_PORT_TCP_SEMUA" \
+        RZ_UDP="$RZ_PORT_UDP_SEMUA" awk '
+        BEGIN {
+            n = split(ENVIRON["RZ_TCP"], a, " ")
+            for (i = 1; i <= n; i++) izin["tcp/" a[i]] = 1
+            n = split(ENVIRON["RZ_UDP"], a, " ")
+            for (i = 1; i <= n; i++) izin["udp/" a[i]] = 1
+        }
+        {
+            proto = $1; lokal = $5
+            n = split(lokal, bagian, ":"); port = bagian[n]
+            kunci = proto "/" port
+            if (!(kunci in izin)) next
+            proc = ""
+            if (match($0, /users:\(\("[^"]+"/)) {
+                proc = substr($0, RSTART + 9, RLENGTH - 10)
+            }
+            if (proc ~ /^(haproxy|nginx|xray|dropbear|sshd|openvpn|hysteria|sslh|apache2|lighttpd|caddy|udp-custom|badvpn-udpgw)$/) next
+            if (proc ~ /^(slowdns|dnstt|systemd-resolve)/) next
+            # ws-stunnel jalan sebagai python3 di 10015 saja.
+            if (proc == "python3" && kunci == "tcp/10015") next
+            print kunci " dipakai " (proc == "" ? "proses tak dikenal" : proc)
+        }' | sort -u)"
+    if [ -n "$bentrok" ]; then
+        printf '%s\n' "$bentrok"
+        return 1
+    fi
+    return 0
+}
+
+# rz_validasi_template <repo-dir> — validasi isi template fodder di
+# preflight (audit terminal): xray.json parse + marker tiap inbound
+# client + tag/port unik + tag wajib; haproxy/nginx cek tekstual dan,
+# bila binary-nya ada, validasi kering di salinan sementara (cert
+# dummy, path include diarahkan ke template) supaya config rusak
+# ketahuan sebelum apt/menimpa apa pun. Cetak masalah, return 1.
+rz_validasi_template() {
+    local repo="$1" masalah=0 tmpd
+    if ! RZ_REPO_UJI="$repo" python3 - <<'PYEOF'
+import json, os, sys
+repo = os.environ["RZ_REPO_UJI"]
+try:
+    with open(repo + "/fodder/xray/xray.json") as f:
+        text = f.read()
+except OSError as e:
+    print("fodder/xray/xray.json tidak bisa dibaca: %s" % e); sys.exit(1)
+try:
+    cfg = json.loads("\n".join(
+        ln for ln in text.splitlines()
+        if not ln.strip().startswith("//") and not ln.strip().startswith("###")))
+except ValueError as e:
+    print("fodder/xray/xray.json bukan JSON valid: %s" % e); sys.exit(1)
+wajib = set(("vmess-ws vmess-ws-proxy vmess-grpc vmess-httpupgrade vmess-xhttp "
+             "vmess-slowdns vmess-ws-slowdns vless-ws vless-ws-proxy vless-grpc "
+             "vless-httpupgrade vless-xhttp vless-slowdns vless-ws-slowdns "
+             "vless-dnstt trojan-ws trojan-ws-proxy trojan-grpc "
+             "trojan-httpupgrade trojan-xhttp trojan-slowdns trojan-ws-slowdns "
+             "ss-ws ss-ws-proxy ss-grpc").split())
+tags, ports, client_ib = {}, {}, 0
+for ib in cfg.get("inbounds", []):
+    tag, port = ib.get("tag"), ib.get("port")
+    if tag in tags:
+        print("xray.json: tag dobel %s" % tag); sys.exit(1)
+    tags[tag] = ib.get("protocol")
+    if port is not None:
+        kunci = (ib.get("protocol"), port)
+        # Port sama antar protokol beda inbound tetap bentrok bind TCP.
+        if port in ports and ports[port] != tag:
+            print("xray.json: port %s dipakai %s dan %s" % (port, ports[port], tag))
+            sys.exit(1)
+        ports[port] = tag
+    if (ib.get("settings") or {}).get("clients") is not None:
+        client_ib += 1
+hilang = wajib - set(tags)
+if hilang:
+    print("xray.json: inbound wajib hilang: %s" % ",".join(sorted(hilang)))
+    sys.exit(1)
+marker = text.count("// __RZ_CLIENTS__")
+if marker != client_ib:
+    print("xray.json: marker __RZ_CLIENTS__ ada %d, inbound client %d" % (marker, client_ib))
+    sys.exit(1)
+if "dnstt.invalid" not in text:
+    print("xray.json: placeholder dnstt.invalid hilang"); sys.exit(1)
+PYEOF
+    then
+        masalah=1
+    fi
+    # Tekstual haproxy/nginx: bind/listen inti wajib ada.
+    local pola berkas
+    for pola in "bind \*:80" "bind \*:443" "bind \*:8080"; do
+        grep -qE "$pola" "${repo}/fodder/Haproxy/haproxy.cfg" 2>/dev/null \
+            || { echo "haproxy.cfg: pola '${pola}' hilang"; masalah=1; }
+    done
+    for pola in "listen 127.0.0.1:1010" "listen 127.0.0.1:1013" "listen 127.0.0.1:18080"; do
+        grep -qF "$pola" "${repo}/fodder/nginx/xray.conf" 2>/dev/null \
+            || { echo "nginx/xray.conf: '${pola}' hilang"; masalah=1; }
+    done
+    # Validasi kering bila binary tersedia (sebelum apt mungkin belum;
+    # dipanggil ulang sesudah apt). Semua di tmp, sistem tidak disentuh.
+    tmpd="$(mktemp -d /tmp/rz-tpl-uji.XXXXXX 2>/dev/null || true)"
+    if [ -n "$tmpd" ]; then
+        if command -v haproxy >/dev/null 2>&1 && command -v openssl >/dev/null 2>&1; then
+            if timeout 30 openssl req -x509 -newkey rsa:2048 -nodes \
+                    -keyout "${tmpd}/k.pem" -out "${tmpd}/c.pem" -days 1 \
+                    -subj "/CN=uji.invalid" >/dev/null 2>&1; then
+                cat "${tmpd}/c.pem" "${tmpd}/k.pem" > "${tmpd}/roodyzain.pem"
+                sed -e "s|/etc/haproxy/roodyzain.pem|${tmpd}/roodyzain.pem|g" \
+                    -e '/^[[:space:]]*user[[:space:]]/d' \
+                    -e '/^[[:space:]]*group[[:space:]]/d' \
+                    -e "s|/run/haproxy/admin.sock|${tmpd}/admin.sock|g" \
+                    -e "s|/run/haproxy.pid|${tmpd}/haproxy.pid|g" \
+                    "${repo}/fodder/Haproxy/haproxy.cfg" > "${tmpd}/haproxy.cfg"
+                if ! timeout 30 haproxy -c -f "${tmpd}/haproxy.cfg" >/dev/null 2>&1; then
+                    echo "haproxy.cfg: validasi kering haproxy -c gagal:"
+                    timeout 30 haproxy -c -f "${tmpd}/haproxy.cfg" 2>&1 | tail -n 3
+                    masalah=1
+                fi
+            fi
+        fi
+        if command -v nginx >/dev/null 2>&1 && [ -f /etc/nginx/mime.types ]; then
+            sed -e "s|include /etc/nginx/conf.d/\*.conf;|include ${repo}/fodder/nginx/xray.conf;|" \
+                -e "s|error_log /var/log/nginx/error.log|error_log ${tmpd}/nginx-error.log|" \
+                -e "s|pid /var/run/nginx.pid;|pid ${tmpd}/nginx.pid;|" \
+                -e '/^user /d' \
+                "${repo}/fodder/nginx/nginx.conf" > "${tmpd}/nginx.conf"
+            # access_log di xray.conf menunjuk /var/log/nginx (ada sesudah
+            # apt); sebelum itu nginx -t bisa gagal bukan karena template.
+            if [ -d /var/log/nginx ] \
+                && ! timeout 30 nginx -t -c "${tmpd}/nginx.conf" -p "${tmpd}" >/dev/null 2>&1; then
+                echo "nginx template: validasi kering nginx -t gagal:"
+                timeout 30 nginx -t -c "${tmpd}/nginx.conf" -p "${tmpd}" 2>&1 | tail -n 3
+                masalah=1
+            fi
+        fi
+        rm -rf "$tmpd"
+    fi
+    [ "$masalah" = "0" ]
+}
+
+# rz_verifikasi_akhir <service-inti...> — is-enabled + is-active +
+# listen port inti. Cetak masalah, return 1 bila ada. Enabled yang
+# diterima: enabled/static/indirect/generated/alias (unit SysV
+# dropbear tampil generated); disabled/masked/not-found = gagal.
+# Override mock: RZ_SYSTEMCTL_BIN, RZ_PF_SS_FILE.
+rz_verifikasi_akhir() {
+    local svc status masalah=0 ss_out="" port
+    for svc in "$@"; do
+        status="$(timeout 15 "${RZ_SYSTEMCTL_BIN:-systemctl}" is-enabled "$svc" 2>/dev/null || true)"
+        case "$status" in
+            enabled|static|indirect|generated|alias) ;;
+            *) echo "${svc}: tidak enabled (${status:-tidak dikenal})"; masalah=1 ;;
+        esac
+        if ! timeout 15 "${RZ_SYSTEMCTL_BIN:-systemctl}" is-active --quiet "$svc" 2>/dev/null; then
+            echo "${svc}: tidak active"; masalah=1
+        fi
+    done
+    if [ -n "${RZ_PF_SS_FILE:-}" ]; then
+        ss_out="$(cat "$RZ_PF_SS_FILE" 2>/dev/null || true)"
+    elif command -v ss >/dev/null 2>&1; then
+        ss_out="$(timeout 15 ss -H -tlnp 2>/dev/null || true)"
+    fi
+    if [ -z "$ss_out" ]; then
+        echo "ss tidak tersedia/kosong — listen port inti tidak bisa diverifikasi"
+        masalah=1
+    else
+        for port in $RZ_PORT_TCP_INTI; do
+            if ! printf '%s\n' "$ss_out" | awk -v p="$port" '
+                $1 == "tcp" { n = split($5, b, ":"); if (b[n] == p) ada = 1 }
+                END { exit(ada ? 0 : 1) }'; then
+                echo "tcp/${port}: tidak ada yang listen"; masalah=1
+            fi
+        done
+    fi
+    [ "$masalah" = "0" ]
+}
+
+# rz_sshd_efektif — verifikasi sshd -T: port 22 + passwordauth yes
+# (akun SSH pembeli login pakai password). Cetak masalah, return 1.
+rz_sshd_efektif() {
+    local out masalah=0
+    mkdir -p /run/sshd 2>/dev/null || true
+    out="$(timeout 15 "${RZ_SSHD_BIN:-sshd}" -T \
+        -C user=root,host=localhost,addr=127.0.0.1 2>/dev/null || true)"
+    if [ -z "$out" ]; then
+        echo "sshd -T gagal jalan"
+        return 1
+    fi
+    printf '%s\n' "$out" | grep -qx "port 22" \
+        || { echo "sshd efektif tidak listen port 22"; masalah=1; }
+    printf '%s\n' "$out" | grep -qx "passwordauthentication yes" \
+        || { echo "sshd efektif passwordauthentication bukan yes (akun SSH pembeli tidak bisa login password)"; masalah=1; }
+    [ "$masalah" = "0" ]
+}
+
+# rz_resolved_stub_efektif <prefix> — cetak nilai DNSStubListener
+# efektif (main lalu drop-in urut abjad, yang terakhir menang).
+rz_resolved_stub_efektif() {
+    local prefix="$1" f nilai="" v
+    for f in "${prefix}/etc/systemd/resolved.conf" \
+             "${prefix}"/etc/systemd/resolved.conf.d/*.conf; do
+        [ -f "$f" ] || continue
+        v="$(grep -E '^[[:space:]]*DNSStubListener=' "$f" 2>/dev/null | tail -n 1 \
+             | sed 's/.*=//' | tr -d '[:space:]')"
+        [ -n "$v" ] && nilai="$v"
+    done
+    printf '%s' "${nilai:-default}"
+}
+
+# rz_inventaris_asing <prefix> <dir-backup> — pindahkan config asing
+# yang bisa membentrok ROODYZAIN ke dir backup + cetak daftarnya:
+# nginx conf.d selain xray.conf, sites-enabled selain default, unit
+# inti asing (nginx/haproxy/dropbear/ssh/cron/fail2ban) dan drop-in
+# *.service.d untuk service inti/opsional ROODYZAIN. Return 0 selalu
+# (laporan); pemanggil mencatat catatan opsional bila ada yang pindah.
+rz_inventaris_asing() {
+    local prefix="$1" tujuan="$2" f nama rel
+    mkdir -p "$tujuan" || return 0
+    chmod 700 "$tujuan" 2>/dev/null || true
+    for f in "${prefix}"/etc/nginx/conf.d/*.conf \
+             "${prefix}"/etc/nginx/sites-enabled/*; do
+        [ -e "$f" ] || continue
+        nama="$(basename "$f")"
+        case "$f" in
+            */conf.d/xray.conf) continue ;;
+            */sites-enabled/default) continue ;;
+        esac
+        rel="${f#"${prefix}/"}"
+        mkdir -p "${tujuan}/$(dirname "$rel")" 2>/dev/null || continue
+        if mv "$f" "${tujuan}/${rel}" 2>/dev/null; then
+            echo "${rel} (nginx asing, dipindah ke backup)"
+        fi
+    done
+    for nama in nginx haproxy dropbear ssh cron fail2ban; do
+        f="${prefix}/etc/systemd/system/${nama}.service"
+        if [ -f "$f" ]; then
+            mkdir -p "${tujuan}/etc/systemd/system" 2>/dev/null || continue
+            if mv "$f" "${tujuan}/etc/systemd/system/${nama}.service" 2>/dev/null; then
+                echo "etc/systemd/system/${nama}.service (unit asing menimpa paket, dipindah ke backup)"
+            fi
+        fi
+    done
+    local svc
+    for svc in xray nginx haproxy dropbear ssh ws-stunnel hysteria2 \
+               udp-custom slowdns-1ftunnel slowdns-hc-loopback \
+               badvpn-7100 badvpn-7200 badvpn-7300 badvpn-7400 \
+               badvpn-7500 badvpn-7600 cron fail2ban; do
+        for f in "${prefix}/etc/systemd/system/${svc}.service.d"/*.conf; do
+            [ -f "$f" ] || continue
+            rel="${f#"${prefix}/"}"
+            mkdir -p "${tujuan}/$(dirname "$rel")" 2>/dev/null || continue
+            if mv "$f" "${tujuan}/${rel}" 2>/dev/null; then
+                echo "${rel} (drop-in asing, dipindah ke backup)"
+            fi
+        done
+    done
+    return 0
+}
+
+# rz_openvpn_pki_valid <prefix> — PKI lama masih valid (file lengkap,
+# cert belum kedaluwarsa, ditandatangani CA-nya, key cocok) =
+# pertahankan, jangan buat ulang (config client lama tetap berlaku).
+rz_openvpn_pki_valid() {
+    local prefix="$1" d="${1}/etc/openvpn"
+    local ca="${d}/easy-rsa/pki/ca.crt" crt="${d}/easy-rsa/pki/issued/server.crt"
+    local key="${d}/easy-rsa/pki/private/server.key" dh="${d}/easy-rsa/pki/dh.pem"
+    [ -s "$ca" ] && [ -s "$crt" ] && [ -s "$key" ] && [ -s "$dh" ] \
+        && [ -s "${d}/ta.key" ] || return 1
+    command -v openssl >/dev/null 2>&1 || return 1
+    timeout 15 openssl x509 -in "$crt" -noout -checkend 86400 >/dev/null 2>&1 || return 1
+    timeout 15 openssl verify -CAfile "$ca" "$crt" >/dev/null 2>&1 || return 1
+    local pub_crt pub_key
+    pub_crt="$(timeout 15 openssl x509 -in "$crt" -pubkey -noout 2>/dev/null)"
+    pub_key="$(timeout 15 openssl pkey -in "$key" -pubout 2>/dev/null)"
+    [ -n "$pub_crt" ] && [ "$pub_crt" = "$pub_key" ]
+}
+
+# rz_nama_1ft <awalan> <domain> — do.contoh.com -> x1ft-do.contoh.com
+rz_nama_1ft() {
+    local awalan="$1" domain="$2"
+    printf '%s-%s.%s' "$awalan" "${domain%%.*}" "${domain#*.}"
+}
+
+# rz_cek_ns_akhir <domain> <dnstt> <slowdns> — cek record NS slow/
+# dnstt/x1ft/ns1ft. Cetak nama yang NS-nya belum menunjuk domain
+# utama; return 1 bila ada. Override mock: RZ_NS_FILE ("nama target"
+# per baris). Tanpa dig/host: semua dilaporkan belum terverifikasi.
+rz_cek_ns_akhir() {
+    local domain="$1" dnstt="$2" slowdns="$3" nama target masalah=0
+    local daftar="${slowdns} ${dnstt} $(rz_nama_1ft x1ft "$domain") $(rz_nama_1ft ns1ft "$domain")"
+    for nama in $daftar; do
+        target=""
+        if [ -n "${RZ_NS_FILE:-}" ]; then
+            target="$(awk -v n="$nama" '$1 == n { print $2 }' "$RZ_NS_FILE" 2>/dev/null | head -n 1)"
+        elif command -v dig >/dev/null 2>&1; then
+            target="$(timeout 10 dig +short +time=3 +tries=1 NS "$nama" 2>/dev/null | head -n 1 | sed 's/\.$//')"
+        elif command -v host >/dev/null 2>&1; then
+            target="$(timeout 10 host -t NS "$nama" 2>/dev/null \
+                | awk '/name server/ { print $NF }' | head -n 1 | sed 's/\.$//')"
+        fi
+        if [ "$target" != "$domain" ]; then
+            echo "${nama} (NS: ${target:-tidak ada/belum terverifikasi}, wajib ${domain})"
+            masalah=1
+        fi
+    done
+    [ "$masalah" = "0" ]
+}
+
+# rz_cek_aaaa <domain> — cetak record AAAA bila ada (HAProxy bind
+# IPv4; AAAA ke tempat lain bikin sebagian client gagal connect).
+# Override mock: RZ_AAAA_FILE.
+rz_cek_aaaa() {
+    local domain="$1"
+    if [ -n "${RZ_AAAA_FILE:-}" ]; then
+        cat "$RZ_AAAA_FILE" 2>/dev/null
+        return 0
+    fi
+    if command -v dig >/dev/null 2>&1; then
+        timeout 10 dig +short +time=3 +tries=1 AAAA "$domain" 2>/dev/null
+    elif command -v getent >/dev/null 2>&1; then
+        timeout 10 getent ahostsv6 "$domain" 2>/dev/null \
+            | awk '{ print $1 }' | sort -u
+    fi
+    return 0
+}
+
+# rz_binary_sehat <path> <jenis> — binary ada tapi korup tidak boleh
+# dilewati: tes version (xray/acme/hysteria) / SHA tercatat
+# (udp-custom, tanpa subcommand version yang aman dijalankan).
+rz_binary_sehat() {
+    local path="$1" jenis="$2"
+    [ -x "$path" ] || return 1
+    case "$jenis" in
+        xray)     timeout 15 "$path" version >/dev/null 2>&1 ;;
+        acme)     timeout 15 "$path" --version >/dev/null 2>&1 ;;
+        hysteria) timeout 15 "$path" version >/dev/null 2>&1 ;;
+        udp-custom)
+            [ -n "${UDP_CUSTOM_SHA256:-}" ] || return 0
+            [ "$(sha256sum "$path" 2>/dev/null | awk '{print $1}')" = "$UDP_CUSTOM_SHA256" ] ;;
+        *)        [ -s "$path" ] ;;
+    esac
+}
+
+# rz_salin_atomik <sumber> <tujuan> — salin via tmp di dir tujuan
+# lalu mv (tidak ada file setengah tertulis bila putus di tengah).
+rz_salin_atomik() {
+    local sumber="$1" tujuan="$2" tmp
+    tmp="$(mktemp "$(dirname "$tujuan")/.rz-salin.XXXXXX" 2>/dev/null)" || return 1
+    if cp "$sumber" "$tmp" && chmod 755 "$tmp" && mv -f "$tmp" "$tujuan"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+# rz_gabung_pem_atomik <crt> <key> <pem> — gabung cert+key atomik.
+rz_gabung_pem_atomik() {
+    local crt="$1" key="$2" pem="$3" tmp
+    tmp="$(mktemp "$(dirname "$pem")/.rz-pem.XXXXXX" 2>/dev/null)" || return 1
+    if cat "$crt" "$key" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$pem"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+# rz_segarkan_cert_hysteria <pem> <dir> — pisah pem terbaru ke
+# fullchain.cer/key.pem Hysteria2 secara atomik. Return 1 bila gagal.
+rz_segarkan_cert_hysteria() {
+    local pem="$1" dir="$2" tmpc tmpk
+    [ -s "$pem" ] || return 1
+    mkdir -p "$dir" || return 1
+    tmpc="$(mktemp "${dir}/.rz-cer.XXXXXX" 2>/dev/null)" || return 1
+    tmpk="$(mktemp "${dir}/.rz-key.XXXXXX" 2>/dev/null)" || { rm -f "$tmpc"; return 1; }
+    awk -v c="$tmpc" -v k="$tmpk" \
+        '/-----BEGIN CERTIFICATE-----/{f=c} /-----BEGIN .*PRIVATE KEY-----/{f=k} f{print > f}' \
+        "$pem"
+    if [ -s "$tmpc" ] && [ -s "$tmpk" ]; then
+        chmod 644 "$tmpc"; chmod 600 "$tmpk"
+        mv -f "$tmpc" "${dir}/fullchain.cer" && mv -f "$tmpk" "${dir}/key.pem"
+        return $?
+    fi
+    rm -f "$tmpc" "$tmpk"
+    return 1
+}
+
 
 # === RZ-REINSTALL-FUNGSI-SELESAI ===
 
@@ -905,7 +1550,7 @@ if [ "${1:-}" = "--background-run" ]; then
         || gagal "RZ_DOMAIN_DNSTT tidak valid: '${DOMAIN_DNSTT}' (contoh: dnstt.${DOMAIN})."
     [ "$DOMAIN_DNSTT" != "$DOMAIN" ] \
         || gagal "Domain DNSTT tidak boleh sama dengan domain utama (${DOMAIN}) — pakai subdomain, contoh dnstt.${DOMAIN}."
-    exec > >(tee -a "$LOG_INSTALL") 2>&1
+    rz_mulai_tee_log "$LOG_INSTALL"
     info "Mode background: log dicatat ke $LOG_INSTALL"
 fi
 
@@ -961,26 +1606,28 @@ if [ "$RZ_BG_RUN" = "0" ]; then
     cek_password_install
 fi
 
-# Self-bootstrap: bila setup.sh dijalankan sendirian tanpa folder repo
-# (mis. hanya setup.sh yang diunduh, fodder/ tidak ada), unduh repo
-# lengkap dari GitHub supaya instalasi tetap jalan tanpa halangan.
+# Self-bootstrap: bila file wajib APA PUN hilang (audit terminal:
+# dulu hanya fodder/xray/xray.json yang memicu — repo setengah
+# terunduh lolos sampai gagal di tengah), unduh repo lengkap dari
+# GitHub supaya instalasi tetap jalan tanpa halangan.
 # URL repo: https://github.com/roodyzain7/roodyzain-vpn
-# Bila unduhan gagal, lanjut ke pengecekan file biasa yang akan
-# menampilkan pesan error yang jelas.
-if [ "$RZ_BG_RUN" = "0" ] && [ ! -f "${REPO_DIR}/fodder/xray/xray.json" ]; then
-    info "Folder fodder/ tidak ditemukan — mengunduh repo lengkap dari GitHub..."
+# Berlaku foreground maupun background.
+if ! YANG_HILANG="$(rz_cek_file_repo "$REPO_DIR")"; then
+    peringatan "File repo tidak lengkap di ${REPO_DIR}:"
+    printf '%s\n' "$YANG_HILANG" | sed 's/^/  - /' >&2
+    info "Mengunduh repo lengkap dari GitHub..."
     _BOOTSTRAP_DIR="$(mktemp -d /tmp/roodyzain-bootstrap.XXXXXX 2>/dev/null)"
     if [ -n "${_BOOTSTRAP_DIR}" ] \
-        && curl -fsSL --max-time 120 -o "${_BOOTSTRAP_DIR}/repo.tar.gz" "https://github.com/roodyzain7/roodyzain-vpn/archive/refs/heads/main.tar.gz" \
+        && curl -fsSL --retry 2 --retry-delay 2 --max-time 120 -o "${_BOOTSTRAP_DIR}/repo.tar.gz" "https://github.com/roodyzain7/roodyzain-vpn/archive/refs/heads/main.tar.gz" \
         && tar xzf "${_BOOTSTRAP_DIR}/repo.tar.gz" -C "${_BOOTSTRAP_DIR}" \
-        && [ -f "${_BOOTSTRAP_DIR}/roodyzain-vpn-main/fodder/xray/xray.json" ]; then
+        && rz_cek_file_repo "${_BOOTSTRAP_DIR}/roodyzain-vpn-main" >/dev/null; then
         REPO_DIR="${_BOOTSTRAP_DIR}/roodyzain-vpn-main"
         ok "Repo lengkap terunduh ke ${REPO_DIR}."
     else
-        peringatan "Gagal mengunduh repo lengkap — lanjut dengan pengecekan file biasa."
         [ -n "${_BOOTSTRAP_DIR}" ] && rm -rf "${_BOOTSTRAP_DIR}"
+        gagal "Repo tidak lengkap dan unduhan repo lengkap gagal. Lengkapi dulu isi repo (fodder/ + project/) sebelum instalasi. Belum ada yang diubah di sistem."
     fi
-    unset _BOOTSTRAP_DIR
+    unset _BOOTSTRAP_DIR YANG_HILANG
 fi
 
 # ------------------------------------------------------------------
@@ -988,8 +1635,8 @@ fi
 # ------------------------------------------------------------------
 # Lengkap (audit 23 Des 2026): semua fodder yang dipakai/disalin +
 # semua project/* termasuk menu + bundel binary berpotongan tanpa
-# lubang + sintaks bash semua script. Dulu hanya 5 file dicek —
-# repo tak lengkap baru ketahuan di tengah/akhir instalasi.
+# lubang + sintaks bash/shebang/CRLF semua script + isi template
+# fodder (xray.json marker/tag/port, haproxy/nginx kering).
 if ! YANG_HILANG="$(rz_cek_file_repo "$REPO_DIR")"; then
     echo -e "${MERAH}File repo berikut hilang/kosong di ${REPO_DIR}:${RESET}" >&2
     printf '%s\n' "$YANG_HILANG" | sed 's/^/  - /' >&2
@@ -998,11 +1645,18 @@ fi
 unset YANG_HILANG
 
 if ! SCRIPT_RUSAK="$(rz_cek_sintaks_repo "$REPO_DIR")"; then
-    echo -e "${MERAH}Script repo berikut sintaksnya rusak:${RESET}" >&2
+    echo -e "${MERAH}Script repo berikut rusak:${RESET}" >&2
     printf '%s\n' "$SCRIPT_RUSAK" | sed 's/^/  - /' >&2
     gagal "Perbaiki script yang rusak / unduh ulang repo sebelum instalasi."
 fi
 unset SCRIPT_RUSAK
+
+if ! TEMPLATE_RUSAK="$(rz_validasi_template "$REPO_DIR")"; then
+    echo -e "${MERAH}Template fodder tidak valid:${RESET}" >&2
+    printf '%s\n' "$TEMPLATE_RUSAK" | sed 's/^/  - /' >&2
+    gagal "Perbaiki template fodder yang rusak / unduh ulang repo sebelum instalasi. Belum ada yang diubah di sistem."
+fi
+unset TEMPLATE_RUSAK
 
 ok "Semua file repo yang dibutuhkan tersedia dan sintaksnya valid."
 
@@ -1029,11 +1683,39 @@ if [ -f /etc/xray/config.json ]; then
         peringatan "Config Xray lama tidak bisa dibaca (tidak ada akun Xray di database) — akan di-backup lalu ditimpa template baru."
     fi
 fi
+RZ_SEMUA_TERKUNCI=0
+if [ "$RZ_DB_XRAY_BERISI" = "1" ] && [ "${JUMLAH_CLIENT_LAMA:-0}" = "0" ] \
+    && rz_semua_xray_terkunci ""; then
+    RZ_SEMUA_TERKUNCI=1
+fi
 KEPUTUSAN_REINSTALL="$(rz_keputusan_reinstall "$RZ_DB_XRAY_BERISI" \
-    "$RZ_DB_NONXRAY_BERISI" "${JUMLAH_CLIENT_LAMA:-0}")"
+    "$RZ_DB_NONXRAY_BERISI" "${JUMLAH_CLIENT_LAMA:-0}" "$RZ_SEMUA_TERKUNCI")"
+unset RZ_SEMUA_TERKUNCI
+# Cocokkan email DB vs config per user (audit terminal): selisih
+# dilaporkan sejak awal, bukan ketahuan dari pembeli yang gagal
+# connect. Terkunci limitip = wajar, bukan selisih.
+if [ -f /etc/xray/config.json ]; then
+    if ! SELISIH_DB="$(rz_cocok_db_config "" /etc/xray/config.json)"; then
+        peringatan "Selisih database akun vs config lama:"
+        printf '%s\n' "$SELISIH_DB" | sed 's/^/  - /' >&2
+        catat_gagal_opsional "Selisih DB akun vs config" "Periksa daftar selisih di log instalasi; buat ulang akun yang di DB tapi tidak di config, atau hapus client tanpa DB."
+    elif [ -n "$SELISIH_DB" ]; then
+        info "Pencocokan DB vs config: $SELISIH_DB"
+    fi
+    unset SELISIH_DB
+fi
 case "$KEPUTUSAN_REINSTALL" in
     tolak)
         gagal "Database akun Xray berisi tapi tidak ada client ber-email di config lama — akun Xray tidak bisa dipertahankan otomatis. Instalasi dihentikan sebelum apa pun ditimpa. Backup dulu (menu backup) / restore dari backup, lalu ulangi."
+        ;;
+    terkunci)
+        # Semua akun Xray terkunci limitip (audit terminal): client
+        # memang dihapus dari config oleh limitip, dulu reinstall
+        # ditolak seolah akun hilang. Lanjut; lockfile dipertahankan
+        # dan akun TIDAK dihidupkan lagi (buka: limitip unlock).
+        AKUN_LAMA=0
+        peringatan "INSTALL ULANG: semua akun Xray lama sedang TERKUNCI limitip — instalasi LANJUT, kunci dipertahankan, akun tidak dihidupkan lagi."
+        peringatan "Config lama akan di-backup bertimestamp di /root sebelum ditimpa. Buka kunci sesudah instalasi: limitip unlock <user>"
         ;;
     pertahankan)
         # SSH/Hysteria2-saja (audit 23 Des 2026): dulu ikut ditolak
@@ -1047,7 +1729,7 @@ case "$KEPUTUSAN_REINSTALL" in
         AKUN_LAMA=1
         peringatan "INSTALL ULANG DI VPS BERISI AKUN terdeteksi (${JUMLAH_CLIENT_LAMA} client Xray di config lama)."
         peringatan "Config lama akan di-backup bertimestamp di /root sebelum ditimpa, client lama digabung ke config baru, database akun + akun SSH + password Hysteria2 dipertahankan."
-        peringatan "Pengaturan khusus config lama (WARP, domain kedua) tidak ikut — pasang ulang lewat Features [18]/[19] sesudah instalasi. Sertifikat OpenVPN dibuat ulang, config client OpenVPN lama tidak berlaku lagi."
+        peringatan "Pengaturan khusus config lama (WARP, domain kedua) tidak ikut — pasang ulang lewat Features [18]/[19] sesudah instalasi. PKI OpenVPN dipertahankan bila masih valid."
         # Validasi kering: gabung ke salinan template di /tmp. Gagal di
         # sini = berhenti sekarang, bukan sesudah config tertimpa.
         _UJI_GABUNG="$(mktemp /tmp/rz-uji-gabung.XXXXXX)"
@@ -1062,6 +1744,16 @@ case "$KEPUTUSAN_REINSTALL" in
         ;;
 esac
 unset KEPUTUSAN_REINSTALL
+
+# State domain lama ditangkap SEBELUM ditimpa (audit terminal):
+# file domain baru hanya ditulis sesudah sertifikat sukses, dan
+# slowdns-domain custom lama dipertahankan saat reinstall.
+RZ_DOMAIN_LAMA="$(head -n 1 /etc/xray/domain 2>/dev/null || true)"
+RZ_SLOWDNS_LAMA="$(head -n 1 /etc/xray/slowdns-domain 2>/dev/null || true)"
+RZ_DNSTT_LAMA="$(head -n 1 /etc/xray/dnstt-domain 2>/dev/null || true)"
+RZ_DOMAIN_LAMA="$(rz_normalisasi_domain "$RZ_DOMAIN_LAMA")"
+RZ_SLOWDNS_LAMA="$(rz_normalisasi_domain "$RZ_SLOWDNS_LAMA")"
+RZ_DNSTT_LAMA="$(rz_normalisasi_domain "$RZ_DNSTT_LAMA")"
 
 # ------------------------------------------------------------------
 # 3. Minta domain + validasi, lalu domain DNSTT
@@ -1142,6 +1834,26 @@ info "Domain DNSTT: ${DOMAIN_DNSTT}"
 info "Pastikan record NS ${DOMAIN_DNSTT} dan slow.${DOMAIN} sudah menunjuk ke VPS ini."
 fi
 
+# Domain SlowDNS efektif: custom lama dipertahankan (bukan
+# slow.<domain-lama> bawaan), selain itu slow.<domain>.
+SLOWDNS_DOMAIN="slow.${DOMAIN}"
+if [ -n "$RZ_SLOWDNS_LAMA" ] && rz_domain_valid "$RZ_SLOWDNS_LAMA" \
+    && [ "$RZ_SLOWDNS_LAMA" != "slow.${DOMAIN}" ] \
+    && [ "$RZ_SLOWDNS_LAMA" != "slow.${RZ_DOMAIN_LAMA}" ]; then
+    SLOWDNS_DOMAIN="$RZ_SLOWDNS_LAMA"
+    peringatan "Domain SlowDNS custom lama dipertahankan: ${SLOWDNS_DOMAIN} (bukan slow.${DOMAIN})."
+fi
+info "Domain SlowDNS: ${SLOWDNS_DOMAIN}"
+# Record AAAA (audit terminal): HAProxy bind IPv4; AAAA menunjuk ke
+# tempat lain bikin sebagian client gagal connect walau A benar.
+AAAA_DOMAIN="$(rz_cek_aaaa "$DOMAIN" | head -n 3)"
+if [ -n "$AAAA_DOMAIN" ]; then
+    peringatan "Domain ${DOMAIN} punya record AAAA: $(printf '%s' "$AAAA_DOMAIN" | tr '\n' ' ')"
+    peringatan "Pastikan AAAA menunjuk IPv6 VPS ini, atau hapus record AAAA-nya — HAProxy ROODYZAIN listen IPv4."
+    catat_gagal_opsional "Record AAAA ${DOMAIN}" "Hapus AAAA atau arahkan ke IPv6 VPS ini di panel DNS, lalu cek lagi dari HP."
+fi
+unset AAAA_DOMAIN
+
 # ------------------------------------------------------------------
 # 3b. Pilih cara instalasi: di balik layar (background) atau manual
 # ------------------------------------------------------------------
@@ -1163,6 +1875,13 @@ if [ "$RZ_BG_RUN" = "0" ]; then
     case "${PILIH_MODE:-1}" in
         2)
             info "Install manual (foreground) — jangan tutup terminal sampai selesai."
+            # Log foreground diputar + dicatat seperti background
+            # (audit terminal): hasil lama tidak terbaca sebagai
+            # hasil instalasi ini, dan log tetap ada bila SSH putus.
+            rz_log_install_baru "$LOG_INSTALL" \
+                || gagal "Tidak bisa menyiapkan log instalasi ${LOG_INSTALL}."
+            rz_mulai_tee_log "$LOG_INSTALL"
+            info "Log instalasi dicatat ke ${LOG_INSTALL}."
             ;;
         *)
             info "Install di balik layar — menyiapkan proses background..."
@@ -1180,6 +1899,7 @@ if [ "$RZ_BG_RUN" = "0" ]; then
             # screen lebih enak (bisa dilihat ulang), nohup+setsid jadi cadangan.
             if command -v screen >/dev/null 2>&1; then
                 RZ_LOCK_HELD=1 RZ_DOMAIN="$DOMAIN" RZ_DOMAIN_DNSTT="$DOMAIN_DNSTT" RZ_REPO_DIR="$REPO_DIR" \
+                    RZ_INSTALL_BADVPN="${RZ_INSTALL_BADVPN:-0}" RZ_ACME_EMAIL="${RZ_ACME_EMAIL:-}" \
                     screen -dmS roodyzain bash "$0" --background-run
                 LAUNCHER="screen"
                 # Verifikasi anak benar-benar hidup: screen exit 0
@@ -1193,6 +1913,7 @@ if [ "$RZ_BG_RUN" = "0" ]; then
                 fi
             else
                 RZ_LOCK_HELD=1 RZ_DOMAIN="$DOMAIN" RZ_DOMAIN_DNSTT="$DOMAIN_DNSTT" RZ_REPO_DIR="$REPO_DIR" \
+                    RZ_INSTALL_BADVPN="${RZ_INSTALL_BADVPN:-0}" RZ_ACME_EMAIL="${RZ_ACME_EMAIL:-}" \
                     setsid nohup bash "$0" --background-run >/dev/null 2>&1 < /dev/null &
                 PID_ANAK=$!
                 LAUNCHER="nohup"
@@ -1246,7 +1967,7 @@ apt() {
 # Matikan dulu timer update otomatis Ubuntu — sering memegang kunci
 # dpkg sehingga apt installer menunggu lalu mati di tengah jalan.
 timeout 120 systemctl stop apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
-systemctl disable apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+timeout 60 systemctl disable apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
 
 # Pulihkan paket yang konfigurasinya sempat terpotong.
 timeout 300 dpkg --configure -a 2>/dev/null || true
@@ -1263,23 +1984,56 @@ if command -v debconf-set-selections >/dev/null 2>&1; then
     echo "iptables-persistent iptables-persistent/autosave_v6 boolean true" | debconf-set-selections 2>/dev/null || true
 fi
 
-info "Menginstal paket yang dibutuhkan..."
+info "Menginstal paket inti..."
+# Paket inti vs opsional TERPISAH (audit terminal): dulu satu paket
+# opsional (vnstat/lsof/dll) yang tidak ada di mirror menggagalkan
+# seluruh instalasi. Inti gagal = berhenti; opsional gagal =
+# catatan, instalasi lanjut.
 apt install -y \
     curl wget socat cron screen iptables iptables-persistent netfilter-persistent \
     haproxy nginx dropbear openvpn easy-rsa openssh-server \
-    vnstat fail2ban jq uuid-runtime openssl git unzip zip dnsutils \
-    lsof psmisc python3 python3-yaml procps iproute2 ca-certificates gnupg \
-    || gagal "apt install gagal/timeout 900 dtk. Periksa jaringan/mirror, lalu ulangi instalasi."
-
-ok "Paket sistem terinstal."
+    jq uuid-runtime openssl python3 python3-yaml procps iproute2 \
+    ca-certificates gnupg \
+    || gagal "apt install paket inti gagal/timeout 900 dtk. Periksa jaringan/mirror, lalu ulangi instalasi."
+ok "Paket inti terinstal."
+info "Menginstal paket opsional (vnstat, fail2ban, dnsutils, dll)..."
+if apt install -y vnstat fail2ban git unzip zip dnsutils lsof psmisc; then
+    ok "Paket opsional terinstal."
+else
+    peringatan "Paket opsional gagal diinstal — instalasi lanjut tanpa vnstat/fail2ban/dnsutils/lsof/psmisc/zip."
+    catat_gagal_opsional "Paket opsional apt" "Jalankan: apt install -y vnstat fail2ban git unzip zip dnsutils lsof psmisc — lalu jalankan ulang setup.sh."
+fi
+# ss awal tidak ada: cek port template DIULANG sekarang iproute2
+# terpasang, sebelum config apa pun ditimpa.
+if [ "${RZ_PF_SS_TIDAK_ADA:-0}" = "1" ]; then
+    RZ_PF_SS_TIDAK_ADA=0
+    if ! BENTROK_PORT="$(rz_cek_port_bentrok)"; then
+        peringatan "Port template ROODYZAIN sudah dipakai proses lain:"
+        printf '%s\n' "$BENTROK_PORT" | sed 's/^/  - /' >&2
+        gagal "Matikan proses di atas dulu, lalu ulangi instalasi. Config lama belum ditimpa."
+    fi
+    unset BENTROK_PORT
+    ok "Cek port sesudah apt: bersih."
+fi
+# Template divalidasi kering ulang sesudah apt: binary haproxy/nginx
+# sekarang ada, jadi validasi keringnya benar-benar jalan.
+if ! TEMPLATE_RUSAK="$(rz_validasi_template "$REPO_DIR")"; then
+    echo -e "${MERAH}Template fodder tidak valid (validasi kering sesudah apt):${RESET}" >&2
+    printf '%s\n' "$TEMPLATE_RUSAK" | sed 's/^/  - /' >&2
+    gagal "Perbaiki template fodder / unduh ulang repo, lalu ulangi instalasi. Config lama belum ditimpa."
+fi
+unset TEMPLATE_RUSAK
 
 # Debian 12 minimal tidak memasang rsyslog bawaan (Ubuntu iya) — tanpa ini
 # /var/log/auth.log tidak ada dan fail2ban jail sshd gagal start.
 # Ditemukan saat install pertama di VPS 126, 10 Des 2026.
 if [ "${ID:-}" = "debian" ]; then
     info "Debian terdeteksi — memasang rsyslog untuk fail2ban..."
-    apt install -y rsyslog || gagal "apt install rsyslog gagal/timeout 900 dtk. Periksa jaringan/mirror, lalu ulangi instalasi."
-    systemctl enable --now rsyslog >/dev/null 2>&1 || true
+    if ! apt install -y rsyslog; then
+        peringatan "rsyslog gagal diinstal — fail2ban jail sshd mungkin tidak jalan, instalasi lanjut."
+        catat_gagal_opsional "rsyslog (fail2ban)" "Jalankan: apt install -y rsyslog — lalu jalankan ulang setup.sh."
+    fi
+    timeout 60 systemctl enable --now rsyslog >/dev/null 2>&1 || true
     timeout 120 systemctl restart ssh >/dev/null 2>&1 || true
     ok "rsyslog terpasang (fail2ban sshd bisa log ke /var/log/auth.log)."
 fi
@@ -1306,13 +2060,13 @@ done
 # DB Hysteria2 (touch = buat bila belum ada, isi lama dipertahankan).
 touch /etc/xray/hysteria2/.hysteria.db /etc/xray/hysteria2/.trial.db
 
-printf '%s\n' "$DOMAIN" > /etc/xray/domain
-
-# Domain SlowDNS HC (slow.<domain>) + DNSTT DeemXray (dnstt.<domain>)
-# — dua domain berbeda, jangan dicampur: HC dipakai setslowdns +
-# installer 1FTunnel, DNSTT dibaca panel untuk output DeemXray.
-printf 'slow.%s\n' "$DOMAIN" > /etc/xray/slowdns-domain
-printf '%s\n' "$DOMAIN_DNSTT" > /etc/xray/dnstt-domain
+# File domain TIDAK ditulis di sini (audit terminal): ditulis
+# sesudah sertifikat sukses di langkah 7, supaya instalasi yang
+# gagal di sertifikat tidak meninggalkan state domain baru yang
+# menunjuk cert lama. State lama sudah ditangkap + akan di-backup.
+chmod 750 /etc/xray /etc/xray/vmess /etc/xray/vless /etc/xray/trojan \
+    /etc/xray/shadowsocks /etc/xray/ssh /etc/xray/hysteria2
+chmod 600 /etc/xray/*/*.db 2>/dev/null || true
 # IP publik untuk kolom DNS Server output SlowDNS/DNSTT panel.
 IP_PUBLIK="$(curl -fsS --max-time 10 https://ipinfo.io/ip 2>/dev/null || true)"
 [ -n "$IP_PUBLIK" ] && printf '%s\n' "$IP_PUBLIK" > /etc/xray/server-ip
@@ -1332,10 +2086,11 @@ if [ ! -f /etc/xray/telegram.conf ]; then
 fi
 
 touch /var/log/xray/access.log /var/log/xray/error.log
-# Log ditulis xray yang jalan sebagai root.
+# Log ditulis xray yang jalan sebagai root. access.log berisi IP +
+# email pembeli: 640, bukan world-readable (audit terminal).
 chown -R root:root /var/log/xray
-chmod 755 /var/log/xray
-chmod 644 /var/log/xray/access.log /var/log/xray/error.log
+chmod 750 /var/log/xray
+chmod 640 /var/log/xray/access.log /var/log/xray/error.log
 
 ok "Direktori state dan database siap."
 
@@ -1352,27 +2107,33 @@ judul "Menginstal Xray core"
 # VPS lain / ke Muse). Binary resmi disimpan sebagai xray.official.
 # Bila binary sudah ada (instalasi sebelumnya), lewati unduhan —
 # unduh ulang rawan gagal bila jaringan ke GitHub sedang tidak stabil.
-if [ -x /usr/local/bin/xray ]; then
-    info "Xray sudah terinstal — unduhan dilewati."
+if [ -x /usr/local/bin/xray ] && rz_binary_sehat /usr/local/bin/xray xray; then
+    info "Xray sudah terinstal dan sehat — unduhan dilewati."
 else
+    if [ -x /usr/local/bin/xray ]; then
+        peringatan "Binary Xray ada tapi korup (tes version gagal) — dipasang ulang."
+        mv -f /usr/local/bin/xray "/usr/local/bin/xray.korup-$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
+    fi
     # Coba ulang (audit fresh 23 Des 2026): GitHub hiccup sesaat dulu
     # langsung menggagalkan instalasi sesudah apt belasan menit.
+    _XRAY_INSTALL_SH="$(mktemp /tmp/rz-xray-install.XXXXXX.sh)"
     for _coba in 1 2 3; do
         if curl -fsSL --retry 2 --retry-delay 2 --max-time 120 \
-                -o /tmp/xray-install.sh \
+                -o "$_XRAY_INSTALL_SH" \
                 https://github.com/XTLS/Xray-install/raw/main/install-release.sh \
-            && timeout 300 bash /tmp/xray-install.sh install \
-            && [ -x /usr/local/bin/xray ]; then
+            && timeout 300 bash "$_XRAY_INSTALL_SH" install \
+            && rz_binary_sehat /usr/local/bin/xray xray; then
             break
         fi
         [ "$_coba" -lt 3 ] && peringatan "Instal Xray resmi gagal (percobaan ${_coba}/3), coba lagi..."
         sleep 3
     done
-    unset _coba
+    rm -f "$_XRAY_INSTALL_SH"
+    unset _coba _XRAY_INSTALL_SH
 fi
 
-if [ ! -x /usr/local/bin/xray ]; then
-    gagal "Binary Xray tidak ditemukan setelah instalasi (/usr/local/bin/xray)."
+if ! rz_binary_sehat /usr/local/bin/xray xray; then
+    gagal "Binary Xray tidak ditemukan/korup setelah instalasi (/usr/local/bin/xray)."
 fi
 
 # Pasang Xray DNSTT dari repo (base64 dipecah 5 bagian + checksum
@@ -1388,14 +2149,15 @@ RZ_XRAY_SHA_SKRG="$(sha256sum /usr/local/bin/xray 2>/dev/null | awk '{print $1}'
 if [ "$RZ_XRAY_SHA_SKRG" = "$RZ_XRAY_CUSTOM_SHA" ]; then
     ok "Xray DNSTT custom sudah terpasang (SHA sama) — dilewati."
 elif ls "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* >/dev/null 2>&1; then
+    _XRAY_DNSTT_TMP="$(mktemp /tmp/rz-xray-dnstt.XXXXXX)"
     RZ_XRAY_CFG_UJI="/etc/xray/config.json"
     [ -f "$RZ_XRAY_CFG_UJI" ] || RZ_XRAY_CFG_UJI="${REPO_DIR}/fodder/xray/xray.json"
-    if cat "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* | base64 -d > /tmp/xray-dnstt 2>/dev/null \
-        && [ "$(sha256sum /tmp/xray-dnstt 2>/dev/null | awk '{print $1}')" = "$RZ_XRAY_CUSTOM_SHA" ] \
-        && chmod 755 /tmp/xray-dnstt \
-        && /tmp/xray-dnstt run -test -config "$RZ_XRAY_CFG_UJI" >/dev/null 2>&1 \
+    if cat "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* | base64 -d > "$_XRAY_DNSTT_TMP" 2>/dev/null \
+        && [ "$(sha256sum "$_XRAY_DNSTT_TMP" 2>/dev/null | awk '{print $1}')" = "$RZ_XRAY_CUSTOM_SHA" ] \
+        && chmod 755 "$_XRAY_DNSTT_TMP" \
+        && "$_XRAY_DNSTT_TMP" run -test -config "$RZ_XRAY_CFG_UJI" >/dev/null 2>&1 \
         && cp -a /usr/local/bin/xray /usr/local/bin/xray.official \
-        && install -m 755 /tmp/xray-dnstt /usr/local/bin/xray.new \
+        && install -m 755 "$_XRAY_DNSTT_TMP" /usr/local/bin/xray.new \
         && mv /usr/local/bin/xray.new /usr/local/bin/xray; then
         if /usr/local/bin/xray version >/dev/null 2>&1; then
             ok "Xray DNSTT terpasang (custom 26.11.9 build 4c63e95, DNSTT DeemXray aktif)."
@@ -1409,7 +2171,8 @@ elif ls "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* >/dev/null 2>&1; then
         peringatan "Xray DNSTT gagal dipasang — lanjut pakai Xray resmi, DNSTT DeemXray tidak connect."
         catat_gagal_opsional "Binary Xray DNSTT (custom)" "Update script lewat Features [17], lalu jalankan ulang setup.sh supaya binary bundel terpasang."
     fi
-    rm -f /tmp/xray-dnstt
+    rm -f "$_XRAY_DNSTT_TMP"
+    unset _XRAY_DNSTT_TMP
 else
     peringatan "File xray-dnstt.b64.part* tidak ada di repo — lanjut pakai Xray resmi, DNSTT DeemXray tidak connect."
     catat_gagal_opsional "Binary Xray DNSTT (custom)" "Update script lewat Features [17], lalu jalankan ulang setup.sh supaya binary bundel terpasang."
@@ -1424,31 +2187,50 @@ judul "Menerbitkan sertifikat TLS untuk ${DOMAIN}"
 # acme.sh TIDAK dibundel di repo — diambil dari installer resminya.
 # Coba ulang + cadangan tarball GitHub (audit fresh 23 Des 2026):
 # dulu get.acme.sh hiccup sekali = instalasi mati total di sini.
-if [ ! -x /root/.acme.sh/acme.sh ]; then
+if ! rz_binary_sehat /root/.acme.sh/acme.sh acme; then
+    [ -x /root/.acme.sh/acme.sh ] \
+        && peringatan "acme.sh ada tapi korup (tes --version gagal) — dipasang ulang, sertifikat lama di home acme.sh dipertahankan."
     info "Menginstal acme.sh..."
     for _coba in 1 2 3; do
         curl -fsSL --retry 2 --retry-delay 2 --max-time 120 \
             https://get.acme.sh 2>/dev/null | timeout 180 sh >/dev/null 2>&1 || true
-        [ -x /root/.acme.sh/acme.sh ] && break
+        rz_binary_sehat /root/.acme.sh/acme.sh acme && break
         [ "$_coba" -lt 3 ] && peringatan "Instal acme.sh gagal (percobaan ${_coba}/3), coba lagi..."
         sleep 3
     done
     unset _coba
-    if [ ! -x /root/.acme.sh/acme.sh ]; then
+    if ! rz_binary_sehat /root/.acme.sh/acme.sh acme; then
         peringatan "get.acme.sh gagal — mencoba tarball acme.sh dari GitHub..."
-        rm -rf /tmp/acme-src && mkdir -p /tmp/acme-src
+        _ACME_SRC="$(mktemp -d /tmp/rz-acme-src.XXXXXX)"
         if curl -fsSL --retry 2 --retry-delay 2 --max-time 120 \
-                -o /tmp/acme-src/acme.tar.gz \
+                -o "${_ACME_SRC}/acme.tar.gz" \
                 https://github.com/acmesh-official/acme.sh/archive/refs/heads/master.tar.gz \
-            && tar xzf /tmp/acme-src/acme.tar.gz -C /tmp/acme-src \
-            && timeout 180 bash /tmp/acme-src/acme.sh-master/acme.sh \
+            && tar xzf "${_ACME_SRC}/acme.tar.gz" -C "$_ACME_SRC" \
+            && timeout 180 bash "${_ACME_SRC}/acme.sh-master/acme.sh" \
                 --install --home /root/.acme.sh >/dev/null 2>&1; then
             ok "acme.sh terpasang dari tarball GitHub."
         fi
-        rm -rf /tmp/acme-src
+        rm -rf "$_ACME_SRC"
+        unset _ACME_SRC
     fi
-    [ -x /root/.acme.sh/acme.sh ] \
+    rz_binary_sehat /root/.acme.sh/acme.sh acme \
         || gagal "acme.sh gagal diinstal (get.acme.sh + GitHub sama-sama gagal). Periksa jaringan ke internet, lalu ulangi instalasi."
+fi
+# Cert domain LAMA: nonaktifkan renew-nya (audit terminal) supaya
+# cron acme tidak menerbitkan ulang domain lama + menghentikan
+# HAProxy/Nginx tiap hari sesudah ganti domain. Dir cert dipindah,
+# bukan dihapus — bisa dipulihkan manual.
+if [ -n "${RZ_DOMAIN_LAMA:-}" ] && [ "$RZ_DOMAIN_LAMA" != "$DOMAIN" ]; then
+    for _acme_lama in "/root/.acme.sh/${RZ_DOMAIN_LAMA}_ecc" "/root/.acme.sh/${RZ_DOMAIN_LAMA}"; do
+        if [ -d "$_acme_lama" ]; then
+            timeout 60 /root/.acme.sh/acme.sh --remove -d "$RZ_DOMAIN_LAMA" --ecc >/dev/null 2>&1 || true
+            if [ -d "$_acme_lama" ]; then
+                mv "$_acme_lama" "${_acme_lama}.nonaktif-$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
+            fi
+            peringatan "Renew sertifikat domain lama ${RZ_DOMAIN_LAMA} dinonaktifkan (cert lama di-backup di home acme.sh)."
+        fi
+    done
+    unset _acme_lama
 fi
 
 # Port 80/443 harus kosong saat mode standalone dan nanti milik
@@ -1456,10 +2238,10 @@ fi
 # yang sudah jalan memegang 80 — dulu sertifikat gagal dua CA lalu
 # HAProxy gagal bind. VPS ini khusus ROODYZAIN: matikan + disable.
 for _web in apache2 lighttpd caddy; do
-    if systemctl is-active --quiet "$_web" 2>/dev/null; then
+    if timeout 15 systemctl is-active --quiet "$_web" 2>/dev/null; then
         peringatan "${_web} sedang jalan memegang port web — dimatikan (port 80/443 milik HAProxy ROODYZAIN)."
         timeout 120 systemctl stop "$_web" 2>/dev/null || true
-        systemctl disable "$_web" >/dev/null 2>&1 || true
+        timeout 60 systemctl disable "$_web" >/dev/null 2>&1 || true
     fi
 done
 unset _web
@@ -1486,7 +2268,7 @@ if [ "$LEWATI_TERBIT" = false ]; then
     info "Menerbitkan sertifikat (mode standalone, ECC)..."
     # timeout membunuh acme.sh bisa melewatkan post-hook — nyalakan lagi
     # HAProxy+Nginx sebelum gagal agar TLS pembeli tidak tertinggal mati.
-    if ! timeout 300 /root/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --server letsencrypt --force --pre-hook "systemctl stop haproxy nginx" --post-hook "systemctl start haproxy nginx"; then
+    if ! timeout 300 /root/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --server letsencrypt --force --pre-hook "timeout 120 systemctl stop haproxy nginx" --post-hook "timeout 120 systemctl start haproxy nginx"; then
         # Cadangan ZeroSSL otomatis (23 Des 2026): Let's Encrypt kena
         # rate limit 5 sertifikat/domain sama/7 hari bikin instalasi
         # panel noob gagal total padahal DNS/port benar. Pola sama
@@ -1502,7 +2284,7 @@ if [ "$LEWATI_TERBIT" = false ]; then
         printf '%s\n' "$ACME_EMAIL" > /etc/xray/acme-email
         chmod 600 /etc/xray/acme-email
         timeout 120 /root/.acme.sh/acme.sh --register-account -m "$ACME_EMAIL" --server zerossl >/dev/null 2>&1 || true
-        timeout 300 /root/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --server zerossl --force --pre-hook "systemctl stop haproxy nginx" --post-hook "systemctl start haproxy nginx" \
+        timeout 300 /root/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --server zerossl --force --pre-hook "timeout 120 systemctl stop haproxy nginx" --post-hook "timeout 120 systemctl start haproxy nginx" \
             || { timeout 120 systemctl start haproxy nginx 2>/dev/null || true; gagal "Gagal menerbitkan sertifikat untuk ${DOMAIN} (Let's Encrypt dan ZeroSSL sama-sama gagal). Periksa: (1) domain sudah mengarah ke IP VPS ini, (2) port 80 tidak dipakai service lain, (3) firewall VPS membuka port 80."; }
         ok "Sertifikat diterbitkan lewat ZeroSSL (cadangan)."
     fi
@@ -1512,10 +2294,15 @@ fi
 # gabungkan cert + key menjadi satu file .pem untuk HAProxy.
 mkdir -p /etc/haproxy
 RZ_CERT_TERPASANG=0
-if /root/.acme.sh/acme.sh --install-cert -d "$DOMAIN" --ecc \
+# reloadcmd (audit terminal): .pem digabung ATOMIK (tmp+mv, HAProxy
+# tidak pernah membaca pem setengah tertulis saat renew), cert
+# Hysteria2 ikut disegarkan + service-nya direstart, semua systemctl
+# ber-timeout.
+RZ_RELOADCMD='tmp=$(mktemp /etc/haproxy/.rz-pem.XXXXXX) && cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" /etc/haproxy/roodyzain.pem; if [ -d /etc/hysteria2 ]; then tc=$(mktemp /etc/hysteria2/.rz-cer.XXXXXX); tk=$(mktemp /etc/hysteria2/.rz-key.XXXXXX); awk -v c="$tc" -v k="$tk" '\''/-----BEGIN CERTIFICATE-----/{f=c} /-----BEGIN .*PRIVATE KEY-----/{f=k} f{print > f}'\'' /etc/haproxy/roodyzain.pem; chmod 644 "$tc"; chmod 600 "$tk"; mv -f "$tc" /etc/hysteria2/fullchain.cer; mv -f "$tk" /etc/hysteria2/key.pem; timeout 120 systemctl restart hysteria2 >/dev/null 2>&1 || true; fi; timeout 120 systemctl reload haproxy || timeout 120 systemctl restart haproxy || true'
+if timeout 120 /root/.acme.sh/acme.sh --install-cert -d "$DOMAIN" --ecc \
     --fullchain-file /etc/haproxy/roodyzain.crt \
     --key-file /etc/haproxy/roodyzain.key \
-    --reloadcmd "cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem; systemctl reload haproxy || true"; then
+    --reloadcmd "$RZ_RELOADCMD"; then
     RZ_CERT_TERPASANG=1
 else
     # Sertifikat lama valid+cocok tapi acme.sh tidak mengenalnya
@@ -1538,13 +2325,33 @@ fi
 # sertifikat lama di atas pem-nya sudah utuh, jangan ditimpa kosong.
 if [ "$RZ_CERT_TERPASANG" = "1" ] && [ -s /etc/haproxy/roodyzain.crt ] \
     && [ -s /etc/haproxy/roodyzain.key ]; then
-    cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem
+    rz_gabung_pem_atomik /etc/haproxy/roodyzain.crt \
+        /etc/haproxy/roodyzain.key /etc/haproxy/roodyzain.pem \
+        || gagal "Gagal menggabung sertifikat ke /etc/haproxy/roodyzain.pem."
 fi
-unset RZ_CERT_TERPASANG
+unset RZ_CERT_TERPASANG RZ_RELOADCMD
 [ -s /etc/haproxy/roodyzain.pem ] \
     || gagal "File sertifikat /etc/haproxy/roodyzain.pem kosong/tidak ada."
 chmod 600 /etc/haproxy/roodyzain.pem
 ok "Sertifikat tersimpan di /etc/haproxy/roodyzain.pem"
+# Sertifikat sukses: BARU sekarang state domain ditulis (audit
+# terminal), state lama di-backup dulu sebelum ditimpa.
+if [ -f /etc/xray/domain ] || [ -f /etc/xray/slowdns-domain ] \
+    || [ -f /etc/xray/dnstt-domain ]; then
+    RZ_STATE_BACKUP="/root/roodyzain-state-domain-$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$RZ_STATE_BACKUP" && chmod 700 "$RZ_STATE_BACKUP"
+    for _state in domain slowdns-domain dnstt-domain domain2; do
+        [ -f "/etc/xray/${_state}" ] \
+            && cp -a "/etc/xray/${_state}" "${RZ_STATE_BACKUP}/${_state}"
+    done
+    unset _state
+    info "State domain lama di-backup ke ${RZ_STATE_BACKUP}."
+fi
+mkdir -p /etc/xray
+printf '%s\n' "$DOMAIN" > /etc/xray/domain
+printf '%s\n' "$SLOWDNS_DOMAIN" > /etc/xray/slowdns-domain
+printf '%s\n' "$DOMAIN_DNSTT" > /etc/xray/dnstt-domain
+chmod 750 /etc/xray
 
 # ------------------------------------------------------------------
 # 8. Pasang config Xray (template -> config jadi, UUID fresh)
@@ -1575,7 +2382,7 @@ cp "${REPO_DIR}/fodder/xray/xray.json" /etc/xray/config.json
 sed -i "s/00000000-0000-0000-0000-000000000000/${UUID_AWAL}/g" /etc/xray/config.json
 # Domain DNSTT DeemXray di inbound vless-dnstt (placeholder template).
 sed -i "s/dnstt\.invalid/${DOMAIN_DNSTT}/g" /etc/xray/config.json
-chmod 644 /etc/xray/config.json
+chmod 600 /etc/xray/config.json
 
 # Install ulang berisi akun: gabung client lama dari backup ke
 # config baru. Sudah divalidasi kering di langkah 2b; bila tetap
@@ -1602,30 +2409,99 @@ if ! /usr/local/bin/xray run -test -config /etc/xray/config.json >/dev/null 2>&1
     fi
     gagal "Config /etc/xray/config.json tidak valid menurut 'xray run -test'."
 fi
+chmod 600 /etc/xray/config.json
+# Verifikasi fan-out per user sesudah gabung (audit terminal).
+if [ "${AKUN_LAMA:-0}" = "1" ]; then
+    if ! MASALAH_FANOUT="$(rz_verifikasi_fanout /etc/xray/config.json)"; then
+        printf '%s\n' "$MASALAH_FANOUT" | sed 's/^/  - /' >&2
+        if [ -n "$RZ_BACKUP_REINSTALL" ] && [ -f "${RZ_BACKUP_REINSTALL}/etc/xray/config.json" ]; then
+            cp -a "${RZ_BACKUP_REINSTALL}/etc/xray/config.json" /etc/xray/config.json
+            chmod 600 /etc/xray/config.json
+        fi
+        gagal "Verifikasi client lama per user gagal — config lama dipulihkan, instalasi dihentikan."
+    fi
+    unset MASALAH_FANOUT
+    ok "Verifikasi per user: semua client lama ada di semua inbound protokolnya."
+    if ! SELISIH_DB="$(rz_cocok_db_config "" /etc/xray/config.json)"; then
+        peringatan "Selisih database akun vs config baru:"
+        printf '%s\n' "$SELISIH_DB" | sed 's/^/  - /' >&2
+        catat_gagal_opsional "Selisih DB akun vs config" "Periksa daftar selisih di log instalasi; buat ulang akun yang di DB tapi tidak di config, atau hapus client tanpa DB."
+    fi
+    unset SELISIH_DB
+fi
 ok "Config Xray valid (UUID awal fresh)."
 
 # Bebaskan port UDP 53 untuk SlowDNS (dnstt-server): matikan stub
-# listener systemd-resolved (127.0.0.53:53) yang menghalangi bind ke
-# 0.0.0.0:53, lalu arahkan /etc/resolv.conf ke DNS upstream asli supaya
-# resolusi DNS tetap jalan.
-if systemctl is-active --quiet systemd-resolved 2>/dev/null; then
-    if ! grep -q "^DNSStubListener=no" /etc/systemd/resolved.conf 2>/dev/null; then
-        if grep -q "DNSStubListener" /etc/systemd/resolved.conf 2>/dev/null; then
-            sed -i "s/^#\?DNSStubListener=.*/DNSStubListener=no/" /etc/systemd/resolved.conf
-        else
-            printf "[Resolve]\nDNSStubListener=no\n" >> /etc/systemd/resolved.conf
+# listener systemd-resolved yang menghalangi bind ke 0.0.0.0:53.
+# Audit terminal: drop-in resolved.conf.d/*.conf dicek (nilai
+# efektif terakhir menang — drop-in DNSStubListener=yes dulu
+# mengalahkan perbaikan di file utama), resolv.conf di-backup
+# sebelum diganti symlink, dan hasilnya DIVERIFIKASI (stub lepas +
+# DNS tetap jalan). Gagal = peringatan jujur + catatan, bukan "ok".
+RZ_RESOLVED_OK=1
+if timeout 15 systemctl is-active --quiet systemd-resolved 2>/dev/null; then
+    if [ "$(rz_resolved_stub_efektif "")" != "no" ]; then
+        mkdir -p /etc/systemd/resolved.conf.d
+        # zz-* diproses terakhir: menang dari drop-in operator.
+        printf '[Resolve]\nDNSStubListener=no\n' \
+            > /etc/systemd/resolved.conf.d/zz-roodyzain.conf
+        if ! grep -q "^DNSStubListener=no" /etc/systemd/resolved.conf 2>/dev/null; then
+            if grep -q "DNSStubListener" /etc/systemd/resolved.conf 2>/dev/null; then
+                sed -i "s/^#\?DNSStubListener=.*/DNSStubListener=no/" /etc/systemd/resolved.conf
+            else
+                printf "[Resolve]\nDNSStubListener=no\n" >> /etc/systemd/resolved.conf
+            fi
         fi
+    fi
+    if [ ! -e /etc/resolv.conf.roodyzain.bak ] && [ -e /etc/resolv.conf ]; then
+        cp -a /etc/resolv.conf /etc/resolv.conf.roodyzain.bak 2>/dev/null || true
     fi
     rm -f /etc/resolv.conf
     ln -s /run/systemd/resolve/resolv.conf /etc/resolv.conf
-    timeout 120 systemctl restart systemd-resolved || echo "[PERINGATAN] Gagal restart systemd-resolved."
-    ok "Stub DNS systemd-resolved dimatikan (port 53 bebas untuk DNSTT)."
+    if ! timeout 120 systemctl restart systemd-resolved; then
+        RZ_RESOLVED_OK=0
+        peringatan "Restart systemd-resolved GAGAL — stub DNS mungkin masih memegang UDP 53, SlowDNS bisa gagal bind."
+    fi
+    # Verifikasi: tidak ada lagi listener 127.0.0.53:53 dan DNS jalan.
+    if command -v ss >/dev/null 2>&1 \
+        && timeout 15 ss -H -ulnp 2>/dev/null | grep -q '127\.0\.0\.53:53'; then
+        RZ_RESOLVED_OK=0
+        peringatan "Stub systemd-resolved masih listen 127.0.0.53:53 sesudah restart — UDP 53 belum bebas untuk SlowDNS."
+    fi
+    if ! timeout 10 getent hosts "$DOMAIN" >/dev/null 2>&1 \
+        && ! timeout 10 getent hosts one.one.one.one >/dev/null 2>&1; then
+        RZ_RESOLVED_OK=0
+        peringatan "Resolusi DNS tidak jalan sesudah stub dimatikan — periksa /etc/resolv.conf (backup: /etc/resolv.conf.roodyzain.bak)."
+    fi
+    if [ "$RZ_RESOLVED_OK" = "1" ]; then
+        ok "Stub DNS systemd-resolved dimatikan terverifikasi (port 53 bebas, DNS tetap jalan)."
+    else
+        catat_gagal_opsional "Stub DNS systemd-resolved" "Cek: systemctl status systemd-resolved ; ss -ulnp | grep 53 ; cat /etc/resolv.conf — betulkan, lalu jalankan ulang setup.sh."
+    fi
 fi
+unset RZ_RESOLVED_OK
 
 # ------------------------------------------------------------------
 # 9. Pasang config HAProxy, Nginx, dan ws-stunnel (SSH lewat WebSocket)
 # ------------------------------------------------------------------
 judul "Menyiapkan config HAProxy, Nginx, dan SSH-WS"
+
+# Inventarisasi config asing (audit terminal): nginx conf.d lain,
+# sites-enabled lain, unit inti asing, drop-in service inti asing —
+# dipindah ke backup bertimestamp + dilaporkan, bukan dibiarkan
+# membentrok bind/include diam-diam.
+RZ_ASING_BACKUP="/root/roodyzain-asing-$(date +%Y%m%d-%H%M%S)"
+if ASING_DIPINDAH="$(rz_inventaris_asing "" "$RZ_ASING_BACKUP")" \
+    && [ -n "$ASING_DIPINDAH" ]; then
+    peringatan "Config asing dipindah ke ${RZ_ASING_BACKUP}:"
+    printf '%s\n' "$ASING_DIPINDAH" | sed 's/^/  - /' >&2
+    catat_gagal_opsional "Config asing dipindah" "Periksa ${RZ_ASING_BACKUP} — kembalikan manual yang memang masih dipakai (VPS ini khusus ROODYZAIN)."
+    timeout 60 systemctl daemon-reload >/dev/null 2>&1 || true
+else
+    rmdir "$RZ_ASING_BACKUP" 2>/dev/null || true
+    unset RZ_ASING_BACKUP
+fi
+unset ASING_DIPINDAH
 
 cp "${REPO_DIR}/fodder/Haproxy/haproxy.cfg" /etc/haproxy/haproxy.cfg
 cp "${REPO_DIR}/fodder/nginx/nginx.conf" /etc/nginx/nginx.conf
@@ -1691,9 +2567,9 @@ fi
 
 # Matikan service ws lama (ws.py) bila masih ada — hanya ws-stunnel yang
 # boleh jalan di port 10015 supaya tidak bentrok.
-if systemctl is-enabled ws.service >/dev/null 2>&1 || [ -f /etc/systemd/system/ws.service ]; then
+if timeout 15 systemctl is-enabled ws.service >/dev/null 2>&1 || [ -f /etc/systemd/system/ws.service ]; then
     timeout 120 systemctl stop ws.service >/dev/null 2>&1 || true
-    systemctl disable ws.service >/dev/null 2>&1 || true
+    timeout 60 systemctl disable ws.service >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/ws.service
 fi
 
@@ -1727,7 +2603,7 @@ fi
 rm -f /etc/systemd/system/xray.service.d/10-donot_touch_single_conf.conf
 rmdir /etc/systemd/system/xray.service.d 2>/dev/null || true
 
-systemctl daemon-reload
+timeout 60 systemctl daemon-reload
 ok "Unit systemd siap: ${UNIT_DISALIN[*]}"
 
 # ------------------------------------------------------------------
@@ -1781,8 +2657,8 @@ if [ -f /etc/ssh/sshd_config ]; then
     if rz_sshd_config_aman /etc/ssh/sshd_config /etc/dropbear/banner; then
         if [ "${RZ_SSHD_BERUBAH:-0}" = "1" ]; then
             ok "sshd_config: Port 22 + Banner ROODYZAIN ditambah (valid, backup /etc/ssh/sshd_config.roodyzain.bak)."
-            systemctl reload ssh >/dev/null 2>&1 \
-                || systemctl reload sshd >/dev/null 2>&1 || true
+            timeout 60 systemctl reload ssh >/dev/null 2>&1 \
+                || timeout 60 systemctl reload sshd >/dev/null 2>&1 || true
         else
             ok "sshd_config sudah berisi Port 22 + Banner — tidak diubah."
         fi
@@ -1794,6 +2670,18 @@ else
     peringatan "/etc/ssh/sshd_config tidak ada — SSH port 22 mungkin tidak jalan. Cek paket openssh-server."
     catat_gagal_opsional "SSH (sshd_config)" "Pasang openssh-server, lalu jalankan ulang setup.sh."
 fi
+# Verifikasi sshd EFEKTIF (audit terminal): sshd -T, bukan sekadar
+# isi file — drop-in/Match bisa mengubah hasil akhirnya.
+if [ -f /etc/ssh/sshd_config ]; then
+    if MASALAH_SSHD="$(rz_sshd_efektif)"; then
+        ok "sshd efektif terverifikasi: port 22 + password authentication aktif."
+    else
+        peringatan "sshd efektif bermasalah:"
+        printf '%s\n' "$MASALAH_SSHD" | sed 's/^/  - /' >&2
+        catat_gagal_opsional "sshd efektif (port/password)" "Cek: sshd -T | grep -E '^(port|passwordauthentication)' — betulkan sshd_config/drop-in, lalu jalankan ulang setup.sh."
+    fi
+    unset MASALAH_SSHD
+fi
 
 # --- OpenVPN ---
 # Best-effort (audit fresh 23 Des 2026): gen-dh di 1 CPU lambat bisa
@@ -1802,6 +2690,24 @@ fi
 # padahal Xray/panel/SSH sudah siap. Gagal OpenVPN = catatan
 # opsional, instalasi utama lanjut.
 OPENVPN_SIAP=false
+RZ_OPENVPN_PKI_LAMA=0
+if [ -e /dev/net/tun ] && rz_openvpn_pki_valid ""; then
+    # PKI lama valid: PERTAHANKAN (audit terminal) — dulu dibuat
+    # ulang tiap reinstall dan semua config client OpenVPN lama
+    # mati. Hanya server.conf + salinan cert disegarkan.
+    RZ_OPENVPN_PKI_LAMA=1
+    mkdir -p /etc/openvpn/server
+    cp /etc/openvpn/easy-rsa/pki/ca.crt /etc/openvpn/server/ca.crt 2>/dev/null || true
+    cp /etc/openvpn/easy-rsa/pki/issued/server.crt /etc/openvpn/server/server.crt 2>/dev/null || true
+    cp /etc/openvpn/easy-rsa/pki/private/server.key /etc/openvpn/server/server.key 2>/dev/null || true
+    cp /etc/openvpn/easy-rsa/pki/dh.pem /etc/openvpn/server/dh.pem 2>/dev/null || true
+    cp /etc/openvpn/ta.key /etc/openvpn/server/ta.key 2>/dev/null || true
+    if [ -f "${REPO_DIR}/fodder/openvpn/server.conf" ]; then
+        cp "${REPO_DIR}/fodder/openvpn/server.conf" /etc/openvpn/server/server.conf
+    fi
+    OPENVPN_SIAP=true
+    ok "PKI OpenVPN lama masih valid — dipertahankan, config client lama tetap berlaku."
+fi
 # Backup PKI lama SEBELUM rm -rf easy-rsa (audit 23 Des 2026): dulu
 # PKI lama langsung dihapus, lalu bila pembuatan PKI baru gagal di
 # tengah (gen-dh timeout dll) tidak ada yang bisa dipulihkan —
@@ -1809,14 +2715,16 @@ OPENVPN_SIAP=false
 # PKI lama tidak disentuh sama sekali.
 RZ_OPENVPN_BACKUP=""
 RZ_OPENVPN_BACKUP_GAGAL=0
-if [ -e /dev/net/tun ]; then
+if [ -e /dev/net/tun ] && [ "$RZ_OPENVPN_PKI_LAMA" != "1" ]; then
     RZ_OPENVPN_BACKUP="$(mktemp -d /root/roodyzain-openvpn-backup.XXXXXX 2>/dev/null || true)"
     if [ -z "$RZ_OPENVPN_BACKUP" ] \
         || ! rz_openvpn_backup "" "$RZ_OPENVPN_BACKUP"; then
         RZ_OPENVPN_BACKUP_GAGAL=1
     fi
 fi
-if [ ! -e /dev/net/tun ]; then
+if [ "$RZ_OPENVPN_PKI_LAMA" = "1" ]; then
+    : # PKI lama dipertahankan di atas, tidak dibuat ulang.
+elif [ ! -e /dev/net/tun ]; then
     peringatan "/dev/net/tun tidak ada — OpenVPN dilewati (VPS container/NAT tanpa TUN)."
     catat_gagal_opsional "OpenVPN" "Aktifkan TUN di panel provider VPS, lalu jalankan ulang setup.sh."
 elif [ "$RZ_OPENVPN_BACKUP_GAGAL" = "1" ]; then
@@ -1834,18 +2742,18 @@ elif (
     cd /etc/openvpn/easy-rsa || exit 1
     export EASYRSA_BATCH=1
     export EASYRSA_REQ_CN="ROODYZAIN-CA"
-    ./easyrsa init-pki >/dev/null 2>&1 || exit 1
-    ./easyrsa build-ca nopass >/dev/null 2>&1 || exit 1
+    timeout 300 ./easyrsa init-pki >/dev/null 2>&1 || exit 1
+    timeout 300 ./easyrsa build-ca nopass >/dev/null 2>&1 || exit 1
     # build-server-full TIDAK mendukung EASYRSA_REQ_CN eksternal (error:
     # "does not support setting an external commonName") — lepas dulu
     # supaya CN server diambil dari argumen ("server"). Tanpa ini,
     # instalasi gagal diam-diam di Debian 12 (easy-rsa 3.1.0) karena
     # output dibuang ke /dev/null dan set -e menghentikan script.
     unset EASYRSA_REQ_CN
-    ./easyrsa build-server-full server nopass >/dev/null 2>&1 || exit 1
+    timeout 300 ./easyrsa build-server-full server nopass >/dev/null 2>&1 || exit 1
     info "Membuat parameter Diffie-Hellman (bisa 1-2 menit, mohon tunggu)..."
     timeout 600 ./easyrsa gen-dh >/dev/null 2>&1 || exit 1
-    openvpn --genkey secret /etc/openvpn/ta.key || exit 1
+    timeout 60 openvpn --genkey secret /etc/openvpn/ta.key || exit 1
     cd "$REPO_DIR"
 
     mkdir -p /etc/openvpn/server || exit 1
@@ -1906,7 +2814,7 @@ else
         catat_gagal_opsional "OpenVPN" "Cek easy-rsa/OpenVPN, lalu jalankan ulang setup.sh."
     fi
 fi
-unset RZ_OPENVPN_BACKUP RZ_OPENVPN_BACKUP_GAGAL
+unset RZ_OPENVPN_BACKUP RZ_OPENVPN_BACKUP_GAGAL RZ_OPENVPN_PKI_LAMA
 ok "Dropbear (109/143) dan SSH (22) siap."
 
 # ------------------------------------------------------------------
@@ -1943,7 +2851,7 @@ net.core.wmem_max=212992
 net.core.rmem_default=212992
 net.core.wmem_default=212992
 EOF
-sysctl --system >/dev/null 2>&1 || true
+timeout 60 sysctl --system >/dev/null 2>&1 || peringatan "sysctl --system gagal/timeout — buffer UDP mungkin belum diterapkan, cek: sysctl net.core.rmem_max"
 
 # Buka port yang dipakai ROODYZAIN (tambah bila belum ada), lalu simpan
 # supaya aturan bertahan setelah reboot.
@@ -1964,12 +2872,29 @@ tambah_aturan() { # tambah_aturan <proto> <port>
         fi
     fi
 }
-for p in 22 80 443 8080 109 143; do tambah_aturan tcp "$p"; done
+# Semua port publik template (audit terminal): dulu tcp1194
+# (OpenVPN TCP) dan port Dropbear 222/444/2082/2086/2095/8443
+# tidak dibuka.
+for p in 22 80 443 8080 109 143 222 444 2082 2086 2095 8443 1194; do
+    tambah_aturan tcp "$p"
+done
 tambah_aturan tcp 53
 tambah_aturan udp 53
+tambah_aturan udp 443
 tambah_aturan udp 1194
-for p in 7100 7200 7300; do tambah_aturan udp "$p"; done
-# Port 7100/7200/7300 untuk UDP Custom / BadVPN (dipasang di langkah 12b).
+for p in 7100 7200 7300 7400 7500 7600 36712; do tambah_aturan udp "$p"; done
+# ufw/firewalld aktif menimpa aturan iptables manual di reboot
+# berikutnya — deteksi + peringatkan dengan perintah pastinya.
+if command -v ufw >/dev/null 2>&1 \
+    && timeout 15 ufw status 2>/dev/null | grep -qi '^Status: active'; then
+    peringatan "ufw AKTIF — aturan iptables manual bisa tertimpa ufw. Buka port ROODYZAIN di ufw juga."
+    catat_gagal_opsional "ufw aktif" "Jalankan: ufw allow 22,80,443,8080,109,143,222,444,2082,2086,2095,8443,1194/tcp ; ufw allow 53,443,1194,7100,7200,7300,7400,7500,7600,36712/udp"
+fi
+if timeout 15 systemctl is-active --quiet firewalld 2>/dev/null; then
+    peringatan "firewalld AKTIF — aturan iptables manual bisa tertimpa firewalld. Buka port ROODYZAIN di firewalld juga."
+    catat_gagal_opsional "firewalld aktif" "Jalankan: firewall-cmd --permanent --add-port={22,80,443,8080,109,143,222,444,2082,2086,2095,8443,1194}/tcp --add-port={53,443,1194,7100,7200,7300,7400,7500,7600,36712}/udp ; firewall-cmd --reload"
+fi
+# Port 7100-7600 untuk UDP Custom / BadVPN (dipasang di langkah 12b).
 timeout 60 netfilter-persistent save >/dev/null 2>&1 || true
 ok "Sysctl dan firewall siap."
 
@@ -1985,16 +2910,20 @@ judul "Menyiapkan UDP Custom dan BadVPN (opsional)"
 # instalasi dilewati dengan peringatan — perbarui checksum ini manual.
 UDP_CUSTOM_URL="https://raw.githubusercontent.com/http-custom/udp-custom/main/bin/udp-custom-linux-amd64"
 UDP_CUSTOM_SHA256="2a1b5584c7947feb5a02e847e09795751024f63ce7137a353c2b9c2a4282d636"
-if [ ! -x /usr/bin/udp-custom ]; then
-    if curl -fsSL --max-time 60 -o /tmp/udp-custom "$UDP_CUSTOM_URL" 2>/dev/null \
-        && [ "$(sha256sum /tmp/udp-custom 2>/dev/null | awk '{print $1}')" = "$UDP_CUSTOM_SHA256" ]; then
-        install -m 755 /tmp/udp-custom /usr/bin/udp-custom
+if ! rz_binary_sehat /usr/bin/udp-custom udp-custom; then
+    [ -x /usr/bin/udp-custom ] \
+        && peringatan "Binary udp-custom ada tapi SHA tidak cocok (korup/versi lain) — diunduh ulang."
+    _UDP_TMP="$(mktemp /tmp/rz-udp-custom.XXXXXX)"
+    if curl -fsSL --max-time 60 -o "$_UDP_TMP" "$UDP_CUSTOM_URL" 2>/dev/null \
+        && [ "$(sha256sum "$_UDP_TMP" 2>/dev/null | awk '{print $1}')" = "$UDP_CUSTOM_SHA256" ]; then
+        install -m 755 "$_UDP_TMP" /usr/bin/udp-custom
         ok "udp-custom terpasang."
     else
         peringatan "udp-custom gagal diunduh/diverifikasi (checksum mungkin berubah) — service udp-custom dilewati."
         catat_gagal_opsional "UDP Custom (UDP HC)" "Jalankan ulang setup.sh untuk unduh ulang; bila checksum upstream berubah, perbarui UDP_CUSTOM_SHA256 di setup.sh dulu."
     fi
-    rm -f /tmp/udp-custom
+    rm -f "$_UDP_TMP"
+    unset _UDP_TMP
 fi
 
 # --- BadVPN (badvpn-udpgw) ---
@@ -2009,10 +2938,10 @@ if [ "${RZ_INSTALL_BADVPN:-0}" = "1" ] && [ ! -x /usr/bin/badvpn-udpgw ]; then
     # gantung selamanya bila GitHub macet. Gagal = peringatan saja,
     # instalasi utama tetap lanjut (BadVPN opsional). apt() sudah punya
     # timeout di dalam (install 900 dtk) — jangan dibungkus timeout lagi.
+    _BADVPN_SRC="$(mktemp -d /tmp/rz-badvpn-src.XXXXXX)"
     if apt install -y git cmake build-essential >/dev/null 2>&1 \
-        && rm -rf /tmp/badvpn-src \
-        && timeout 120 git clone --depth 1 https://github.com/ambrop72/badvpn /tmp/badvpn-src >/dev/null 2>&1 \
-        && mkdir -p /tmp/badvpn-src/build && cd /tmp/badvpn-src/build \
+        && timeout 120 git clone --depth 1 https://github.com/ambrop72/badvpn "${_BADVPN_SRC}/src" >/dev/null 2>&1 \
+        && mkdir -p "${_BADVPN_SRC}/src/build" && cd "${_BADVPN_SRC}/src/build" \
         && timeout 300 cmake .. -DBUILD_NOTHING_BY_DEFAULT=1 -DBUILD_UDPGW=1 >/dev/null 2>&1 \
         && timeout 600 make -j"$(nproc)" badvpn-udpgw >/dev/null 2>&1 \
         && install -m 755 "$(find . -name badvpn-udpgw -type f | head -1)" /usr/bin/badvpn-udpgw; then
@@ -2022,7 +2951,13 @@ if [ "${RZ_INSTALL_BADVPN:-0}" = "1" ] && [ ! -x /usr/bin/badvpn-udpgw ]; then
         catat_gagal_opsional "BadVPN (badvpn-udpgw)" "Jalankan ulang: RZ_INSTALL_BADVPN=1 bash setup.sh"
     fi
     cd "$REPO_DIR" || true
-    rm -rf /tmp/badvpn-src
+    rm -rf "$_BADVPN_SRC"
+    unset _BADVPN_SRC
+fi
+# BadVPN tidak dipasang = catatan opsional (audit terminal), bukan
+# diam-diam hilang dari ringkasan.
+if [ ! -x /usr/bin/badvpn-udpgw ]; then
+    catat_gagal_opsional "BadVPN (badvpn-udpgw) belum dipasang" "Pasang belakangan: RZ_INSTALL_BADVPN=1 bash setup.sh (build dari source, beberapa menit)."
 fi
 
 # ------------------------------------------------------------------
@@ -2043,22 +2978,25 @@ HYSTERIA_SIZE="25149602"
 HYSTERIA_SHA256="fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2"
 HYSTERIA_SIAP=false
 if [ -f /etc/haproxy/roodyzain.pem ]; then
-    if [ ! -x /usr/local/bin/hysteria ]; then
-        if curl -fsSL --max-time 60 -o /tmp/hysteria "$HYSTERIA_URL" 2>/dev/null \
-            && [ "$(stat -c %s /tmp/hysteria 2>/dev/null)" = "$HYSTERIA_SIZE" ] \
-            && [ "$(sha256sum /tmp/hysteria 2>/dev/null | awk '{print $1}')" = "$HYSTERIA_SHA256" ]; then
-            install -m 755 /tmp/hysteria /usr/local/bin/hysteria
+    if ! rz_binary_sehat /usr/local/bin/hysteria hysteria; then
+        [ -x /usr/local/bin/hysteria ] \
+            && peringatan "Binary hysteria ada tapi korup (tes version gagal) — diunduh ulang."
+        _HY_TMP="$(mktemp /tmp/rz-hysteria.XXXXXX)"
+        if curl -fsSL --max-time 60 -o "$_HY_TMP" "$HYSTERIA_URL" 2>/dev/null \
+            && [ "$(stat -c %s "$_HY_TMP" 2>/dev/null)" = "$HYSTERIA_SIZE" ] \
+            && [ "$(sha256sum "$_HY_TMP" 2>/dev/null | awk '{print $1}')" = "$HYSTERIA_SHA256" ]; then
+            install -m 755 "$_HY_TMP" /usr/local/bin/hysteria
             ok "hysteria terpasang (v2.14.0)."
         else
             peringatan "hysteria gagal diunduh/diverifikasi — Hysteria2 dilewati."
             catat_gagal_opsional "Hysteria2" "Jalankan ulang setup.sh untuk unduh ulang; bila checksum upstream berubah, perbarui HYSTERIA_SHA256 di setup.sh dulu."
         fi
-        rm -f /tmp/hysteria
+        rm -f "$_HY_TMP"
+        unset _HY_TMP
     fi
-    if [ -x /usr/local/bin/hysteria ]; then
+    if rz_binary_sehat /usr/local/bin/hysteria hysteria; then
         mkdir -p /etc/hysteria2
-        awk '/-----BEGIN CERTIFICATE-----/{f="/etc/hysteria2/fullchain.cer"} /-----BEGIN .*PRIVATE KEY-----/{f="/etc/hysteria2/key.pem"} f{print > f}' /etc/haproxy/roodyzain.pem
-        chmod 600 /etc/hysteria2/key.pem 2>/dev/null || true
+        rz_segarkan_cert_hysteria /etc/haproxy/roodyzain.pem /etc/hysteria2 || true
         if [ -s /etc/hysteria2/fullchain.cer ] && [ -s /etc/hysteria2/key.pem ]; then
             # Install ulang: config lama DIPERTAHANKAN (audit
             # 23 Des 2026) — dulu template menimpa config.yaml dan
@@ -2083,12 +3021,15 @@ if [ -f /etc/haproxy/roodyzain.pem ]; then
             if [ -f "${REPO_DIR}/fodder/hysteria2/hysteria2.service" ]; then
                 cp "${REPO_DIR}/fodder/hysteria2/hysteria2.service" /etc/systemd/system/hysteria2.service
             fi
-            tambah_aturan udp 443
+            # Listen EFEKTIF dari config (install ulang bisa custom).
+            RZ_HY_LISTEN="$(grep -E '^[[:space:]]*listen:' /etc/hysteria2/config.yaml 2>/dev/null | head -n 1 | grep -oE '[0-9]+' | tail -n 1 || true)"
+            case "${RZ_HY_LISTEN:-}" in ''|*[!0-9]*) RZ_HY_LISTEN=443 ;; esac
+            tambah_aturan udp "$RZ_HY_LISTEN"
             timeout 60 netfilter-persistent save >/dev/null 2>&1 || true
-            systemctl daemon-reload >/dev/null 2>&1 || true
-            if systemctl enable hysteria2 >/dev/null 2>&1 && timeout 120 systemctl restart hysteria2 >/dev/null 2>&1; then
+            timeout 60 systemctl daemon-reload >/dev/null 2>&1 || true
+            if timeout 60 systemctl enable hysteria2 >/dev/null 2>&1 && timeout 120 systemctl restart hysteria2 >/dev/null 2>&1; then
                 HYSTERIA_SIAP=true
-                ok "Hysteria2 jalan (UDP 443)."
+                ok "Hysteria2 jalan (UDP ${RZ_HY_LISTEN})."
             else
                 peringatan "hysteria2 gagal start — Hysteria2 dilewati."
                 catat_gagal_opsional "Hysteria2" "Cek: systemctl status hysteria2 --no-pager ; journalctl -u hysteria2 -n 50 — lalu jalankan ulang setup.sh."
@@ -2104,55 +3045,71 @@ else
 fi
 
 # ------------------------------------------------------------------
-# 13. Cron: exp, autokill, logclear, backup, renew sertifikat
+# 13. Pasang script project/ ke /usr/bin (menu, addssh, dsb.)
+# ------------------------------------------------------------------
+judul "Memasang script project ke /usr/bin"
+
+# Sama seperti yang dilakukan menu.sh — disalin ATOMIK (tmp+mv,
+# audit terminal) dari folder repo lokal, bukan diunduh internet.
+JUMLAH=0
+GAGAL_SALIN=()
+for berkas in "${REPO_DIR}"/project/*; do
+    [ -f "$berkas" ] || continue
+    if rz_salin_atomik "$berkas" "/usr/bin/$(basename "$berkas")"; then
+        JUMLAH=$((JUMLAH + 1))
+    else
+        GAGAL_SALIN+=("$(basename "$berkas")")
+    fi
+done
+if [ "${#GAGAL_SALIN[@]}" -gt 0 ]; then
+    gagal "Gagal memasang script project: ${GAGAL_SALIN[*]} — periksa ruang disk /usr/bin, lalu jalankan ulang setup.sh."
+fi
+unset GAGAL_SALIN
+# Verifikasi /usr/bin/menu benar-benar terpasang + bisa jalan.
+if [ ! -x /usr/bin/menu ] || [ ! -s /usr/bin/rzlib ] \
+    || ! bash -n /usr/bin/menu 2>/dev/null; then
+    gagal "Verifikasi gagal: /usr/bin/menu atau /usr/bin/rzlib tidak terpasang dengan benar."
+fi
+ok "${JUMLAH} script project terpasang di /usr/bin (menu terverifikasi)."
+
+# ------------------------------------------------------------------
+# 14. Cron: exp, autokill, logclear, backup, renew sertifikat
 # ------------------------------------------------------------------
 judul "Menyiapkan cron"
+
+# Cron dipasang SESUDAH project disalin (audit terminal) dan semua
+# job mengecek install-lock: exp/autokill/limitip/acme (juga
+# fix/logclear/backup) tidak jalan di tengah instalasi.
 
 cat > /etc/cron.d/roodyzain <<'EOF'
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # Hapus akun yang sudah expired — tiap 5 menit.
-*/5 * * * * root flock -n /var/lock/rz-exp.lock /usr/bin/exp >/dev/null 2>&1
+*/5 * * * * root flock -n /var/lock/roodyzain-install.lock flock -n /var/lock/rz-exp.lock /usr/bin/exp >/dev/null 2>&1
 # Tegakkan batas sesi SSH per user (limitipssh.db) + putuskan sesi akun
 # terkunci — tiap 5 menit. Ringan: hanya hitung sesi lalu kill berlebih.
-*/5 * * * * root flock -n /var/lock/rz-autokill.lock /usr/bin/autokill >/dev/null 2>&1
+*/5 * * * * root flock -n /var/lock/roodyzain-install.lock flock -n /var/lock/rz-autokill.lock /usr/bin/autokill >/dev/null 2>&1
 # Periksa service, perbaiki yang OFF, notifikasi Telegram bila ada perubahan — tiap 5 menit.
-*/5 * * * * root flock -n /var/lock/rz-fix.lock /usr/bin/fix --auto >/dev/null 2>&1
+*/5 * * * * root flock -n /var/lock/roodyzain-install.lock flock -n /var/lock/rz-fix.lock /usr/bin/fix --auto >/dev/null 2>&1
 # Pantau jumlah IP per user Xray (jendela 10 menit, tahan mode pesawat),
 # notifikasi Telegram + kunci otomatis bila lebih batas — tiap 5 menit.
-*/5 * * * * root flock -n /var/lock/rz-limitip.lock /usr/bin/limitip scan >/dev/null 2>&1
+*/5 * * * * root flock -n /var/lock/roodyzain-install.lock flock -n /var/lock/rz-limitip.lock /usr/bin/limitip scan >/dev/null 2>&1
 # Buang baris log Xray yang lebih tua dari 24 jam (log selalu berisi
 # 24 jam terakhir saja) — tiap jam.
-7 * * * * root flock -n /var/lock/rz-logclear.lock /usr/bin/logclear --auto >/dev/null 2>&1
+7 * * * * root flock -n /var/lock/roodyzain-install.lock flock -n /var/lock/rz-logclear.lock /usr/bin/logclear --auto >/dev/null 2>&1
 # Backup database akun — tiap Minggu jam 03:00.
-0 3 * * 0 root flock -n /var/lock/rz-backup.lock /usr/bin/backup backup >/dev/null 2>&1
+0 3 * * 0 root flock -n /var/lock/roodyzain-install.lock flock -n /var/lock/rz-backup.lock /usr/bin/backup backup >/dev/null 2>&1
 # Kirim backup terbaru ke Telegram — tiap Minggu jam 03:30
 # (setelah backup lokal 03:00). Dilewati bila Telegram belum
 # dikonfigurasi; backup lokal tetap ada.
-30 3 * * 0 root flock -n /var/lock/rz-backup.lock /usr/bin/backup send-telegram >/dev/null 2>&1
+30 3 * * 0 root flock -n /var/lock/roodyzain-install.lock flock -n /var/lock/rz-backup.lock /usr/bin/backup send-telegram >/dev/null 2>&1
 # Perbarui sertifikat acme.sh, gabung ulang .pem, reload HAProxy — tiap hari jam 01:00.
-0 1 * * * root timeout 600 /root/.acme.sh/acme.sh --cron --home /root/.acme.sh >/dev/null 2>&1; systemctl start haproxy nginx >/dev/null 2>&1; cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem 2>/dev/null; systemctl reload haproxy >/dev/null 2>&1 || true
+0 1 * * * root flock -n /var/lock/roodyzain-install.lock bash -c 'timeout 600 /root/.acme.sh/acme.sh --cron --home /root/.acme.sh >/dev/null 2>&1; timeout 120 systemctl start haproxy nginx >/dev/null 2>&1; tmp=$(mktemp /etc/haproxy/.rz-pem.XXXXXX) && cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" /etc/haproxy/roodyzain.pem; if [ -d /etc/hysteria2 ]; then tc=$(mktemp /etc/hysteria2/.rz-cer.XXXXXX); tk=$(mktemp /etc/hysteria2/.rz-key.XXXXXX); awk -v c="$tc" -v k="$tk" '\''/-----BEGIN CERTIFICATE-----/{f=c} /-----BEGIN .*PRIVATE KEY-----/{f=k} f{print > f}'\'' /etc/haproxy/roodyzain.pem; chmod 644 "$tc"; chmod 600 "$tk"; mv -f "$tc" /etc/hysteria2/fullchain.cer; mv -f "$tk" /etc/hysteria2/key.pem; timeout 120 systemctl restart hysteria2 >/dev/null 2>&1 || true; fi; timeout 120 systemctl reload haproxy >/dev/null 2>&1 || true'
 EOF
 chmod 644 /etc/cron.d/roodyzain
-systemctl enable cron >/dev/null 2>&1 || true
+timeout 60 systemctl enable cron >/dev/null 2>&1 || true
 timeout 120 systemctl restart cron >/dev/null 2>&1 || true
 ok "Cron /etc/cron.d/roodyzain terpasang."
-
-# ------------------------------------------------------------------
-# 14. Pasang script project/ ke /usr/bin (menu, addssh, dsb.)
-# ------------------------------------------------------------------
-judul "Memasang script project ke /usr/bin"
-
-# Sama seperti yang dilakukan menu.sh — disalin dari folder repo lokal,
-# bukan diunduh dari internet.
-JUMLAH=0
-for berkas in "${REPO_DIR}"/project/*; do
-    [ -f "$berkas" ] || continue
-    cp "$berkas" "/usr/bin/$(basename "$berkas")"
-    chmod +x "/usr/bin/$(basename "$berkas")"
-    JUMLAH=$((JUMLAH + 1))
-done
-ok "${JUMLAH} script project terpasang di /usr/bin."
 
 # ------------------------------------------------------------------
 # 14b. Menu otomatis saat login SSH (auto-menu)
@@ -2210,7 +3167,7 @@ fi
 RZ_LAYANAN_GAGAL=()
 for svc in "${LAYANAN[@]}"; do
     echo -ne "Menyalakan ${svc}...\r"
-    if ! systemctl enable "$svc" >/dev/null 2>&1; then
+    if ! timeout 60 systemctl enable "$svc" >/dev/null 2>&1; then
         if [ "$svc" = "openvpn-server@server.service" ]; then
             peringatan "OpenVPN gagal enable — dilewati."
             catat_gagal_opsional "OpenVPN" "Aktifkan TUN di panel provider, lalu jalankan ulang setup.sh."
@@ -2238,10 +3195,11 @@ echo ""
 # dan Dropbear (port 109, 143, 222, 444, 2082, 2086, 2095, 8443)
 # tidak diblokir saat brute-force password.
 if [ -f "${REPO_DIR}/fodder/fail2ban/jail.local" ]; then
+    mkdir -p /etc/fail2ban
     cp "${REPO_DIR}/fodder/fail2ban/jail.local" /etc/fail2ban/jail.local
     ok "Aturan fail2ban (sshd + dropbear) terpasang."
 fi
-systemctl enable fail2ban >/dev/null 2>&1 || true
+timeout 60 systemctl enable fail2ban >/dev/null 2>&1 || true
 timeout 120 systemctl restart fail2ban >/dev/null 2>&1 || true
 
 # UDP Custom + BadVPN: nyalakan hanya bila binernya ada (best-effort).
@@ -2263,20 +3221,39 @@ if [ -x /usr/bin/udp-custom ]; then
 }
 EOF
     fi
-    systemctl daemon-reload >/dev/null 2>&1 || true
-    systemctl enable udp-custom.service >/dev/null 2>&1 || true
+    timeout 60 systemctl daemon-reload >/dev/null 2>&1 || true
+    timeout 60 systemctl enable udp-custom.service >/dev/null 2>&1 || true
     timeout 120 systemctl restart udp-custom.service >/dev/null 2>&1 || { peringatan "udp-custom.service gagal start."; catat_gagal_opsional "UDP Custom (UDP HC)" "Cek: systemctl status udp-custom --no-pager ; journalctl -u udp-custom -n 50"; }
+    # Guard DNAT diverifikasi dari setup (audit terminal): guard
+    # selalu exit 0, jadi buktinya aturan RETURN 53/443 di nat.
+    # Belum ada = jalankan guard langsung; tetap gagal = matikan
+    # udp-custom supaya DNAT-nya tidak membunuh SlowDNS/Hysteria2.
+    if timeout 15 systemctl is-active --quiet udp-custom 2>/dev/null; then
+        sleep 3
+        if ! iptables -t nat -C PREROUTING -p udp --dport 53 -j RETURN 2>/dev/null \
+            || ! iptables -t nat -C PREROUTING -p udp --dport 443 -j RETURN 2>/dev/null; then
+            timeout 60 /usr/bin/udp-custom-guard >/dev/null 2>&1 || true
+        fi
+        if ! iptables -t nat -C PREROUTING -p udp --dport 53 -j RETURN 2>/dev/null \
+            || ! iptables -t nat -C PREROUTING -p udp --dport 443 -j RETURN 2>/dev/null; then
+            peringatan "Guard DNAT udp-custom GAGAL (RETURN 53/443 tidak ada) — udp-custom dimatikan supaya SlowDNS/Hysteria2 tidak ikut ter-DNAT."
+            timeout 120 systemctl stop udp-custom.service >/dev/null 2>&1 || true
+            catat_gagal_opsional "UDP Custom (guard DNAT)" "Cek: iptables -t nat -S PREROUTING ; /usr/bin/udp-custom-guard — betulkan, lalu jalankan ulang setup.sh."
+        else
+            ok "Guard DNAT udp-custom terverifikasi (RETURN 53/443 ada)."
+        fi
+    fi
 fi
 if [ -x /usr/bin/badvpn-udpgw ]; then
-    for p in 7100 7200 7300; do
-        systemctl enable "badvpn-${p}.service" >/dev/null 2>&1 || true
+    for p in 7100 7200 7300 7400 7500 7600; do
+        timeout 60 systemctl enable "badvpn-${p}.service" >/dev/null 2>&1 || true
         timeout 120 systemctl restart "badvpn-${p}.service" >/dev/null 2>&1 || { peringatan "badvpn-${p}.service gagal start."; catat_gagal_opsional "BadVPN (badvpn-udpgw)" "Cek: systemctl status badvpn-${p} --no-pager ; journalctl -u badvpn-${p} -n 50"; }
     done
 fi
 
 # Hysteria2: nyalakan hanya bila binernya ada (best-effort).
 if [ -x /usr/local/bin/hysteria ] && [ -f /etc/systemd/system/hysteria2.service ]; then
-    systemctl enable hysteria2.service >/dev/null 2>&1 || true
+    timeout 60 systemctl enable hysteria2.service >/dev/null 2>&1 || true
     timeout 120 systemctl restart hysteria2.service >/dev/null 2>&1 || { peringatan "hysteria2.service gagal start."; catat_gagal_opsional "Hysteria2" "Cek: systemctl status hysteria2 --no-pager ; journalctl -u hysteria2 -n 50 — lalu jalankan ulang setup.sh."; }
 fi
 
@@ -2295,6 +3272,11 @@ judul "SlowDNS 1FTunnel (opsional)"
 # /usr/share/roodyzain supaya installer bisa dipanggil ulang dari
 # menu (Features [16]) / fix setelah instalasi, tanpa repo lokal.
 mkdir -p /usr/share/roodyzain/slowdns-1ftunnel
+# Part bundel lama dibersihkan dulu (audit terminal): sisa part
+# versi lama yang jumlahnya lebih banyak membuat rakitan binary
+# tercampur dan SHA gagal tanpa sebab jelas.
+rm -f /usr/share/roodyzain/slowdns-1ftunnel/*.b64.part* \
+      /usr/share/roodyzain/slowdns-1ftunnel/*.service
 cp "${REPO_DIR}/fodder/slowdns-1ftunnel/"*.service /usr/share/roodyzain/slowdns-1ftunnel/ 2>/dev/null || true
 cp "${REPO_DIR}/fodder/slowdns-1ftunnel/"*.b64.part* /usr/share/roodyzain/slowdns-1ftunnel/ 2>/dev/null || true
 
@@ -2302,7 +3284,7 @@ cp "${REPO_DIR}/fodder/slowdns-1ftunnel/"*.b64.part* /usr/share/roodyzain/slowdn
 # Bila bagian bundel tidak ada, installer LEWATI SlowDNS dengan
 # peringatan (exit 0) — instalasi utama tetap jalan.
 if [ -x /usr/bin/install-slowdns-1ftunnel ]; then
-    RZ_SLOWDNS_DOMAIN="slow.${DOMAIN}" RZ_DNSTT_DOMAIN="$DOMAIN_DNSTT" RZ_DOMAIN="$DOMAIN" \
+    RZ_SLOWDNS_DOMAIN="$SLOWDNS_DOMAIN" RZ_DNSTT_DOMAIN="$DOMAIN_DNSTT" RZ_DOMAIN="$DOMAIN" \
         /usr/bin/install-slowdns-1ftunnel --auto \
         || peringatan "SlowDNS 1FTunnel belum aktif — pasang belakangan lewat menu Features [16] (install-slowdns-1ftunnel)."
 else
@@ -2310,33 +3292,59 @@ else
 fi
 # apt sslh bisa ikut menarik apache2 (tercatat 12 Des 2026) yang
 # sesudah reboot bisa merebut port 80 dari HAProxy — matikan lagi.
-if systemctl is-active --quiet apache2 2>/dev/null; then
+if timeout 15 systemctl is-active --quiet apache2 2>/dev/null; then
     peringatan "apache2 ikut terpasang/berjalan — dimatikan (port 80 milik HAProxy)."
     timeout 120 systemctl stop apache2 2>/dev/null || true
-    systemctl disable apache2 >/dev/null 2>&1 || true
+    timeout 60 systemctl disable apache2 >/dev/null 2>&1 || true
 fi
 # Installer SlowDNS bisa exit 0 walau DILEWATI (bundel tidak lolos
 # SHA) — jadi status akhir diverifikasi dari service-nya langsung,
 # bukan dari kode keluar. Begitu juga Hysteria2 + UDP Custom:
 # ringkasan akhir tidak boleh bilang lengkap bila belum aktif.
-if ! systemctl is-active --quiet slowdns-1ftunnel 2>/dev/null; then
-    catat_gagal_opsional "SlowDNS 1FTunnel (UDP 53)" "Pasang belakangan lewat menu Features [16] (install-slowdns-1ftunnel), pastikan record NS slow.${DOMAIN} + ${DOMAIN_DNSTT} menunjuk ke VPS ini."
+if ! timeout 15 systemctl is-active --quiet slowdns-1ftunnel 2>/dev/null; then
+    catat_gagal_opsional "SlowDNS 1FTunnel (UDP 53)" "Pasang belakangan lewat menu Features [16] (install-slowdns-1ftunnel), pastikan record NS ${SLOWDNS_DOMAIN} + ${DOMAIN_DNSTT} menunjuk ke VPS ini."
 fi
-if ! systemctl is-active --quiet hysteria2 2>/dev/null; then
+if ! timeout 15 systemctl is-active --quiet hysteria2 2>/dev/null; then
     catat_gagal_opsional "Hysteria2" "Jalankan ulang setup.sh; cek: systemctl status hysteria2 --no-pager"
 fi
-if [ ! -x /usr/bin/udp-custom ] || ! systemctl is-active --quiet udp-custom 2>/dev/null; then
+if [ ! -x /usr/bin/udp-custom ] || ! timeout 15 systemctl is-active --quiet udp-custom 2>/dev/null; then
     catat_gagal_opsional "UDP Custom (UDP HC)" "Jalankan ulang setup.sh untuk unduh ulang; cek: systemctl status udp-custom --no-pager"
 fi
 
-# Verifikasi akhir service inti (audit 23 Des 2026): restart exit 0
-# tidak cukup — service bisa crash sesaat sesudahnya. Semua service
-# lain + opsional sudah dicoba dinyalakan di atas; bila inti tetap
-# tidak active, instalasi dinyatakan GAGAL (bukan SELESAI) dengan
-# daftar service-nya. Dicoba 3x untuk service yang start lambat.
+# cron/fail2ban mati = catatan opsional (audit terminal), bukan
+# diam-diam dan bukan menggagalkan inti.
+for svc_ops in cron fail2ban; do
+    if ! timeout 15 systemctl is-active --quiet "$svc_ops" 2>/dev/null; then
+        peringatan "${svc_ops} tidak active — dicatat sebagai belum lengkap."
+        catat_gagal_opsional "${svc_ops}" "Cek: systemctl status ${svc_ops} --no-pager ; journalctl -u ${svc_ops} -n 50 — lalu jalankan ulang setup.sh."
+    fi
+done
+unset svc_ops
+# BadVPN terpasang tapi service mati = catatan juga.
+if [ -x /usr/bin/badvpn-udpgw ]; then
+    for p in 7100 7200 7300 7400 7500 7600; do
+        if ! timeout 15 systemctl is-active --quiet "badvpn-${p}" 2>/dev/null; then
+            catat_gagal_opsional "BadVPN (badvpn-${p})" "Cek: systemctl status badvpn-${p} --no-pager ; journalctl -u badvpn-${p} -n 50"
+        fi
+    done
+fi
+# Record NS slow/dnstt/x1ft/ns1ft dicek di akhir jadi catatan
+# (audit terminal): SlowDNS tidak akan connect tanpa NS yang benar,
+# tapi instalasi inti tetap selesai.
+if ! NS_BELUM="$(rz_cek_ns_akhir "$DOMAIN" "$DOMAIN_DNSTT" "$SLOWDNS_DOMAIN")"; then
+    peringatan "Record NS belum menunjuk ke ${DOMAIN}:"
+    printf '%s\n' "$NS_BELUM" | sed 's/^/  - /' >&2
+    catat_gagal_opsional "Record NS SlowDNS/DNSTT" "Buat record NS untuk nama di atas menunjuk ${DOMAIN} di panel DNS, tunggu propagasi, lalu tes connect SlowDNS dari HP."
+fi
+unset NS_BELUM
+
+# Verifikasi akhir service inti (audit terminal): is-enabled +
+# is-active + listen semua port inti. Restart exit 0 tidak cukup —
+# service bisa crash sesaat sesudahnya atau tidak enabled untuk
+# reboot berikutnya. Dicoba 3x untuk service yang start lambat.
 RZ_INTI_GAGAL=""
 for _coba in 1 2 3; do
-    if RZ_INTI_GAGAL="$(rz_layanan_gagal "${LAYANAN_INTI[@]}")"; then
+    if RZ_INTI_GAGAL="$(rz_verifikasi_akhir "${LAYANAN_INTI[@]}")"; then
         RZ_INTI_GAGAL=""
         break
     fi
@@ -2344,11 +3352,11 @@ for _coba in 1 2 3; do
 done
 unset _coba
 if [ -n "$RZ_INTI_GAGAL" ]; then
-    echo -e "${MERAH}Service inti berikut TIDAK berjalan:${RESET}" >&2
+    echo -e "${MERAH}Verifikasi akhir GAGAL:${RESET}" >&2
     printf '%s\n' "$RZ_INTI_GAGAL" | sed 's/^/  - /' >&2
-    gagal "Instalasi belum berhasil: service inti di atas mati (service lain sudah dicoba dinyalakan). Periksa: systemctl status <service> --no-pager ; journalctl -u <service> -n 50 — betulkan, lalu jalankan ulang setup.sh."
+    gagal "Instalasi belum berhasil: verifikasi di atas gagal (service lain sudah dicoba dinyalakan). Periksa: systemctl status <service> --no-pager ; journalctl -u <service> -n 50 ; ss -tlnp — betulkan, lalu jalankan ulang setup.sh."
 fi
-ok "Verifikasi akhir: semua service inti active (${LAYANAN_INTI[*]})."
+ok "Verifikasi akhir: service inti enabled+active, semua port inti listen (${LAYANAN_INTI[*]})."
 
 # ------------------------------------------------------------------
 # 16. Ringkasan selesai
@@ -2356,6 +3364,10 @@ ok "Verifikasi akhir: semua service inti active (${LAYANAN_INTI[*]})."
 # clear GAGAL (exit 1) bila TERM=dumb/tidak ada TTY — jalur panel
 # mengoper TERM=dumb, dan set -e membuat installer mati di sini
 # sesudah semua service aktif (tes fresh noob 22 Des 2026).
+# Listen Hysteria2 efektif untuk ringkasan walau langkah 12c dilewati.
+if [ -z "${RZ_HY_LISTEN:-}" ] && [ -f /etc/hysteria2/config.yaml ]; then
+    RZ_HY_LISTEN="$(grep -E '^[[:space:]]*listen:' /etc/hysteria2/config.yaml 2>/dev/null | head -n 1 | grep -oE '[0-9]+' | tail -n 1 || true)"
+fi
 clear 2>/dev/null || true
 echo -e "${HIJAU}══════════════════════════════════════════════════════════════${RESET}"
 echo -e "${HIJAU}        $(rz_judul_selesai)        ${RESET}"
@@ -2363,6 +3375,7 @@ echo -e "${HIJAU}═════════════════════
 echo ""
 echo -e "  Domain        : ${BIRU}${DOMAIN}${RESET}"
 echo -e "  Domain DNSTT  : ${BIRU}${DOMAIN_DNSTT}${RESET}  (buat record NS ke VPS ini)"
+echo -e "  Domain SlowDNS: ${BIRU}${SLOWDNS_DOMAIN}${RESET}  (buat record NS ke VPS ini)"
 echo -e "  Kota / ISP    : $(cat /etc/xray/city) / $(cat /etc/xray/isp)"
 if [ -n "${RZ_BACKUP_REINSTALL:-}" ]; then
     echo -e "  Backup lama   : ${RZ_BACKUP_REINSTALL}"
@@ -2378,8 +3391,8 @@ echo -e "    SSH-WS      : 10015  (path /rzssh)"
 echo -e "    DNSTT       : 53 (UDP)"
 echo -e "    SSH         : 22     Dropbear: 109, 143, 222, 444, 2082, 2086, 2095, 8443"
 echo -e "    OpenVPN     : 1194 (TCP)"
-echo -e "    Hysteria2   : 443 (UDP)  (install ulang: password lama dipertahankan; fresh: user hysteria, ganti password di /etc/hysteria2/config.yaml)"
-echo -e "    UDP cadang  : 7100, 7200, 7300"
+echo -e "    Hysteria2   : ${RZ_HY_LISTEN:-443} (UDP, listen efektif config)  (install ulang: password lama dipertahankan; fresh: user hysteria, ganti password di /etc/hysteria2/config.yaml)"
+echo -e "    UDP cadang  : 7100, 7200, 7300, 7400, 7500, 7600"
 echo ""
 echo -e "  Sertifikat    : /etc/haproxy/roodyzain.pem (auto-renew via cron jam 01:00)"
 echo -e "  Database akun : /etc/xray/{vmess,vless,trojan,shadowsocks,ssh}/"
