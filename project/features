@@ -12,6 +12,7 @@
 # 18 Cloudflare WARP — outbound Xray lewat WARP (buat VPS IP kurang bagus).
 # 19 Domain Kedua — satu IP, dua domain (sertifikat SAN).
 # 20 Guard — pertahanan + notif serangan (blokir IP penyerang).
+# 21 Fix — periksa + perbaiki service yang OFF (termasuk UDPGW).
 # Notifikasi Telegram opsional (rz_tg_send): hanya ke bot milik pemilik,
 # dikonfigurasi pemilik lewat `settelegram`, bisa dimatikan.
 
@@ -124,11 +125,12 @@ while true; do
     rz_menu_item "18" "Cloudflare WARP (outbound Xray)"
     rz_menu_item "19" "Domain Kedua (satu IP, dua domain)"
     rz_menu_item "20" "Guard (pertahanan + notif serangan)"
+    rz_menu_item "21" "Fix (perbaiki service OFF / UDPGW)"
     rz_menu_item "0/x" "Kembali ke Menu Utama"
     echo
     rz_brand
     echo
-    rz_menu_prompt "Pilih menu [1-20/0/x]: "
+    rz_menu_prompt "Pilih menu [1-21/0/x]: "
     read -r pil || exit 0
     case "$pil" in
         1) rz_run limitip ;;
@@ -151,6 +153,12 @@ while true; do
         18) rz_run warp ;;
         19) rz_run domain2 ;;
         20) rz_run guard ;;
+        21)
+            clear
+            rz_run fix
+            read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+            echo
+            ;;
         0|x|X)
             if command -v menu >/dev/null 2>&1; then menu;
             elif [ -x "$RZ_SCRIPT_DIR/menu" ]; then "$RZ_SCRIPT_DIR/menu"; fi
