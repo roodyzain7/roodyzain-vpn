@@ -617,8 +617,25 @@ if [ "$AUTO_MODE" -eq 0 ]; then
             badvpn-*) _unit_exists "$svc" || UDPGW_MISSING=1 ;;
         esac
     done
+    # Skema lama (182/233, 23 Des 2026): UDPGW jalan lewat template
+    # badvpn-udpgw@<port> + binary /usr/sbin, unit baru badvpn-<port>
+    # ada tapi OFF dan binary /usr/bin belum ada — menu baca OFF
+    # padahal port listen. Itu juga harus migrasi via udpgw install,
+    # bukan restart unit baru (port masih dipegang skema lama).
+    if [ "$UDPGW_MISSING" -eq 0 ]; then
+        for svc in $OFF_LIST; do
+            case "$svc" in
+                badvpn-*)
+                    if [ ! -x "${RZ_BADVPN_BIN:-/usr/bin/badvpn-udpgw}" ] \
+                        || [ -f "${RZ_BADVPN_OLD_UNIT:-/etc/systemd/system/badvpn-udpgw@.service}" ]; then
+                        UDPGW_MISSING=1
+                    fi
+                    ;;
+            esac
+        done
+    fi
     if [ "$UDPGW_MISSING" -eq 1 ] && type udpgw >/dev/null 2>&1; then
-        echo "badvpn-udpgw belum terpasang — memasang via 'udpgw install' (kompilasi beberapa menit)..."
+        echo "badvpn-udpgw belum terpasang / masih skema lama — memasang via 'udpgw install'..."
         if udpgw install; then
             echo -e "${GREEN}badvpn-udpgw terpasang.${RESET}"
         else

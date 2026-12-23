@@ -38,6 +38,12 @@ fi
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
 
 UDPGW_BIN="${UDPGW_BIN:-/usr/bin/badvpn-udpgw}"
+# Skema lama (install sebelum satu skema): binary di /usr/sbin +
+# template badvpn-udpgw@<port>. Binary itu dipakai ulang saat migrasi
+# supaya `udpgw install`/`fix` tidak compile ulang beberapa menit
+# padahal binary yang sama sudah jalan (kejadian 182/233, 23 Des 2026:
+# UDPGW jalan skema lama, menu baca OFF karena unit baru belum ada).
+UDPGW_BIN_OLD="${UDPGW_BIN_OLD:-/usr/sbin/badvpn-udpgw}"
 UDPGW_SRC="${UDPGW_SRC:-/usr/local/src/badvpn-src}"
 UDPGW_PORTS="${UDPGW_PORTS:-7100 7200 7300 7400 7500 7600}"
 UDPGW_LOG="${UDPGW_LOG:-/var/log/roodyzain-udpgw-build.log}"
@@ -50,11 +56,12 @@ have_systemd() {
 }
 
 # Binary valid bila bisa dieksekusi dan kenal opsi --listen-addr.
-have_bin() {
-    [ -x "$UDPGW_BIN" ] || return 1
-    "$UDPGW_BIN" --help 2>&1 | grep -qi "listen-addr" || return 1
+have_bin_file() {  # <path>
+    [ -x "$1" ] || return 1
+    "$1" --help 2>&1 | grep -qi "listen-addr" || return 1
     return 0
 }
+have_bin() { have_bin_file "$UDPGW_BIN"; }
 
 unit_body() {  # <port> — sama persis fodder/systemd/badvpn-<port>.service
     local port="$1"
@@ -221,6 +228,16 @@ build_bin() {
     if have_bin; then
         echo "Binary $UDPGW_BIN sudah terpasang — build dilewati."
         return 0
+    fi
+    # Migrasi skema lama: binary valid di /usr/sbin disalin ke
+    # /usr/bin, tidak perlu compile ulang.
+    if [ "$UDPGW_BIN_OLD" != "$UDPGW_BIN" ] && have_bin_file "$UDPGW_BIN_OLD"; then
+        if install -m 0755 "$UDPGW_BIN_OLD" "$UDPGW_BIN" && have_bin; then
+            echo "Binary skema lama dipakai ulang: $UDPGW_BIN_OLD -> $UDPGW_BIN (build dilewati)."
+            return 0
+        fi
+        echo -e "${RED}Gagal menyalin binary skema lama $UDPGW_BIN_OLD ke $UDPGW_BIN.${RESET}"
+        return 1
     fi
     ensure_deps || return 1
     fetch_src || return 1
