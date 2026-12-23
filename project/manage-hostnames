@@ -137,10 +137,10 @@ if [ -x "$ACME_SH" ]; then
         # lalu /etc/xray/acme-email, terakhir admin@<domain>.
         echo -e "${YELLOW}Let's Encrypt gagal (bisa rate limit), mencoba ZeroSSL...${RESET}"
         acme_email="${RZ_ACME_EMAIL:-}"
-        [ -z "$acme_email" ] && [ -s /etc/xray/acme-email ] && acme_email="$(head -n 1 /etc/xray/acme-email)"
+        [ -z "$acme_email" ] && [ -s "$RZ_XRAY_DIR/acme-email" ] && acme_email="$(head -n 1 "$RZ_XRAY_DIR/acme-email")"
         [ -z "$acme_email" ] && acme_email="admin@$new_domain"
-        mkdir -p /etc/xray && printf '%s\n' "$acme_email" > /etc/xray/acme-email
-        chmod 600 /etc/xray/acme-email
+        mkdir -p "$RZ_XRAY_DIR" && printf '%s\n' "$acme_email" > "$RZ_XRAY_DIR/acme-email"
+        chmod 600 "$RZ_XRAY_DIR/acme-email"
         timeout 120 "$ACME_SH" --register-account -m "$acme_email" --server zerossl >/dev/null 2>&1 || true
         if timeout 300 "$ACME_SH" --issue "${acme_args[@]}" --standalone -k ec-256 --server zerossl --force --pre-hook "timeout 60 systemctl stop haproxy nginx" --post-hook "timeout 60 systemctl start haproxy nginx" >/dev/null 2>&1; then
             issued=1
@@ -150,6 +150,16 @@ if [ -x "$ACME_SH" ]; then
     # Pasang cert ke path HAProxy + verifikasi SEBELUM file domain
     # diganti: install-cert gagal / crt-key kosong / cert tidak cocok
     # domain baru = domain TIDAK diganti, .pem lama tidak disentuh.
+    # Backup crt/key/pem lama: install-cert menimpa crt/key SEBELUM
+    # verifikasi SAN — gagal verifikasi tanpa backup meninggalkan
+    # crt/key domain baru berpasangan dengan .pem domain lama
+    # (pola domain2, audit 23 Des 2026).
+    cert_bakdir="$(mktemp -d /tmp/rz-cert-bak.XXXXXX 2>/dev/null || echo "")"
+    if [ -n "$cert_bakdir" ]; then
+        for _cf in "$CERT_CRT" "$CERT_KEY" "$CERT_PEM"; do
+            [ -f "$_cf" ] && cp -a "$_cf" "$cert_bakdir/" 2>/dev/null
+        done
+    fi
     cert_ok=0
     if [ "$issued" = "1" ] \
         && timeout 120 "$ACME_SH" --install-cert -d "$new_domain" --ecc \
@@ -162,7 +172,13 @@ if [ -x "$ACME_SH" ]; then
         cert_ok=1
     else
         rm -f "$CERT_PEM.tmp"
+        if [ -n "$cert_bakdir" ]; then
+            for _cf in "$CERT_CRT" "$CERT_KEY" "$CERT_PEM"; do
+                [ -f "$cert_bakdir/$(basename "$_cf")" ] && cp -a "$cert_bakdir/$(basename "$_cf")" "$_cf" 2>/dev/null
+            done
+        fi
     fi
+    [ -n "$cert_bakdir" ] && rm -rf "$cert_bakdir"
     if [ "$cert_ok" = "1" ]; then
         printf '%s\n' "$new_domain" > "$DOMAIN_FILE"
         echo -e "${GREEN}Sertifikat baru diterbitkan + terpasang di $CERT_PEM untuk $new_domain.${RESET}"

@@ -174,6 +174,15 @@ PROXY_INBOUNDS=$(cat <<'JSONEOF'
 JSONEOF
 )
 
+# Client awal inbound proxy TIDAK boleh UUID nol (kredensial publik —
+# inbound ini terjangkau lewat HAProxy): ganti dengan UUID acak baru,
+# pola UUID_AWAL setup.sh. Akun asli disalin sesudahnya dari *-ws.
+_RZ_MIGRATE_UUID="$(cat /proc/sys/kernel/random/uuid 2>/dev/null)"
+if [ -n "$_RZ_MIGRATE_UUID" ]; then
+    PROXY_INBOUNDS="$(printf '%s' "$PROXY_INBOUNDS" | sed "s/00000000-0000-0000-0000-000000000000/${_RZ_MIGRATE_UUID}/g")"
+fi
+unset _RZ_MIGRATE_UUID
+
 migrate_xray() {
     [ -f "$XRAY_CFG" ] || { echo -e "${RED}Config Xray tidak ditemukan: $XRAY_CFG${RESET}"; return 1; }
     if grep -q '"vmess-ws-proxy"' "$XRAY_CFG"; then

@@ -112,9 +112,11 @@ _slowdns_on() {
 _slowdns_never_installed() {
     local dnstt_bin="${RZ_DNSTT_BIN:-/root/slowdns-1ftunnel/dnstt-server}"
     local hc_bin="${RZ_HC_BIN:-/root/slowdns/slowdns}"
+    local gabung_bin="${RZ_GABUNG_BIN:-/root/slowdns-1ftunnel/slowdns-roodyzain}"
     _unit_exists slowdns-1ftunnel && return 1
     [ -x "$dnstt_bin" ] && return 1
     [ -x "$hc_bin" ] && return 1
+    [ -x "$gabung_bin" ] && return 1
     grep -q '"port"[[:space:]]*:[[:space:]]*53' \
         "$RZ_XRAY_DIR/config.json" 2>/dev/null && return 1
     return 0
@@ -421,6 +423,52 @@ _repair_ws_dead_unit() {
     fi
 }
 
+# Client UUID nol (00000000-...) di config Xray = kredensial yang
+# diketahui publik (template fodder / migrasi lama sebelum UUID acak):
+# siapa pun bisa connect gratis. Ganti semua dengan SATU UUID acak
+# baru (pola UUID_AWAL setup.sh) + restart xray. Akun asli tidak
+# pernah memakai UUID nol, jadi tidak ada akun pembeli yang putus.
+_repair_zero_uuid() {
+    local cfg="${RZ_XRAY_CONFIG:-$RZ_XRAY_DIR/config.json}" uuid
+    [ -f "$cfg" ] || return 0
+    grep -q '00000000-0000-0000-0000-000000000000' "$cfg" 2>/dev/null || return 0
+    uuid="$(cat /proc/sys/kernel/random/uuid 2>/dev/null)"
+    if [ -z "$uuid" ] || ! sed -i "s/00000000-0000-0000-0000-000000000000/${uuid}/g" "$cfg" 2>/dev/null \
+        || grep -q '00000000-0000-0000-0000-000000000000' "$cfg" 2>/dev/null; then
+        _report_line "UUID nol Xray" "MASIH GAGAL diganti di $cfg" "$RED"
+        FAILED=$((FAILED + 1)); FAILED_LIST="$FAILED_LIST uuid-nol"
+        return 0
+    fi
+    if _unit_exists xray; then
+        timeout 60 systemctl restart xray >/dev/null 2>&1 || true
+    fi
+    _report_line "UUID nol Xray" "FIXED (diganti UUID acak + restart xray)" "$GREEN"
+    FIXED=$((FIXED + 1)); FIXED_LIST="$FIXED_LIST uuid-nol"
+}
+
+# Password bawaan Hysteria2 template fresh (hysteria/hysteria123,
+# diketahui publik dari repo): rotasi ke acak + restart. Akun
+# pembeli di userpass lain tidak disentuh. fix --auto (cron 5 menit)
+# menutup celah ini sendiri sesudah fresh install.
+_repair_hysteria_default_pass() {
+    local cfg="${RZ_HYSTERIA_CONFIG:-/etc/hysteria2/config.yaml}" pass
+    [ -f "$cfg" ] || return 0
+    grep -qE '^[[:space:]]*hysteria:[[:space:]]*hysteria123[[:space:]]*$' "$cfg" 2>/dev/null || return 0
+    pass="$(head -c 18 /dev/urandom 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n')"
+    if [ -z "$pass" ] || ! sed -i -E "s/^([[:space:]]*hysteria:[[:space:]]*)hysteria123[[:space:]]*$/\1${pass}/" "$cfg" 2>/dev/null \
+        || grep -qE '^[[:space:]]*hysteria:[[:space:]]*hysteria123[[:space:]]*$' "$cfg" 2>/dev/null; then
+        _report_line "Password Hysteria2" "MASIH GAGAL dirotasi (masih bawaan)" "$RED"
+        FAILED=$((FAILED + 1)); FAILED_LIST="$FAILED_LIST hysteria-pass"
+        return 0
+    fi
+    chmod 600 "$cfg" 2>/dev/null || true
+    if _unit_exists hysteria2; then
+        timeout 60 systemctl restart hysteria2 >/dev/null 2>&1 || true
+    fi
+    _report_line "Password Hysteria2" "FIXED (password bawaan dirotasi acak)" "$GREEN"
+    FIXED=$((FIXED + 1)); FIXED_LIST="$FIXED_LIST hysteria-pass"
+}
+
 # --- Mode --auto: notifikasi Telegram anti-spam ---
 # Kirim SATU notifikasi bila ada perubahan dibanding kejadian terakhir
 # yang sudah dinotifikasi (disimpan di $AUTOFIX_STATE: daftar service
@@ -696,8 +744,10 @@ if [ "$SLOWDNS_BAD" -eq 1 ]; then
                 FAILED=$((FAILED + 1))
                 FAILED_LIST="$FAILED_LIST SLOWDNS"
             fi
-        elif _slowdns_never_installed; then
-            # Fresh install: SlowDNS belum pernah terpasang. Mode
+        elif _slowdns_never_installed || ! _unit_exists slowdns-1ftunnel; then
+            # Fresh install: SlowDNS belum pernah terpasang, ATAU unit
+            # slowdns-1ftunnel hilang (binary mungkin masih ada) —
+            # keduanya dipulihkan installer, bukan restart xray. Mode
             # interaktif: jalankan installer (binary dirangkai dari
             # bundel repo — tidak perlu jaringan / salin manual /
             # tempel URL). Bila itu gagal (install lama tanpa bagian
@@ -727,7 +777,11 @@ if [ "$SLOWDNS_BAD" -eq 1 ]; then
                 fi
             fi
             if [ "$_slowdns_installed" -eq 0 ]; then
-                _report_line "SLOWDNS (UDP 53)" "BELUM TERPASANG (bukan rusak)" "$YELLOW"
+                if _slowdns_never_installed; then
+                    _report_line "SLOWDNS (UDP 53)" "BELUM TERPASANG (bukan rusak)" "$YELLOW"
+                else
+                    _report_line "SLOWDNS (UDP 53)" "MASIH GAGAL (unit slowdns-1ftunnel hilang)" "$RED"
+                fi
                 echo "    Binary tidak bisa dirangkai dari bundel repo dan unduhan"
                 echo "    cadangan juga gagal. Salin manual dnstt-server ke"
                 echo "    /root/slowdns-1ftunnel/dnstt-server dan slowdns Go ke"
@@ -790,6 +844,8 @@ fi  # SEMUA_ON=0
 _repair_dropbear_iptables
 _repair_cron_renew_pem
 _repair_ws_dead_unit
+_repair_zero_uuid
+_repair_hysteria_default_pass
 
 if [ "$SEMUA_ON" -eq 1 ] && [ "$FIXED" -eq 0 ] && [ "$FAILED" -eq 0 ]; then
     echo

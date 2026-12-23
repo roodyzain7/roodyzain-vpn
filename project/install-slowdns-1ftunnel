@@ -566,9 +566,12 @@ for proto, port, path in specs:
         if 0 <= lb < mi < rb:
             clients = text[lb + 1:rb].strip("\n")
     if not clients:
-        clients = ('          {"%s": "00000000-0000-0000-0000-000000000000"}\n'
+        # Client awal acak, BUKAN UUID nol (kredensial publik).
+        import uuid as _uuid
+        clients = ('          {"%s": "%s"}\n'
                    '          // __RZ_CLIENTS__'
-                   % ("password" if proto == "trojan" else "id"))
+                   % ("password" if proto == "trojan" else "id",
+                      str(_uuid.uuid4())))
     dec = '"decryption": "none", ' if proto == "vless" else ""
     blocks.append(
         '    {"tag": "%s", "listen": "127.0.0.1", "port": %d, '

@@ -82,7 +82,7 @@ RZ_TG_MAX_FILE_BYTES=51380224
 RZ_RESTORE_ROOT="${RZ_RESTORE_ROOT:-/}"
 # Semua service ROODYZAIN: restore/features restart+enable+verifikasi
 # yang unitnya ada. BadVPN satu skema: badvpn-<port> 7100..7600.
-RZ_ALL_SERVICES="xray haproxy nginx ssh dropbear ws-stunnel ws sslh slowdns-1ftunnel slowdns-hc-loopback hysteria2 udp-custom openvpn-server@server fail2ban cron badvpn-7100 badvpn-7200 badvpn-7300 badvpn-7400 badvpn-7500 badvpn-7600"
+RZ_ALL_SERVICES="xray haproxy nginx ssh dropbear ws-stunnel sslh slowdns-1ftunnel slowdns-hc-loopback hysteria2 udp-custom openvpn-server@server fail2ban cron badvpn-7100 badvpn-7200 badvpn-7300 badvpn-7400 badvpn-7500 badvpn-7600"
 
 # validasi_arsip <tar.gz> — 0 bila aman diekstrak: tanpa path
 # absolut/../, symlink, hardlink, setuid/setgid, device, fifo.
@@ -124,13 +124,13 @@ do_backup() {
                /etc/nginx/nginx.conf /etc/nginx/conf.d/xray.conf
                /etc/dropbear/banner /etc/default/dropbear /etc/default/sslh
                /etc/ssh/sshd_config /etc/ssh/sshd_config.d
-               /etc/sysctl.d/99-roodyzain-bbr.conf /etc/sysctl.d/dnstt.conf
+               /etc/sysctl.d/bbr.conf /etc/sysctl.d/99-roodyzain-bbr.conf
+               /etc/sysctl.d/dnstt.conf
                /etc/sysctl.d/99-roodyzain.conf
                /etc/sysctl.d/zz-roodyzain-udp-buffer.conf
                /etc/iptables/rules.v4 /etc/iptables/rules.v6
                /etc/systemd/system/xray.service
                /etc/systemd/system/ws-stunnel.service
-               /etc/systemd/system/ws.service
                /etc/systemd/system/slowdns-1ftunnel.service
                /etc/systemd/system/slowdns-hc-loopback.service
                /etc/systemd/system/hysteria2.service
@@ -252,6 +252,9 @@ PYEOF
             return 1
         fi
         echo "Backup keadaan sekarang: $pre"
+        # Rotasi pre-restore (audit 23 Des 2026): dulu menumpuk
+        # selamanya tiap restore. Simpan 4 terakhir.
+        ls -1t "$RZ_BACKUP_DIR"/roodyzain-pre-restore-*.tar.gz 2>/dev/null | tail -n +5 | while read -r lama; do rm -f "$lama"; done
     else
         pre="(tidak ada file lama yang ditimpa)"
         echo "Tidak ada file lama yang ditimpa — backup pre-restore tidak dibuat."
