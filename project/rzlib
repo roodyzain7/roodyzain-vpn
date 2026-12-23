@@ -275,7 +275,7 @@ rz_slowdns_ns1ft_domain() {
 }
 
 # Semua service ROODYZAIN (satu skema BadVPN: badvpn-<port>).
-RZ_ALL_SERVICES="xray haproxy nginx ssh dropbear ws-stunnel ws sslh slowdns-1ftunnel slowdns-hc-loopback hysteria2 udp-custom openvpn-server@server fail2ban cron badvpn-7100 badvpn-7200 badvpn-7300 badvpn-7400 badvpn-7500 badvpn-7600"
+RZ_ALL_SERVICES="xray haproxy nginx ssh dropbear ws-stunnel sslh slowdns-1ftunnel slowdns-hc-loopback hysteria2 udp-custom openvpn-server@server fail2ban cron badvpn-7100 badvpn-7200 badvpn-7300 badvpn-7400 badvpn-7500 badvpn-7600"
 
 # rz_sync_dnstt_domain <domain> [config] — samakan dnsttSettings.domain
 # inbound vless-dnstt di config Xray dengan domain DNSTT service
@@ -698,6 +698,36 @@ rz_limit_ip_set() {
     chmod --reference="$db" "$tmp" 2>/dev/null || true
     mv "$tmp" "$db" || { rm -f "$tmp"; return 1; }
     printf '%s %s\n' "$user" "$limit" >> "$db"
+}
+
+# rz_xray_cleanup_user <user> — sesudah akun Xray dihapus/expired:
+# buang baris limitip.db + state/lock limitip milik user, supaya akun
+# baru bernama sama (terutama trial, yang tidak menulis limit) tidak
+# mewarisi batas lama (mis. 0=Bebas) atau ikut terkunci. Kunci
+# limitip.db hanya nama user (lintas protokol): bila nama yang sama
+# masih ada di DB Xray protokol lain, baris+state DIPERTAHANKAN.
+rz_xray_cleanup_user() {
+    local user="$1" proto db tmp
+    [[ "$user" =~ ^[a-z0-9_-]{1,32}$ ]] || return 0
+    for proto in vmess vless trojan shadowsocks; do
+        for db in "$(rz_db_file "$proto")" "$(rz_trial_file "$proto")"; do
+            if [ -f "$db" ] && grep -q "^### ${user} " "$db" 2>/dev/null; then
+                return 0
+            fi
+        done
+    done
+    db="$(rz_limit_ip_db)"
+    if [ -f "$db" ]; then
+        tmp="$(mktemp "${db}.tmp.XXXXXX" 2>/dev/null)" || tmp=""
+        if [ -n "$tmp" ]; then
+            grep -v "^${user} " "$db" > "$tmp" 2>/dev/null || true
+            chmod --reference="$db" "$tmp" 2>/dev/null || true
+            mv "$tmp" "$db" 2>/dev/null || rm -f "$tmp"
+        fi
+    fi
+    rm -f "$RZ_XRAY_DIR/limitip-state/locked/$user" \
+          "$RZ_XRAY_DIR/limitip-state/$user.state" 2>/dev/null || true
+    return 0
 }
 
 # Minta Limit IP akun Xray baru. Hasil di $RZ_LIMIT_IP.
