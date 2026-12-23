@@ -38,6 +38,7 @@ hy2_db_add() {
     chmod --reference="$HY2_DB" "$tmp" 2>/dev/null || true
     mv "$tmp" "$HY2_DB"
     printf '### %s %s %s\n' "$user" "$exp" "$pass" >> "$HY2_DB"
+    chmod 600 "$HY2_DB" 2>/dev/null || true
 }
 
 # hy2_db_del <user> — hapus dari DB utama DAN trial.
