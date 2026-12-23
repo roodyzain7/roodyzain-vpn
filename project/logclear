@@ -2,42 +2,62 @@
 # ROODYZAIN — logclear: kelola log.
 #
 # Tanpa argumen (interaktif, menu Features [8]): kosongkan isi log
-# (truncate, BUKAN hapus file). Yang dikosongkan: semua
-# /var/log/xray/*.log dan /var/log/auth.log (plus /var/log/secure
-# bila ada). File tetap ada supaya service yang sedang menulis log
-# tidak kehilangan handle file-nya.
+# (truncate, BUKAN hapus file): semua /var/log/xray/*.log +
+# /var/log/auth.log (+ /var/log/secure bila ada). Inode tetap supaya
+# service yang menulis tidak kehilangan handle.
 #
-# Dengan --auto (non-interaktif, untuk cron): buang baris log Xray
-# yang lebih tua dari 24 jam, sisanya dipertahankan. Jadi log selalu
-# berisi 24 jam terakhir saja. Penulisan memakai truncate-in-place
-# (cat tmp > log) supaya inode tetap sama dan Xray terus menulis ke
-# file yang sama. Baris tanpa timestamp format YYYY/MM/DD HH:MM:SS
-# dipertahankan (aman, tidak ikut terbuang).
+# Dengan --auto (cron): buang baris lebih tua dari 24 jam dari log
+# Xray. Pola timestamp yang dikenali: access/error Xray
+# "YYYY/MM/DD HH:MM:SS" DAN exp.log/limitip.log "YYYY-MM-DD HH:MM:SS"
+# (dulu pola kedua tidak dikenali, exp/limitip log tidak pernah
+# ter-trim). Baris tanpa timestamp dikenal dipertahankan.
+#
+# Aman balapan: seluruh run dipegang flock (cron tumpang tindih tidak
+# saling menimpa), dan trim memakai snapshot ukuran file — baris yang
+# ditambahkan penulis SESUDAH snapshot dipertahankan (tail sesudah
+# offset snapshot digabung sebelum truncate-in-place), bukan hilang.
+# Sisa jendela sangat kecil antara tail terakhir dan truncate tidak
+# bisa ditutup tanpa menghentikan penulis; flock + snapshot menutup
+# balapan antar-logclear dan kehilangan massal.
 # Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
 
 GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RESET='\033[0m'
 RETENTION_HOURS=24
+LOG_DIR="${RZ_LOG_DIR:-/var/log/xray}"
+LOCK_FILE="${RZ_LOGCLEAR_LOCK:-/tmp/roodyzain-logclear.lock}"
 
-# Buang baris lebih tua dari 24 jam dari satu file log Xray.
-# Format timestamp log: YYYY/MM/DD HH:MM:SS(.micro) — 19 karakter awal.
+# Pegang flock selama run (fd 9). Tanpa flock: lanjut tanpa lock.
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"$LOCK_FILE" 2>/dev/null && flock -w 30 9 2>/dev/null || true
+fi
+
+# Buang baris lebih tua dari 24 jam dari satu file log.
 trim_log_24h() {
     local log="$1"
     [ -f "$log" ] || return 0
-    local cutoff tmp before after
-    cutoff="$(date -d "$RETENTION_HOURS hours ago" "+%Y/%m/%d %H:%M:%S")"
+    local cutoff tmp before after size
+    cutoff="$(date -d "$RETENTION_HOURS hours ago" "+%Y-%m-%d %H:%M:%S")"
     tmp="$(mktemp)" || return 1
     before="$(wc -l < "$log" 2>/dev/null || echo 0)"
-    awk -v cutoff="$cutoff" '
+    size="$(stat -c%s "$log" 2>/dev/null || echo 0)"
+    # Hanya baca snapshot sebesar $size byte pertama.
+    head -c "$size" "$log" 2>/dev/null | awk -v cutoff="$cutoff" '
         {
             ts = substr($0, 1, 19)
-            if (ts ~ /^[0-9][0-9][0-9][0-9]\/[0-9][0-9]\/[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/) {
-                if (ts >= cutoff) print
+            norm = ts
+            gsub(/\//, "-", norm)
+            if (norm ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/) {
+                if (norm >= cutoff) print
             } else {
                 print
             }
         }
-    ' "$log" > "$tmp"
-    # Truncate-in-place: inode tetap, Xray terus menulis ke file ini.
+    ' > "$tmp"
+    # Pertahankan baris yang masuk sesudah snapshot.
+    if [ "$(stat -c%s "$log" 2>/dev/null || echo 0)" -gt "$size" ]; then
+        tail -c "+$((size + 1))" "$log" >> "$tmp" 2>/dev/null || true
+    fi
+    # Truncate-in-place: inode tetap, penulis terus ke file ini.
     cat "$tmp" > "$log"
     rm -f "$tmp"
     after="$(wc -l < "$log" 2>/dev/null || echo 0)"
@@ -45,19 +65,16 @@ trim_log_24h() {
 }
 
 if [ "${1:-}" = "--auto" ]; then
-    # Mode cron: tanpa prompt, hanya trim log Xray.
-    for log in /var/log/xray/*.log; do
+    for log in "$LOG_DIR"/*.log; do
         [ -f "$log" ] || continue
         trim_log_24h "$log"
     done
     exit 0
 fi
 
-# Mode interaktif: kosongkan semua log.
 echo "Membersihkan log (truncate, file tidak dihapus)..."
 cleared=0
-
-for log in /var/log/xray/*.log; do
+for log in "$LOG_DIR"/*.log /var/log/auth.log /var/log/secure; do
     [ -f "$log" ] || continue
     if : > "$log" 2>/dev/null; then
         echo "  dikosongkan: $log"
@@ -67,18 +84,7 @@ for log in /var/log/xray/*.log; do
     fi
 done
 
-for log in /var/log/auth.log /var/log/secure; do
-    if [ -f "$log" ]; then
-        if : > "$log" 2>/dev/null; then
-            echo "  dikosongkan: $log"
-            cleared=$((cleared + 1))
-        else
-            echo "  GAGAL: $log"
-        fi
-    fi
-done
-
 echo
 echo -e "${GREEN}Selesai. $cleared file log dikosongkan.${RESET}"
-read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..." || true
 echo

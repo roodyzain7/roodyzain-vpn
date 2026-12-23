@@ -534,14 +534,14 @@ _svc_state() {  # $1=nama service -> cetak ON/OFF
 _udpgw_on() {
     local p
     for p in 7100 7200 7300 7400 7500 7600; do
-        _svc_on "badvpn-udpgw@$p" || continue
+        _svc_on "badvpn-$p" || continue
         ss -tln 2>/dev/null | awk -v port=":$p" 'NR>1 && $4 ~ port"$" {f=1} END{exit !f}' && return 0
     done
     return 1
 }
 
 # Unit systemd ada atau tidak (berlaku untuk unit biasa maupun
-# instance template seperti badvpn-udpgw@7100).
+# unit per port seperti badvpn-7100).
 _unit_exists() {
     systemctl cat "$1" >/dev/null 2>&1
 }

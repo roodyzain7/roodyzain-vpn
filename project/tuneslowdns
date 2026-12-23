@@ -7,11 +7,12 @@
 # 22 Des 2026 (tes HP Saitama, 4MB terasa berat): cap rmem/wmem
 # 212992, kernel menggandakan jadi rb/tb 425984 (416KB) di ss.
 #
-# Menu:
-#   [1] Lihat buffer UDP + status service SlowDNS
-#   [2] Perbaiki buffer ke rekomendasi (416KB) + restart SlowDNS
-#   [3] Atur buffer custom (max MB + default KB)
-#   [0] Kembali
+# Menu (status buffer selalu tampil di atas menu):
+#   [1] Perbaiki buffer ke rekomendasi (416KB) + restart SlowDNS
+#   [2] Atur buffer custom (max 1-16 MB, default 64-4096 KB, <= max)
+#   [0/x] Kembali
+# Sesudah menulis, nilai sysctl dibaca balik dan diverifikasi sama;
+# tidak sama / sysctl gagal = dilaporkan gagal, bukan "berhasil".
 #
 # Perbaikan menulis cap ke /etc/sysctl.d/zz-roodyzain-udp-buffer.conf
 # (diproses TERAKHIR di /etc/sysctl.d/, jadi nilainya yang menang
@@ -36,6 +37,8 @@ if ! type rz_header >/dev/null 2>&1; then
 fi
 
 GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; RESET='\033[0m'
+SYSCTL_DIR="${RZ_SYSCTL_DIR:-/etc/sysctl.d}"
+SYSCTL_BIN="${RZ_SYSCTL_BIN:-sysctl}"
 
 # Nilai rekomendasi cap 416KB (ss rb/tb 425984).
 REK_MAX=212992
@@ -44,7 +47,7 @@ REK_UDP_MEM="4096 16384 33554432"
 
 _tampil_buffer() {
     echo "  Buffer UDP saat ini:"
-    sysctl net.core.rmem_max net.core.wmem_max net.core.rmem_default net.core.wmem_default 2>/dev/null \
+    "$SYSCTL_BIN" net.core.rmem_max net.core.wmem_max net.core.rmem_default net.core.wmem_default 2>/dev/null \
         | sed 's/^/  /'
     echo "  Service SlowDNS:"
     for svc in slowdns-1ftunnel slowdns-hc-loopback; do
@@ -61,14 +64,15 @@ _tampil_buffer() {
 _tulis_buffer() {
     local max="$1" def="$2"
     local f
-    cat > /etc/sysctl.d/zz-roodyzain-udp-buffer.conf <<EOF
+    mkdir -p "$SYSCTL_DIR" || return 1
+    cat > "$SYSCTL_DIR/zz-roodyzain-udp-buffer.conf" <<EOF
 # Buffer UDP SlowDNS/DNSTT cap $max (416KB di ss bila 212992).
 net.core.rmem_max=$max
 net.core.wmem_max=$max
 net.core.rmem_default=$def
 net.core.wmem_default=$def
 EOF
-    for f in /etc/sysctl.d/dnstt.conf /etc/sysctl.d/99-roodyzain.conf; do
+    for f in "$SYSCTL_DIR/dnstt.conf" "$SYSCTL_DIR/99-roodyzain.conf"; do
         [ -f "$f" ] || continue
         sed -i -E \
             -e "s/net\.core\.rmem_max *= *[0-9]+/net.core.rmem_max = $max/" \
@@ -81,7 +85,22 @@ EOF
             sed -i -E "s/net\.ipv4\.udp_mem *= *[0-9 ]+/net.ipv4.udp_mem = $REK_UDP_MEM/" "$f"
         fi
     done
-    sysctl --system >/dev/null 2>&1 || true
+    if ! "$SYSCTL_BIN" --system >/dev/null 2>&1; then
+        echo -e "  ${RED}sysctl --system GAGAL — nilai baru belum tentu terpakai.${RESET}"
+        return 1
+    fi
+    # Verifikasi baca-balik: keempat nilai harus persis yang ditulis.
+    local k v want
+    for k in net.core.rmem_max net.core.wmem_max net.core.rmem_default net.core.wmem_default; do
+        case "$k" in *max) want="$max" ;; *) want="$def" ;; esac
+        v="$("$SYSCTL_BIN" -n "$k" 2>/dev/null)"
+        if [ "$v" != "$want" ]; then
+            echo -e "  ${RED}Verifikasi sysctl gagal: $k=$v (diharapkan $want) — ada file sysctl lain yang menimpa.${RESET}"
+            return 1
+        fi
+    done
+    echo -e "  ${GREEN}sysctl terverifikasi: max=$max default=$def.${RESET}"
+    return 0
 }
 
 _restart_slowdns() {
@@ -92,9 +111,10 @@ _restart_slowdns() {
     systemctl is-active --quiet slowdns-hc-loopback 2>/dev/null || ok=0
     if [ "$ok" = "1" ]; then
         echo -e "  SlowDNS: ${GREEN}restart OK, dua service aktif${RESET}"
-    else
-        echo -e "  SlowDNS: ${RED}ada service yang MATI setelah restart — cek: systemctl status slowdns-1ftunnel${RESET}"
+        return 0
     fi
+    echo -e "  SlowDNS: ${RED}ada service yang MATI setelah restart — cek: systemctl status slowdns-1ftunnel${RESET}"
+    return 1
 }
 
 perbaiki_rekomendasi() {
@@ -103,9 +123,15 @@ perbaiki_rekomendasi() {
     echo "  Nilai rekomendasi cap 416KB:"
     echo "    max/default 212992 (ss rb/tb 425984)"
     echo
-    _tulis_buffer "$REK_MAX" "$REK_DEF"
+    if ! _tulis_buffer "$REK_MAX" "$REK_DEF"; then
+        echo -e "  ${RED}Perbaikan buffer GAGAL (lihat di atas).${RESET}"
+        rz_footer
+        read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+        echo
+        return 1
+    fi
     echo "  Buffer baru:"
-    sysctl net.core.rmem_max net.core.rmem_default 2>/dev/null | sed 's/^/  /'
+    "$SYSCTL_BIN" net.core.rmem_max net.core.rmem_default 2>/dev/null | sed 's/^/  /'
     echo
     _restart_slowdns
     echo
@@ -126,11 +152,27 @@ atur_custom() {
     if ! [[ "$max_mb" =~ ^[0-9]+$ ]] || ! [[ "$def_kb" =~ ^[0-9]+$ ]]; then
         echo -e "  ${RED}Masukkan angka saja.${RESET}"
         sleep 1
-        return
+        return 1
+    fi
+    # Rentang wajar: max 1-16 MB (di atas itu bufferbloat/RTO, di
+    # bawah 1 MB paket DNS besar terbuang), default 64-4096 KB dan
+    # tidak boleh melebihi max.
+    if [ "$max_mb" -lt 1 ] || [ "$max_mb" -gt 16 ] \
+        || [ "$def_kb" -lt 64 ] || [ "$def_kb" -gt 4096 ] \
+        || [ $((def_kb * 1024)) -gt $((max_mb * 1024 * 1024)) ]; then
+        echo -e "  ${RED}Di luar rentang wajar: max 1-16 MB, default 64-4096 KB dan <= max. Tidak diubah.${RESET}"
+        sleep 1
+        return 1
     fi
     local max=$((max_mb * 1024 * 1024))
     local def=$((def_kb * 1024))
-    _tulis_buffer "$max" "$def"
+    if ! _tulis_buffer "$max" "$def"; then
+        echo -e "  ${RED}Atur buffer custom GAGAL (lihat di atas).${RESET}"
+        rz_footer
+        read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+        echo
+        return 1
+    fi
     echo
     echo "  Buffer baru: max ${max_mb}MB, default ${def_kb}KB."
     _restart_slowdns

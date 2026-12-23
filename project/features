@@ -4,10 +4,10 @@
 # 6 Backup/Restore  7 Ganti Domain  8 Bersihkan Log  9 Restart Semua Service
 # 10 Running Service (status semua service + jalan pintas fix)
 # 11 Notifikasi Telegram (kirim hasil akun ke bot milik pemilik)
-# 12 Domain SlowDNS  13 Nameserver SlowDNS (HC + 1FTunnel)
+# 12 Domain SlowDNS  13 Nameserver SlowDNS (HC + 1FTunnel + DNSTT)
 # 14 Situs Dikunjungi (Xray) — domain/IP tujuan + akun, dari access log.
 # 15 Tuning SlowDNS — lihat/perbaiki buffer UDP (RTO) + restart SlowDNS.
-# 16 Pasang SlowDNS 1FTunnel (auto-install, butuh binary operator).
+# 16 Pasang SlowDNS 1FTunnel (auto-install, binary dibundel di repo).
 # 17 Update Script dari GitHub (aman + backup + rollback).
 # 18 Cloudflare WARP — outbound Xray lewat WARP (buat VPS IP kurang bagus).
 # 19 Domain Kedua — satu IP, dua domain (sertifikat SAN).
@@ -55,13 +55,22 @@ rz_run() {
 restart_all() {
     clear
     rz_header "RESTART SEMUA SERVICE"
-    for svc in xray haproxy nginx ssh dropbear; do
-        if timeout 60 systemctl restart "$svc" 2>/dev/null; then
+    # SEMUA service ROODYZAIN yang unitnya ada (bukan hanya 5 inti):
+    # ws-stunnel/ws/sslh/slowdns/hysteria2/udp-custom/openvpn/
+    # fail2ban/cron/badvpn-7100..7600 ikut, diverifikasi aktif.
+    local services="${RZ_ALL_SERVICES:-xray haproxy nginx ssh dropbear ws-stunnel ws sslh slowdns-1ftunnel slowdns-hc-loopback hysteria2 udp-custom openvpn-server@server fail2ban cron badvpn-7100 badvpn-7200 badvpn-7300 badvpn-7400 badvpn-7500 badvpn-7600}"
+    local svc gagal=0
+    for svc in $services; do
+        timeout 60 systemctl cat "$svc" >/dev/null 2>&1 || continue
+        if timeout 60 systemctl restart "$svc" 2>/dev/null \
+            && timeout 60 systemctl is-active --quiet "$svc" 2>/dev/null; then
             echo -e "$svc: ${RZ_OK}OK${RESET}"
         else
             echo -e "$svc: ${RZ_FAIL}GAGAL${RESET}"
+            gagal=$((gagal + 1))
         fi
     done
+    [ "$gagal" -gt 0 ] && echo -e "${RZ_FAIL}$gagal service gagal restart — cek: fix${RESET}"
     rz_footer
     read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
     echo
@@ -107,7 +116,7 @@ while true; do
     rz_menu_item "10" "Running Service"
     rz_menu_item "11" "Notifikasi Telegram"
     rz_menu_item "12" "Domain SlowDNS"
-    rz_menu_item "13" "Nameserver SlowDNS (HC + 1FTunnel)"
+    rz_menu_item "13" "Nameserver SlowDNS (HC + 1FTunnel + DNSTT)"
     rz_menu_item "14" "Situs Dikunjungi (Xray)"
     rz_menu_item "15" "Tuning SlowDNS (buffer UDP / RTO)"
     rz_menu_item "16" "Pasang SlowDNS 1FTunnel"

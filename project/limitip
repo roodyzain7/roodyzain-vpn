@@ -315,105 +315,146 @@ notify_due() {
 }
 
 # lock_user <user> <ips> <limit> <ip_list>
-# Kunci akun: hapus UUID dari SEMUA inbound Xray (semua protokol yang
-# dimiliki user), DB tetap ada. Catat lock di LOCK_DIR/<user>.
-# Kembalikan 0 bila ada yang dikunci, 1 bila tidak ada UUID yang dihapus.
+# Kunci akun ALL-OR-NOTHING per inbound: hapus UUID dari SEMUA
+# inbound semua protokol user; satu saja gagal = yang sudah terhapus
+# didaftarkan lagi (rollback), lockfile tidak ditulis, return 1.
+# DB tetap ada. Return 0 hanya bila semua inbound terbukti bersih
+# dan lockfile tertulis.
 lock_user() {
     local user="$1" ips="$2" limit="$3" iplist="$4"
-    local proto id tag removed=0 lockfile now
+    local proto id tag lockfile now targets="" removed="" line
     mkdir -p "$LOCK_DIR" 2>/dev/null
     lockfile="$LOCK_DIR/$user"
     now="$(date '+%Y-%m-%d %H:%M:%S')"
-    {
-        printf '# limitip lock %s — %s IP (batas %s): %s\n' "$now" "$ips" "$limit" "$iplist"
-    } > "$lockfile"
+    # Kumpulkan target: "proto id tag" yang client-nya benar-benar ada.
     while read -r proto id; do
         [ -z "$proto" ] || [ -z "$id" ] && continue
         for tag in $(rz_proto_inbounds "$proto" 2>/dev/null); do
             rz_xray_has_tag "$tag" 2>/dev/null || continue
-            if rz_xray_del "$tag" "$id" >/dev/null 2>&1; then
-                removed=1
-            fi
+            rz_xray_has_client "$tag" "$id" 2>/dev/null || continue
+            targets="${targets}${proto} ${id} ${tag}
+"
         done
-        printf '%s %s\n' "$proto" "$id" >> "$lockfile"
     done < <(user_ids "$user")
-    if [ "$removed" = "1" ]; then
-        printf '%s LOCK user=%s ips=%s limit=%s ips_list=%s\n' \
-            "$now" "$user" "$ips" "$limit" "$iplist" >> "$WARN_LOG"
-        return 0
+    if [ -z "$targets" ]; then
+        return 1
     fi
-    # Tidak ada UUID yang terhapus (mis. user sudah tidak ada di config):
-    # hapus file lock kosong supaya tidak dianggap terkunci.
-    rm -f "$lockfile"
-    return 1
+    while read -r proto id tag; do
+        [ -z "$tag" ] && continue
+        # Mirror ws-proxy/ws-slowdns bisa sudah bersih via rz_xray_del
+        # inbound ws sebelumnya — itu bukan kegagalan.
+        rz_xray_has_client "$tag" "$id" 2>/dev/null || continue
+        if rz_xray_del "$tag" "$id" >/dev/null 2>&1 \
+            && ! rz_xray_has_client "$tag" "$id" 2>/dev/null; then
+            removed="${removed}${proto} ${id} ${tag}
+"
+        else
+            # Rollback: daftarkan lagi semua yang sudah terhapus.
+            echo -e "${RED}Gagal mengunci $user di inbound $tag — membatalkan (rollback).${RESET}" >&2
+            while read -r rproto rid rtag; do
+                [ -z "$rtag" ] && continue
+                rz_xray_has_client "$rtag" "$rid" 2>/dev/null && continue
+                rz_xray_add "$rtag" "$(rz_client_json "$rproto" "$user" "$rid")" >/dev/null 2>&1 \
+                    || echo -e "${RED}PERHATIAN: rollback $user di $rtag GAGAL — cek config Xray manual.${RESET}" >&2
+            done <<EOF2
+$removed
+EOF2
+            return 1
+        fi
+    done <<EOF
+$targets
+EOF
+    # Semua bersih: tulis lockfile atomik (tmp + mv).
+    local tmp_lock="${lockfile}.tmp.$$"
+    {
+        printf '# limitip lock %s — %s IP (batas %s): %s\n' "$now" "$ips" "$limit" "$iplist"
+        user_ids "$user"
+    } > "$tmp_lock" && mv "$tmp_lock" "$lockfile" || { rm -f "$tmp_lock"; return 1; }
+    printf '%s LOCK user=%s ips=%s limit=%s ips_list=%s\n' \
+        "$now" "$user" "$ips" "$limit" "$iplist" >> "$WARN_LOG"
+    return 0
 }
 
-# unlock_user <user> — buka kunci dari file lock: daftarkan lagi UUID
-# ke inbound-inbound protokol itu. Kembalikan 0 bila berhasil.
+# unlock_user <user> — buka kunci ALL-OR-NOTHING: daftarkan lagi UUID
+# ke SEMUA inbound; satu saja gagal = yang baru ditambah dihapus lagi
+# (rollback), lockfile DIPERTAHANKAN, return 1.
 unlock_user() {
-    local user="$1" lockfile proto id tag added=0
+    local user="$1" lockfile proto id tag added="" targets=""
     lockfile="$LOCK_DIR/$user"
     if [ ! -f "$lockfile" ]; then
         echo -e "${YELLOW}User '$user' tidak sedang dikunci.${RESET}"
         return 1
     fi
     while read -r proto id; do
-        case "$proto" in
-            \#*|"") continue ;;
-        esac
+        case "$proto" in \#*|"") continue ;; esac
+        [ -z "$id" ] && continue
         for tag in $(rz_proto_inbounds "$proto" 2>/dev/null); do
             rz_xray_has_tag "$tag" 2>/dev/null || continue
-            if rz_xray_has_client "$tag" "$id" 2>/dev/null; then
-                continue
-            fi
-            if rz_xray_add "$tag" "$(rz_client_json "$proto" "$user" "$id")" >/dev/null 2>&1; then
-                added=1
-            fi
+            targets="${targets}${proto} ${id} ${tag}
+"
         done
     done < "$lockfile"
+    if [ -z "$targets" ]; then
+        echo -e "${YELLOW}File lock '$user' tidak memuat target inbound yang ada — lockfile dipertahankan, cek manual.${RESET}"
+        return 1
+    fi
+    while read -r proto id tag; do
+        [ -z "$tag" ] && continue
+        rz_xray_has_client "$tag" "$id" 2>/dev/null && continue
+        if rz_xray_add "$tag" "$(rz_client_json "$proto" "$user" "$id")" >/dev/null 2>&1 \
+            && rz_xray_has_client "$tag" "$id" 2>/dev/null; then
+            added="${added}${proto} ${id} ${tag}
+"
+        else
+            echo -e "${RED}Gagal membuka kunci $user di inbound $tag — membatalkan (rollback), lockfile dipertahankan.${RESET}" >&2
+            while read -r rproto rid rtag; do
+                [ -z "$rtag" ] && continue
+                rz_xray_del "$rtag" "$rid" >/dev/null 2>&1 || true
+            done <<EOF2
+$added
+EOF2
+            return 1
+        fi
+    done <<EOF
+$targets
+EOF
     rm -f "$lockfile"
     state_set "$user" over 0
-    if [ "$added" = "1" ]; then
-        rz_xray_restart
-        printf '%s UNLOCK user=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$user" >> "$WARN_LOG"
-        echo -e "${GREEN}Akun '$user' sudah dibuka kuncinya.${RESET}"
-        type rz_tg_send >/dev/null 2>&1 && rz_tg_send "◇━━━━━━━━━━━━━━━━━◇
+    rz_xray_restart
+    printf '%s UNLOCK user=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$user" >> "$WARN_LOG"
+    echo -e "${GREEN}Akun '$user' sudah dibuka kuncinya (semua inbound).${RESET}"
+    type rz_tg_send >/dev/null 2>&1 && rz_tg_send "◇━━━━━━━━━━━━━━━━━◇
 <b>LIMIT IP — AKUN DIBUKA</b>
 ◇━━━━━━━━━━━━━━━━━◇
 User: <code>${user}</code>
 Akun sudah dibuka kuncinya oleh admin dan bisa dipakai lagi.
 Waktu: $(date '+%Y-%m-%d %H:%M') WIB
 ◇━━━━━━━━━━━━━━━━━◇" 2>/dev/null
-        return 0
-    fi
-    echo -e "${YELLOW}File lock '$user' dihapus, tapi tidak ada UUID yang perlu didaftarkan lagi (mungkin akun sudah dihapus/expired).${RESET}"
     return 0
 }
 
 # is_locked <user> — true (0) bila ada file lock.
 is_locked() { [ -f "$LOCK_DIR/$1" ]; }
 
-# reconcile_locked — untuk user yang terkunci: bila UUID-nya sudah ada
-# lagi di config (mis. diperpanjang/dibuat ulang), hapus file lock
-# (dianggap sudah dibuka lewat jalur lain).
+# reconcile_locked — user terkunci yang UUID-nya sudah ada lagi di
+# SEMUA inbound (diperpanjang/dibuat ulang lewat jalur lain): hapus
+# file lock. Sebagian saja ada = tetap terkunci (all-or-nothing).
 reconcile_locked() {
-    local user="$1" proto id found=0
+    local user="$1" proto id tag total=0 present=0
     is_locked "$user" || return 0
     while read -r proto id; do
-        case "$proto" in
-            \#*|"") continue ;;
-        esac
+        case "$proto" in \#*|"") continue ;; esac
+        [ -z "$id" ] && continue
         for tag in $(rz_proto_inbounds "$proto" 2>/dev/null); do
-            if rz_xray_has_client "$tag" "$id" 2>/dev/null; then
-                found=1; break
-            fi
+            rz_xray_has_tag "$tag" 2>/dev/null || continue
+            total=$((total + 1))
+            rz_xray_has_client "$tag" "$id" 2>/dev/null && present=$((present + 1))
         done
-        [ "$found" = "1" ] && break
     done < "$LOCK_DIR/$user"
-    if [ "$found" = "1" ]; then
+    if [ "$total" -gt 0 ] && [ "$present" -eq "$total" ]; then
         rm -f "$LOCK_DIR/$user"
         state_set "$user" over 0
-        printf '%s UNLOCK-AUTO user=%s (UUID sudah ada lagi di config)\n' \
+        printf '%s UNLOCK-AUTO user=%s (UUID sudah ada lagi di semua inbound)\n' \
             "$(date '+%Y-%m-%d %H:%M:%S')" "$user" >> "$WARN_LOG"
     fi
 }

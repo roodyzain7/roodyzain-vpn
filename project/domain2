@@ -25,8 +25,13 @@ fi
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
 DOMAIN2_FILE="${RZ_DOMAIN2_FILE:-/etc/xray/domain2}"
-ACME_SH="/root/.acme.sh/acme.sh"
+ACME_SH="${RZ_ACME_SH:-/root/.acme.sh/acme.sh}"
 [ -x "$ACME_SH" ] || ACME_SH="$HOME/.acme.sh/acme.sh"
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+HAPROXY_DIR="${RZ_HAPROXY_DIR:-/etc/haproxy}"
+CERT_CRT="$HAPROXY_DIR/roodyzain.crt"
+CERT_KEY="$HAPROXY_DIR/roodyzain.key"
+CERT_PEM="$HAPROXY_DIR/roodyzain.pem"
 
 domain2_now() { [ -s "$DOMAIN2_FILE" ] && head -n 1 "$DOMAIN2_FILE" || echo ""; }
 
@@ -49,44 +54,61 @@ issue_cert() {
         issued=1
     else
         # Let's Encrypt membatasi 50 sertifikat/minggu per registered
-        # domain — suffix bersama seperti .qd.je sering kena. Cadangan:
-        # ZeroSSL (butuh email akun; simpan di /etc/xray/acme-email).
+        # domain — suffix bersama seperti .qd.je sering kena. Cadangan
+        # ZeroSSL NON-INTERAKTIF (panel/CLI tidak boleh nyangkut prompt
+        # email): email RZ_ACME_EMAIL -> /etc/xray/acme-email ->
+        # admin@<domain-utama>.
         echo -e "${YELLOW}Let's Encrypt gagal, mencoba ZeroSSL...${RESET}"
         local acme_email="${RZ_ACME_EMAIL:-}"
-        [ -z "$acme_email" ] && [ -s /etc/xray/acme-email ] && acme_email="$(head -n 1 /etc/xray/acme-email)"
-        if [ -z "$acme_email" ]; then
-            read -r -p "Email untuk akun ZeroSSL: " acme_email || acme_email=""
-        fi
-        if [ -n "$acme_email" ]; then
-            printf '%s\n' "$acme_email" > /etc/xray/acme-email
-            chmod 600 /etc/xray/acme-email
-            timeout 120 "$ACME_SH" --register-account -m "$acme_email" --server zerossl >/dev/null 2>&1
-            if timeout 300 "$ACME_SH" --issue "${args[@]}" --standalone -k ec-256 --server zerossl --force --pre-hook "timeout 60 systemctl stop haproxy nginx" --post-hook "timeout 60 systemctl start haproxy nginx"; then
-                issued=1
-            fi
+        [ -z "$acme_email" ] && [ -s "$RZ_XRAY_DIR/acme-email" ] && acme_email="$(head -n 1 "$RZ_XRAY_DIR/acme-email")"
+        [ -z "$acme_email" ] && acme_email="admin@$main"
+        mkdir -p "$RZ_XRAY_DIR" && printf '%s\n' "$acme_email" > "$RZ_XRAY_DIR/acme-email"
+        chmod 600 "$RZ_XRAY_DIR/acme-email" 2>/dev/null || true
+        timeout 120 "$ACME_SH" --register-account -m "$acme_email" --server zerossl >/dev/null 2>&1 || true
+        if timeout 300 "$ACME_SH" --issue "${args[@]}" --standalone -k ec-256 --server zerossl --force --pre-hook "timeout 60 systemctl stop haproxy nginx" --post-hook "timeout 60 systemctl start haproxy nginx"; then
+            issued=1
         fi
     fi
     if [ "$issued" = "1" ]; then
-        # install-cert + gabung .pem ATOMIK + terjaga: cat langsung
-        # ke .pem mengosongkannya bila crt/key kosong, dan reloadcmd
-        # yang sama dipakai acme.sh tiap renew cron (audit 23 Des
-        # 2026). Gagal pasang = return 1, .pem lama tidak disentuh.
-        if timeout 120 "$ACME_SH" --install-cert -d "$main" --ecc \
-            --fullchain-file /etc/haproxy/roodyzain.crt \
-            --key-file /etc/haproxy/roodyzain.key \
-            --reloadcmd "[ -s /etc/haproxy/roodyzain.crt ] && [ -s /etc/haproxy/roodyzain.key ] && cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem.tmp && chmod 600 /etc/haproxy/roodyzain.pem.tmp && mv /etc/haproxy/roodyzain.pem.tmp /etc/haproxy/roodyzain.pem; timeout 60 systemctl reload haproxy || true" \
-            && [ -s /etc/haproxy/roodyzain.crt ] \
-            && [ -s /etc/haproxy/roodyzain.key ] \
-            && cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key \
-                > /etc/haproxy/roodyzain.pem.tmp \
-            && chmod 600 /etc/haproxy/roodyzain.pem.tmp \
-            && mv /etc/haproxy/roodyzain.pem.tmp /etc/haproxy/roodyzain.pem; then
-            timeout 60 systemctl start haproxy nginx 2>/dev/null
-            timeout 60 systemctl reload haproxy 2>/dev/null
-            return 0
+        # Cadangkan crt/key/pem lama: install-cert menimpa crt/key
+        # sebelum SAN terverifikasi; gagal verifikasi = pulihkan.
+        local bakdir="" d san_ok=1
+        bakdir="$(mktemp -d /tmp/rz-domain2-cert.XXXXXX)" || bakdir=""
+        if [ -n "$bakdir" ]; then
+            for f in "$CERT_CRT" "$CERT_KEY" "$CERT_PEM"; do
+                [ -f "$f" ] && cp -a "$f" "$bakdir/" 2>/dev/null
+            done
         fi
-        rm -f /etc/haproxy/roodyzain.pem.tmp
-        echo -e "${RED}Sertifikat terbit tapi GAGAL dipasang ke /etc/haproxy/roodyzain.pem — .pem lama tidak disentuh.${RESET}"
+        if timeout 120 "$ACME_SH" --install-cert -d "$main" --ecc \
+            --fullchain-file "$CERT_CRT" \
+            --key-file "$CERT_KEY" \
+            --reloadcmd "[ -s $CERT_CRT ] && [ -s $CERT_KEY ] && cat $CERT_CRT $CERT_KEY > $CERT_PEM.tmp && chmod 600 $CERT_PEM.tmp && mv $CERT_PEM.tmp $CERT_PEM; timeout 60 systemctl reload haproxy || true" \
+            && [ -s "$CERT_CRT" ] && [ -s "$CERT_KEY" ]; then
+            # Verifikasi SAN memuat SEMUA domain yang diminta.
+            for d in "$main" "$@"; do
+                openssl x509 -in "$CERT_CRT" -noout -checkhost "$d" 2>/dev/null \
+                    | grep -q "does match certificate" || san_ok=0
+            done
+            if [ "$san_ok" = "1" ] \
+                && cat "$CERT_CRT" "$CERT_KEY" > "$CERT_PEM.tmp" \
+                && chmod 600 "$CERT_PEM.tmp" \
+                && mv "$CERT_PEM.tmp" "$CERT_PEM"; then
+                [ -n "$bakdir" ] && rm -rf "$bakdir"
+                timeout 60 systemctl start haproxy nginx 2>/dev/null
+                timeout 60 systemctl reload haproxy 2>/dev/null
+                return 0
+            fi
+            echo -e "${RED}Sertifikat terbit tapi SAN tidak memuat semua domain ($main $*) / gagal gabung .pem — sertifikat lama dipulihkan.${RESET}"
+        else
+            echo -e "${RED}Sertifikat terbit tapi GAGAL dipasang ke $CERT_PEM — sertifikat lama dipulihkan.${RESET}"
+        fi
+        rm -f "$CERT_PEM.tmp"
+        if [ -n "$bakdir" ]; then
+            for f in "$CERT_CRT" "$CERT_KEY" "$CERT_PEM"; do
+                [ -f "$bakdir/$(basename "$f")" ] && cp -a "$bakdir/$(basename "$f")" "$f" 2>/dev/null
+            done
+            rm -rf "$bakdir"
+        fi
     fi
     timeout 60 systemctl start haproxy nginx 2>/dev/null
     return 1
@@ -141,8 +163,8 @@ status_domain2() {
     echo "Domain utama : $(rz_domain)"
     local d2; d2="$(domain2_now)"
     echo "Domain kedua : ${d2:-(belum ada)}"
-    if [ -f /etc/haproxy/roodyzain.pem ]; then
-        echo "Sertifikat   : $(openssl x509 -in /etc/haproxy/roodyzain.pem -noout -ext subjectAltName 2>/dev/null | tail -1 | sed 's/^ *//')"
+    if [ -f "$CERT_PEM" ]; then
+        echo "Sertifikat   : $(openssl x509 -in "$CERT_PEM" -noout -ext subjectAltName 2>/dev/null | tail -1 | sed 's/^ *//')"
     fi
 }
 

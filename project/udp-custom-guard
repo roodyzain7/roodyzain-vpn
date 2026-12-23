@@ -1,38 +1,77 @@
 #!/bin/bash
 # ROODYZAIN — udp-custom-guard: jaga port UDP lain dari DNAT udp-custom.
 #
-# Binary udp-custom saat start memasang sendiri:
-#   iptables -t nat -A PREROUTING -i eth0 -p udp --dport 1:65535 \
-#       -j DNAT --to-destination :36712
-# Artinya SEMUA UDP masuk dibelokkan ke udp-custom — termasuk port 53
-# SlowDNS dan 443 Hysteria2, yang langsung mati (16 Des 2026, 182+233).
-# Aturan itu tidak pernah dicabut binary, restart menambah duplikat.
+# Binary udp-custom saat start memasang sendiri DNAT semua UDP
+# 1:65535 -> :36712 (di interface mana pun yang dia pilih), yang
+# membunuh SlowDNS 53 + Hysteria2 443. Aturan tidak pernah dicabut
+# binary; restart menambah duplikat (bisa beda interface).
 #
-# Guard ini (ExecStartPost service udp-custom) menunggu binary selesai
-# memasang aturannya, lalu menyisipkan RETURN di posisi teratas
-# PREROUTING untuk port yang bukan milik udp-custom, dan membuang
-# duplikat DNAT. Idempoten: aman dijalankan berkali-kali.
+# Guard ini (ExecStartPost service udp-custom): sisipkan RETURN di
+# atas PREROUTING untuk port bukan milik udp-custom, buang duplikat
+# DNAT di SEMUA interface (sisakan satu), buang duplikat RETURN.
+# Idempoten. Kegagalan iptables/ip6tables = exit 1 jujur (dulu
+# senyap exit 0 padahal SlowDNS/Hysteria2 tetap mati).
 
-sleep 2
+sleep "${RZ_GUARD_SLEEP:-2}"
 
-# Port UDP yang harus tetap ke service aslinya:
-# 53 SlowDNS, 443 Hysteria2, 1194 OpenVPN, 7100:7600 UDPGW.
-for port in 53 443 1194 7100:7600; do
-    if ! iptables -t nat -C PREROUTING -p udp --dport "$port" -j RETURN 2>/dev/null; then
-        iptables -t nat -I PREROUTING 1 -p udp --dport "$port" -j RETURN 2>/dev/null
-    fi
-    if command -v ip6tables >/dev/null 2>&1; then
-        if ! ip6tables -t nat -C PREROUTING -p udp --dport "$port" -j RETURN 2>/dev/null; then
-            ip6tables -t nat -I PREROUTING 1 -p udp --dport "$port" -j RETURN 2>/dev/null
+gagal=0
+err() { echo "udp-custom-guard: $*" >&2; gagal=1; }
+
+# jaga <iptables|ip6tables>
+jaga() {
+    local ipt="$1" port count num
+    command -v "$ipt" >/dev/null 2>&1 || { err "$ipt tidak ditemukan"; return 1; }
+    # Tabel nat harus bisa dibaca; gagal di sini = gagal sungguhan
+    # (bukan "rule belum ada").
+    "$ipt" -t nat -S PREROUTING >/dev/null 2>&1 \
+        || { err "$ipt -t nat -S PREROUTING gagal"; return 1; }
+
+    # RETURN untuk port yang bukan milik udp-custom, di ATAS DNAT.
+    for port in 53 443 1194 7100:7600; do
+        # Buang RETURN duplikat / yang posisinya di bawah DNAT:
+        # hitung RETURN port ini; sisakan paling banyak satu dan
+        # pastikan yang tersisa sebelum DNAT pertama.
+        while :; do
+            count="$("$ipt" -t nat -S PREROUTING 2>/dev/null \
+                | grep -c -- "-p udp -m udp --dport $port -j RETURN")"
+            # Varian tanpa "-m udp":
+            if [ "${count:-0}" -eq 0 ]; then
+                count="$("$ipt" -t nat -S PREROUTING 2>/dev/null \
+                    | grep -c -- "-p udp --dport $port -j RETURN")"
+            fi
+            [ "${count:-0}" -le 1 ] && break
+            "$ipt" -t nat -D PREROUTING -p udp --dport "$port" -j RETURN 2>/dev/null \
+                || { err "$ipt gagal menghapus RETURN duplikat port $port"; return 1; }
+        done
+        if ! "$ipt" -t nat -C PREROUTING -p udp --dport "$port" -j RETURN 2>/dev/null; then
+            "$ipt" -t nat -I PREROUTING 1 -p udp --dport "$port" -j RETURN 2>/dev/null \
+                || { err "$ipt gagal menyisipkan RETURN port $port"; return 1; }
         fi
-    fi
-done
+    done
 
-# Buang duplikat DNAT 1:65535 -> :36712, sisakan satu.
-count=$(iptables -t nat -S PREROUTING 2>/dev/null | grep -c -- '--dport 1:65535 -j DNAT --to-destination :36712')
-while [ "${count:-0}" -gt 1 ]; do
-    iptables -t nat -D PREROUTING -i eth0 -p udp --dport 1:65535 -j DNAT --to-destination :36712 2>/dev/null || break
-    count=$((count - 1))
-done
+    # Buang duplikat DNAT 1:65535 -> :36712 di interface mana pun,
+    # sisakan satu. Hapus berdasarkan nomor baris (interface bisa
+    # apa saja, tidak hanya eth0).
+    while :; do
+        count="$("$ipt" -t nat -S PREROUTING 2>/dev/null \
+            | grep -c -- '--dport 1:65535 -j DNAT --to-destination :36712')"
+        [ "${count:-0}" -le 1 ] && break
+        num="$("$ipt" -t nat -L PREROUTING --line-numbers -n 2>/dev/null \
+            | awk '$0 ~ /DNAT/ && $0 ~ /dpt:1:65535/ && $0 ~ /to::36712/ {n=$1} END{print n}')"
+        if [ -z "$num" ]; then
+            err "$ipt: duplikat DNAT terdeteksi tapi nomor barisnya tidak ditemukan"
+            return 1
+        fi
+        "$ipt" -t nat -D PREROUTING "$num" 2>/dev/null \
+            || { err "$ipt gagal menghapus duplikat DNAT baris $num"; return 1; }
+    done
+    return 0
+}
 
+jaga iptables || gagal=1
+if command -v ip6tables >/dev/null 2>&1; then
+    jaga ip6tables || gagal=1
+fi
+
+[ "$gagal" -eq 0 ] || exit 1
 exit 0
