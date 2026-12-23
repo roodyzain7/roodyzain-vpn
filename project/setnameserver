@@ -1,26 +1,34 @@
 #!/bin/bash
 # ROODYZAIN — setnameserver: atur / ganti nameserver SlowDNS setelah instalasi.
 # Dipakai bila saat install nameserver lupa diisi, atau ingin diganti tanpa
-# instal ulang. Mengatur tiga nameserver sekaligus:
+# instal ulang. Mengatur empat nameserver sekaligus:
 #   1. HC (SlowDNS Type NULL)     : domain HC, mis. slow-do.roodyzain.web.id
 #   2. 1FTunnel Xray (Type 1F)    : domain Xray, mis. x1ft-do.roodyzain.web.id
 #   3. 1FTunnel SSH  (Type 1F)    : domain SSH,  mis. ns1ft-do.roodyzain.web.id
+#   4. DNSTT DeemXray (Type CAA)  : domain DNSTT, mis. dnstt-do.roodyzain.web.id
 #
-# Ketiganya tinggal di service systemd slowdns-1ftunnel.service (flag
-# -hc-domain, -xray-domain, dan argumen domain SSH di akhir ExecStart)
-# plus domain HC di slowdns-hc-loopback.service. Script ini mengganti
-# ketiganya, lalu restart kedua service. Domain utama (do.roodyzain.web.id)
-# TIDAK ikut diganti — pakai manage-hostnames untuk ganti domain utama.
+# Keempatnya tinggal di service systemd slowdns-1ftunnel.service (flag
+# -hc-domain, -xray-domain, -dnstt-domain, dan argumen domain SSH
+# tepat sebelum 127.0.0.1:2222 di akhir ExecStart) plus domain HC di
+# slowdns-hc-loopback.service. Item 4 juga disinkronkan ke
+# dnsttSettings.domain config Xray + file /etc/xray/dnstt-domain
+# (Xray direstart bila berubah). Script ini mengganti keempatnya,
+# lalu restart service. Domain utama TIDAK ikut diganti — pakai
+# manage-hostnames untuk ganti domain utama.
+# Parse per token ExecStart (audit: regex lama membaca nilai
+# -xray-route lalu mengambil "-dnstt-domain" sebagai domain SSH).
 #
 # Bila service SlowDNS belum terpasang (instalasi lama / 1FTunnel belum
 # di-install), script berhenti dengan pesan jelas — config Xray TIDAK
-# disentuh. Setelah ganti nameserver, pastikan record NS ketiganya sudah
+# disentuh. Setelah ganti nameserver, pastikan record NS keempatnya sudah
 # menunjuk ke VPS ini (NS <nama> -> <domain-utama>), kalau tidak SlowDNS
 # tidak akan konek dari HP.
 
 SLOWDNS_1FT_SERVICE="${RZ_SLOWDNS_1FT_SERVICE:-/etc/systemd/system/slowdns-1ftunnel.service}"
 SLOWDNS_HC_SERVICE="${RZ_SLOWDNS_HC_SERVICE:-/etc/systemd/system/slowdns-hc-loopback.service}"
 SLOWDNS_DOMAIN_FILE="${RZ_SLOWDNS_DOMAIN_FILE:-/etc/xray/slowdns-domain}"
+DNSTT_DOMAIN_FILE="${RZ_DNSTT_DOMAIN_FILE:-/etc/xray/dnstt-domain}"
+XRAY_CONFIG="${RZ_XRAY_CONFIG:-/etc/xray/config.json}"
 
 RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
@@ -46,26 +54,36 @@ valid_domain() {
         && [[ "$d" =~ \.[a-z]{2,}$ ]]
 }
 
-# Ambil nilai saat ini dari service 1FTunnel (sumber kebenaran).
-cur_hc=""; cur_x1ft=""; cur_ns1ft=""
-if [ -f "$SLOWDNS_1FT_SERVICE" ]; then
-    cur_hc="$(sed -nE 's/.*-hc-domain[[:space:]]+([^[:space:]]+).*/\1/p' "$SLOWDNS_1FT_SERVICE" 2>/dev/null | head -1)"
-    cur_x1ft="$(sed -nE 's/.*-xray-domain[[:space:]]+([^[:space:]]+).*/\1/p' "$SLOWDNS_1FT_SERVICE" 2>/dev/null | head -1)"
-    cur_ns1ft="$(sed -nE 's/.*-xray-route[[:space:]]+[^[:space:]]+[[:space:]]+([^[:space:]]+).*/\1/p' "$SLOWDNS_1FT_SERVICE" 2>/dev/null | head -1)"
-fi
+# Parse per token ExecStart (sumber kebenaran).
+svc_flag() {  # <flag> -> token sesudahnya
+    [ -f "$SLOWDNS_1FT_SERVICE" ] || return 0
+    awk -v flag="$1" '/^ExecStart=/ { for (i=1;i<=NF;i++) if ($i==flag) { print $(i+1); exit } }' \
+        "$SLOWDNS_1FT_SERVICE" 2>/dev/null
+}
+svc_ns1ft() {  # token domain tepat sebelum 127.0.0.1:2222
+    [ -f "$SLOWDNS_1FT_SERVICE" ] || return 0
+    awk '/^ExecStart=/ { for (i=2;i<=NF;i++) if ($i=="127.0.0.1:2222") d=$(i-1) } END { print d }' \
+        "$SLOWDNS_1FT_SERVICE" 2>/dev/null
+}
+cur_hc="$(svc_flag -hc-domain)"
+cur_x1ft="$(svc_flag -xray-domain)"
+cur_dnstt="$(svc_flag -dnstt-domain)"
+cur_ns1ft="$(svc_ns1ft)"
+case "$cur_ns1ft" in -*) cur_ns1ft="" ;; esac
 
-# Argumen: setnameserver [hc-domain] [x1ft-domain] [ns1ft-domain]
+# Argumen: setnameserver [hc] [x1ft] [ns1ft] [dnstt]
 # Kosongkan satu argumen (string kosong) = pakai nilai saat ini.
-new_hc="${1:-}"; new_x1ft="${2:-}"; new_ns1ft="${3:-}"
+new_hc="${1:-}"; new_x1ft="${2:-}"; new_ns1ft="${3:-}"; new_dnstt="${4:-}"
 norm() { echo "$1" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]'; }
-new_hc="$(norm "$new_hc")"; new_x1ft="$(norm "$new_x1ft")"; new_ns1ft="$(norm "$new_ns1ft")"
+new_hc="$(norm "$new_hc")"; new_x1ft="$(norm "$new_x1ft")"; new_ns1ft="$(norm "$new_ns1ft")"; new_dnstt="$(norm "$new_dnstt")"
 
 clear
-rz_header "NAMESERVER SLOWDNS (HC + 1FTUNNEL)"
+rz_header "NAMESERVER SLOWDNS (HC + 1FTUNNEL + DNSTT)"
 if [ -f "$SLOWDNS_1FT_SERVICE" ] && [ -f "$SLOWDNS_HC_SERVICE" ]; then
     echo "  1. HC (Type NULL)  : ${cur_hc:-"(belum diatur)"}"
     echo "  2. 1FTunnel Xray   : ${cur_x1ft:-"(belum diatur)"}"
     echo "  3. 1FTunnel SSH    : ${cur_ns1ft:-"(belum diatur)"}"
+    echo "  4. DNSTT DeemXray  : ${cur_dnstt:-"(belum diatur)"}"
 else
     echo -e "  ${YELLOW}SlowDNS 1FTunnel belum terpasang di VPS ini.${RESET}"
     echo "  Service slowdns-1ftunnel / slowdns-hc-loopback tidak ditemukan."
@@ -74,7 +92,7 @@ else
     exit 1
 fi
 echo
-echo "  Kosongkan = pakai nilai saat ini. Isi ketiganya bila lupa pas install."
+echo "  Kosongkan = pakai nilai saat ini. Isi keempatnya bila lupa pas install."
 echo
 
 if [ -z "$new_hc" ]; then
@@ -89,17 +107,22 @@ if [ -z "$new_ns1ft" ]; then
     read -r -p "3. Nameserver 1FTunnel SSH (saat ini: ${cur_ns1ft:-"-"}): " new_ns1ft
     new_ns1ft="$(norm "$new_ns1ft")"
 fi
+if [ -z "$new_dnstt" ]; then
+    read -r -p "4. Nameserver DNSTT DeemXray (saat ini: ${cur_dnstt:-"-"}): " new_dnstt
+    new_dnstt="$(norm "$new_dnstt")"
+fi
 
 [ -z "$new_hc" ] && new_hc="$cur_hc"
 [ -z "$new_x1ft" ] && new_x1ft="$cur_x1ft"
 [ -z "$new_ns1ft" ] && new_ns1ft="$cur_ns1ft"
+[ -z "$new_dnstt" ] && new_dnstt="$cur_dnstt"
 
-if [ -z "$new_hc" ] && [ -z "$new_x1ft" ] && [ -z "$new_ns1ft" ]; then
+if [ -z "$new_hc" ] && [ -z "$new_x1ft" ] && [ -z "$new_ns1ft" ] && [ -z "$new_dnstt" ]; then
     echo "Dibatalkan, tidak ada yang diubah."
     exit 0
 fi
 
-for d in "$new_hc" "$new_x1ft" "$new_ns1ft"; do
+for d in "$new_hc" "$new_x1ft" "$new_ns1ft" "$new_dnstt"; do
     [ -z "$d" ] && continue
     if ! valid_domain "$d"; then
         echo -e "${RED}Domain tidak valid: $d${RESET}"
@@ -108,7 +131,7 @@ for d in "$new_hc" "$new_x1ft" "$new_ns1ft"; do
     fi
 done
 
-if [ "$new_hc" = "$cur_hc" ] && [ "$new_x1ft" = "$cur_x1ft" ] && [ "$new_ns1ft" = "$cur_ns1ft" ]; then
+if [ "$new_hc" = "$cur_hc" ] && [ "$new_x1ft" = "$cur_x1ft" ] && [ "$new_ns1ft" = "$cur_ns1ft" ] && [ "$new_dnstt" = "$cur_dnstt" ]; then
     echo -e "${YELLOW}Semua nameserver sudah sama, tidak ada yang diubah.${RESET}"
     exit 0
 fi
@@ -144,8 +167,22 @@ if [ -n "$new_ns1ft" ] && [ "$new_ns1ft" != "$cur_ns1ft" ]; then
         || { echo -e "${RED}Gagal mengubah ns1ft di service 1FTunnel.${RESET}"; restore_services; exit 1; }
 fi
 
-# Pastikan penggantian benar-benar terjadi.
+# 4. DNSTT DeemXray: -dnstt-domain di service 1FTunnel. Service lama
+# tanpa flag itu: sisipkan flag + forward sebelum domain SSH.
+if [ -n "$new_dnstt" ] && [ "$new_dnstt" != "$cur_dnstt" ]; then
+    if grep -q -- "-dnstt-domain" "$SLOWDNS_1FT_SERVICE"; then
+        sed -i -E "s/(-dnstt-domain[[:space:]]+)[^[:space:]]+/\1${new_dnstt}/" "$SLOWDNS_1FT_SERVICE" \
+            || { echo -e "${RED}Gagal mengubah dnstt di service 1FTunnel.${RESET}"; restore_services; exit 1; }
+    else
+        sed -i -E "s|([^[:space:]]+[[:space:]]+127\.0\.0\.1:2222) *$|-dnstt-domain ${new_dnstt} -dnstt-forward 127.0.0.1:5353 \1|" "$SLOWDNS_1FT_SERVICE" \
+            || { echo -e "${RED}Gagal menyisipkan -dnstt-domain di service 1FTunnel.${RESET}"; restore_services; exit 1; }
+    fi
+fi
+
+# Pastikan penggantian benar-benar terjadi (parse ulang per token).
 ok=1
+[ -n "$new_dnstt" ] && [ "$(svc_flag -dnstt-domain)" != "$new_dnstt" ] && ok=0
+[ -n "$new_ns1ft" ] && [ "$(svc_ns1ft)" != "$new_ns1ft" ] && ok=0
 [ -n "$new_hc" ] && ! grep -q -- "-hc-domain $new_hc" "$SLOWDNS_1FT_SERVICE" && ok=0
 [ -n "$new_hc" ] && ! grep -q -- "server.key $new_hc" "$SLOWDNS_HC_SERVICE" && ok=0
 [ -n "$new_x1ft" ] && ! grep -q -- "-xray-domain $new_x1ft" "$SLOWDNS_1FT_SERVICE" && ok=0
@@ -156,26 +193,52 @@ if [ "$ok" != "1" ]; then
     exit 1
 fi
 
+# Sinkron dnsttSettings.domain config Xray (restart Xray bila berubah).
+xray_restart=0
+if [ -n "$new_dnstt" ]; then
+    if type rz_sync_dnstt_domain >/dev/null 2>&1; then
+        rz_sync_dnstt_domain "$new_dnstt" "$XRAY_CONFIG"
+        case $? in
+            0) xray_restart=1 ;;
+            1) ;;
+            *) echo -e "${RED}Gagal menyinkronkan dnsttSettings.domain di $XRAY_CONFIG (inbound vless-dnstt tidak ada?). Service dikembalikan.${RESET}"; restore_services; exit 1 ;;
+        esac
+    else
+        echo -e "${RED}rzlib lama: rz_sync_dnstt_domain tidak ada — dnsttSettings.domain tidak bisa disinkronkan. Service dikembalikan.${RESET}"
+        restore_services; exit 1
+    fi
+fi
+
 timeout 60 systemctl daemon-reload
 timeout 60 systemctl restart slowdns-1ftunnel slowdns-hc-loopback
+if [ "$xray_restart" = "1" ]; then
+    timeout 60 systemctl restart xray || { echo -e "${RED}Gagal restart xray sesudah sinkron dnsttSettings.domain.${RESET}"; exit 1; }
+fi
 sleep 2
 
 if systemctl is-active --quiet slowdns-1ftunnel && systemctl is-active --quiet slowdns-hc-loopback; then
-    [ -n "$new_hc" ] && printf '%s\n' "$new_hc" > "$SLOWDNS_DOMAIN_FILE" 2>/dev/null || true
+    if [ -n "$new_hc" ] && ! printf '%s\n' "$new_hc" > "$SLOWDNS_DOMAIN_FILE" 2>/dev/null; then
+        echo -e "${RED}Gagal menyimpan $SLOWDNS_DOMAIN_FILE.${RESET}"; exit 1
+    fi
+    if [ -n "$new_dnstt" ] && ! printf '%s\n' "$new_dnstt" > "$DNSTT_DOMAIN_FILE" 2>/dev/null; then
+        echo -e "${RED}Gagal menyimpan $DNSTT_DOMAIN_FILE.${RESET}"; exit 1
+    fi
     echo -e "${GREEN}Nameserver SlowDNS diubah:${RESET}"
     echo "  1. HC (Type NULL)  : $new_hc"
     echo "  2. 1FTunnel Xray   : $new_x1ft"
     echo "  3. 1FTunnel SSH    : $new_ns1ft"
+    echo "  4. DNSTT DeemXray  : $new_dnstt"
     if ss -uln 2>/dev/null | grep -q ":53 "; then
         echo -e "${GREEN}SlowDNS aktif (UDP 53 mendengarkan).${RESET}"
     else
         echo -e "${YELLOW}Service jalan, tapi UDP 53 belum terlihat mendengarkan. Cek 'ss -uln | grep 53'.${RESET}"
     fi
     echo
-    echo "PENTING: pastikan record NS ketiganya sudah menunjuk ke VPS ini,"
+    echo "PENTING: pastikan record NS keempatnya sudah menunjuk ke VPS ini,"
     echo "  NS $new_hc -> <domain-utama>"
     echo "  NS $new_x1ft -> <domain-utama>"
     echo "  NS $new_ns1ft -> <domain-utama>"
+    echo "  NS $new_dnstt -> <domain-utama>"
     echo "kalau tidak SlowDNS tidak akan konek dari HP."
     echo "Backup service lama: ${SLOWDNS_1FT_SERVICE}.bak-setnameserver"
     echo "                    ${SLOWDNS_HC_SERVICE}.bak-setnameserver"

@@ -38,6 +38,15 @@ if [ "$(id -u)" -ne 0 ]; then
     gagal "Jalankan sebagai root. Coba: sudo -i lalu bash menu.sh"
 fi
 
+# Lock instalasi yang sama dengan setup.sh (audit terminal):
+# menu.sh tidak boleh menimpa /usr/bin di tengah instalasi berjalan.
+if command -v flock >/dev/null 2>&1; then
+    exec 9>/var/lock/roodyzain-install.lock
+    if ! flock -w 120 9; then
+        gagal "Instalasi ROODYZAIN sedang berjalan — tunggu selesai (tail -f /var/log/roodyzain-install.log), lalu ulangi menu.sh."
+    fi
+fi
+
 # Folder repo: argumen pertama bila diberikan, kalau tidak — direktori
 # tempat menu.sh ini berada.
 if [ -n "${1:-}" ]; then
@@ -65,6 +74,14 @@ JUMLAH_SUMBER=0
 for berkas in "${REPO_DIR}"/project/*; do
     [ -f "$berkas" ] || continue
     JUMLAH_SUMBER=$((JUMLAH_SUMBER + 1))
+    baris1="$(head -n 1 "$berkas" 2>/dev/null)"
+    case "$baris1" in
+        '#!'*bash*) ;;
+        *) gagal "Shebang bash hilang: project/$(basename "$berkas") — /usr/bin tidak diubah. Perbaiki/unduh ulang repo." ;;
+    esac
+    if grep -qU "$(printf '\r')" "$berkas" 2>/dev/null; then
+        gagal "File CRLF (Windows): project/$(basename "$berkas") — /usr/bin tidak diubah. Unduh ulang repo."
+    fi
     if ! bash -n "$berkas" 2>/dev/null; then
         gagal "Sintaks rusak: project/$(basename "$berkas") — /usr/bin tidak diubah. Perbaiki/unduh ulang repo."
     fi
@@ -83,10 +100,15 @@ GAGAL_SALIN=()
 for berkas in "${REPO_DIR}"/project/*; do
     [ -f "$berkas" ] || continue
     nama="$(basename "$berkas")"
-    if cp "$berkas" "/usr/bin/${nama}" && chmod +x "/usr/bin/${nama}"; then
+    # Salin ATOMIK tmp+mv (audit terminal): /usr/bin tidak pernah
+    # berisi script setengah tertulis bila proses putus di tengah.
+    tmp_salin="$(mktemp "/usr/bin/.rz-menu.XXXXXX" 2>/dev/null)"
+    if [ -n "$tmp_salin" ] && cp "$berkas" "$tmp_salin" \
+        && chmod 755 "$tmp_salin" && mv -f "$tmp_salin" "/usr/bin/${nama}"; then
         echo -e "  ${HIJAU}✔${RESET} ${nama}"
         BERHASIL=$((BERHASIL + 1))
     else
+        [ -n "$tmp_salin" ] && rm -f "$tmp_salin"
         echo -e "  ${MERAH}✘${RESET} ${nama}"
         GAGAL_SALIN+=("$nama")
     fi

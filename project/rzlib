@@ -207,11 +207,13 @@ rz_kv() { printf '%b%s%b%s\n' "$GREEN" "$1" "$RESET" "$2"; }
 # ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
-# SlowDNS cara sg1 — dnstt-server 1FTunnel pegang UDP 53, HC didelegasikan
-# ke loopback 127.0.0.1:5301, sslh 2222 (SSH -> Dropbear 2223, lain -> mux
-# 10089), Xray inbound vless/vmess/trojan-slowdns + slowdns-mux.
-# Domain dibaca dari service dnstt-server (fallback hardcode domain 126);
-# public key dibaca dari file .pub (JANGAN hardcode, jangan baca .key).
+# SlowDNS: binary gabungan slowdns-roodyzain pegang UDP 53 (HC +
+# 1FTunnel + forward DNSTT DeemXray ke Xray 127.0.0.1:5353), loopback
+# HC 127.0.0.1:5301, sslh 2222 (SSH -> Dropbear 2223, lain -> mux
+# 10089), Xray inbound *-slowdns/*-ws-slowdns/vless-dnstt + slowdns-mux.
+# Domain dibaca dari service slowdns-1ftunnel; TIDAK ada fallback
+# hardcode — belum diatur = kosong (jangan tampilkan domain server
+# lain ke pembeli). Public key dari file .pub (jangan baca .key).
 # ---------------------------------------------------------------------------
 RZ_SLOWDNS_HC_PUBKEY_FILE="${RZ_SLOWDNS_HC_PUBKEY_FILE:-/root/slowdns/server.pub}"
 RZ_SLOWDNS_1FT_PUBKEY_FILE="${RZ_SLOWDNS_1FT_PUBKEY_FILE:-/root/slowdns-1ftunnel/server.pub}"
@@ -230,27 +232,90 @@ rz_slowdns_ip() {
     hostname -I 2>/dev/null | awk '{print $1}'
 }
 
-# Domain SlowDNS HC (Type NULL), dari -hc-domain service dnstt-server.
-rz_slowdns_hc_domain() {
-    local d
-    d="$(sed -nE 's/.*-hc-domain[[:space:]]+([^[:space:]]+).*/\1/p' "$RZ_SLOWDNS_1FT_SERVICE" 2>/dev/null | head -1)"
-    [ -n "$d" ] && printf '%s' "$d" || printf 'slow-id.roodyzain.web.id'
+# _rz_svc_flag <flag> — nilai token sesudah <flag> di ExecStart service
+# SlowDNS (parse per token, bukan regex rakus: -xray-route nilainya
+# memuat koma/= dan token berikutnya flag lain). Kosong bila absen.
+_rz_svc_flag() {
+    [ -f "$RZ_SLOWDNS_1FT_SERVICE" ] || return 0
+    awk -v flag="$1" '/^ExecStart=/ { for (i=1;i<=NF;i++) if ($i==flag) { print $(i+1); exit } }' \
+        "$RZ_SLOWDNS_1FT_SERVICE" 2>/dev/null
 }
+
+# Domain SlowDNS HC (Type NULL), dari -hc-domain. Kosong bila belum
+# diatur — TANPA fallback domain orang (audit PROJECT/FODDER).
+rz_slowdns_hc_domain() { _rz_svc_flag -hc-domain; }
 
 # Domain SlowDNS 1FTunnel Xray (VLESS/VMess/Trojan), dari -xray-domain.
-rz_slowdns_x1ft_domain() {
+rz_slowdns_x1ft_domain() { _rz_svc_flag -xray-domain; }
+
+# Domain DNSTT DeemXray, dari -dnstt-domain (fallback file
+# /etc/xray/dnstt-domain), kosong bila belum diatur.
+rz_slowdns_dnstt_domain() {
     local d
-    d="$(sed -nE 's/.*-xray-domain[[:space:]]+([^[:space:]]+).*/\1/p' "$RZ_SLOWDNS_1FT_SERVICE" 2>/dev/null | head -1)"
-    [ -n "$d" ] && printf '%s' "$d" || printf 'x1ft.id.roodyzain.web.id'
+    d="$(_rz_svc_flag -dnstt-domain)"
+    [ -z "$d" ] && [ -s "$RZ_XRAY_DIR/dnstt-domain" ] && d="$(head -n 1 "$RZ_XRAY_DIR/dnstt-domain")"
+    printf '%s' "$d"
 }
 
-# Domain SlowDNS 1FTunnel SSH (ns1ft...), turunan dari domain x1ft.
+# Domain SlowDNS 1FTunnel SSH (ns1ft...): token domain tepat sebelum
+# "127.0.0.1:2222" di ujung ExecStart; bila pola itu absen, turunkan
+# dari x1ft (ganti prefix). Kosong bila keduanya tidak ada.
 rz_slowdns_ns1ft_domain() {
-    local x
-    x="$(rz_slowdns_x1ft_domain)"
-    # Ganti prefix "x1ft" jadi "ns1ft" apa pun pemisahnya (titik maupun
-    # strip): x1ft.sg1 -> ns1ft.sg1, x1ft-do -> ns1ft-do.
-    printf '%s' "${x/#x1ft/ns1ft}"
+    local d x
+    if [ -f "$RZ_SLOWDNS_1FT_SERVICE" ]; then
+        d="$(awk '/^ExecStart=/ { for (i=2;i<=NF;i++) if ($i=="127.0.0.1:2222") d=$(i-1) } END { print d }' \
+            "$RZ_SLOWDNS_1FT_SERVICE" 2>/dev/null)"
+        case "$d" in -*|"") d="" ;; esac
+    fi
+    if [ -z "$d" ]; then
+        x="$(rz_slowdns_x1ft_domain)"
+        [ -n "$x" ] && d="${x/#x1ft/ns1ft}"
+    fi
+    printf '%s' "$d"
+}
+
+# Semua service ROODYZAIN (satu skema BadVPN: badvpn-<port>).
+RZ_ALL_SERVICES="xray haproxy nginx ssh dropbear ws-stunnel ws sslh slowdns-1ftunnel slowdns-hc-loopback hysteria2 udp-custom openvpn-server@server fail2ban cron badvpn-7100 badvpn-7200 badvpn-7300 badvpn-7400 badvpn-7500 badvpn-7600"
+
+# rz_sync_dnstt_domain <domain> [config] — samakan dnsttSettings.domain
+# inbound vless-dnstt di config Xray dengan domain DNSTT service
+# SlowDNS. Return: 0 = berubah (Xray perlu restart), 1 = sudah sama,
+# 2 = gagal / inbound-dnsttSettings tidak ada.
+rz_sync_dnstt_domain() {
+    local domain="$1" cfg="${2:-$RZ_XRAY_CONFIG}"
+    [ -n "$domain" ] && [ -f "$cfg" ] || return 2
+    RZ_DNSTT_DOMAIN_SYNC="$domain" RZ_XRAY_CONFIG_SYNC="$cfg" python3 - <<'PYEOF'
+import json, os, re, sys, tempfile
+cfg = os.environ["RZ_XRAY_CONFIG_SYNC"]
+domain = os.environ["RZ_DNSTT_DOMAIN_SYNC"]
+try:
+    text = open(cfg).read()
+except OSError:
+    sys.exit(2)
+m = re.search(r'"dnsttSettings"\s*:\s*\{[^}]*?"domain"\s*:\s*"([^"]*)"', text, re.S)
+if not m:
+    sys.exit(2)
+if m.group(1) == domain:
+    sys.exit(1)
+new = text[:m.start(1)] + domain + text[m.end(1):]
+stripped = "\n".join(ln for ln in new.replace("// __RZ_CLIENTS__", "").splitlines()
+                     if not ln.strip().startswith("//"))
+try:
+    json.loads(stripped)
+except ValueError:
+    sys.exit(2)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cfg) or ".", prefix=".rz-cfg-")
+try:
+    with os.fdopen(fd, "w") as f:
+        f.write(new)
+    os.chmod(tmp, os.stat(cfg).st_mode & 0o7777)
+    os.replace(tmp, cfg)
+except BaseException:
+    try: os.unlink(tmp)
+    except OSError: pass
+    raise
+sys.exit(0)
+PYEOF
 }
 
 # rz_xray_has_tag <tag> — true (0) bila inbound bertag <tag> ada di config.
@@ -260,7 +325,9 @@ rz_xray_has_tag() {
 }
 
 # rz_xray_has_client <tag> <id> — true (0) bila client <id> terdaftar
-# di inbound bertag <tag>.
+# di inbound bertag <tag>. Parse array "clients" inbound itu langsung
+# (BUKAN bergantung marker // __RZ_CLIENTS__: marker hilang dulu
+# membuat client terbaca absen, exp/limitip mengira config bersih).
 rz_xray_has_client() {
     local tag="$1" cid="$2"
     RZ_TAG="$tag" RZ_ID="$cid" python3 - <<'PYEOF'
@@ -269,7 +336,6 @@ import os, re, sys
 cfg = os.environ.get("RZ_XRAY_CONFIG", "/etc/xray/config.json")
 tag = os.environ["RZ_TAG"]
 cid = os.environ["RZ_ID"]
-marker = "// __RZ_CLIENTS__"
 
 try:
     with open(cfg) as f:
@@ -280,14 +346,31 @@ except FileNotFoundError:
 m = re.search(r'"tag"\s*:\s*"' + re.escape(tag) + r'"', text)
 if not m:
     sys.exit(1)
-mi = text.find(marker, m.start())
-if mi < 0:
+# Batas inbound ini: tag berikutnya sesudahnya (atau akhir file).
+m2 = re.search(r'"tag"\s*:\s*"', text[m.end():])
+seg_end = m.end() + m2.start() if m2 else len(text)
+mc = re.search(r'"clients"\s*:\s*\[', text[m.start():seg_end])
+if not mc:
     sys.exit(1)
-lb = text.rfind("[", 0, mi)
-if lb < 0:
+lb = m.start() + mc.end() - 1
+# Kurung siku pasangan, hormati string.
+depth = 0; in_str = False; esc = False; rb = -1
+for i in range(lb, seg_end):
+    c = text[i]
+    if in_str:
+        if esc: esc = False
+        elif c == "\\": esc = True
+        elif c == '"': in_str = False
+        continue
+    if c == '"': in_str = True
+    elif c == "[": depth += 1
+    elif c == "]":
+        depth -= 1
+        if depth == 0:
+            rb = i; break
+if rb < 0:
     sys.exit(1)
-seg = text[lb:mi]
-sys.exit(0 if ('"%s"' % cid) in seg else 1)
+sys.exit(0 if ('"%s"' % cid) in text[lb:rb] else 1)
 PYEOF
 }
 
@@ -380,8 +463,36 @@ rz_systemctl() {
     fi
 }
 
+# Lock penulis DB akun (flock): add/renew/exp/limitip bisa menulis DB
+# yang sama bersamaan (lost update). fd 9 + hitungan kedalaman supaya
+# panggilan bersarang tidak deadlock; tanpa flock = jalan tanpa lock
+# (catat: util-linux biasanya menyediakan flock di Ubuntu/Debian).
+_rz_db_lock() {
+    if [ -n "${_RZ_DB_LOCKED:-}" ]; then
+        _RZ_DB_LOCKED=$((_RZ_DB_LOCKED + 1)); return 0
+    fi
+    command -v flock >/dev/null 2>&1 || return 0
+    mkdir -p "$RZ_XRAY_DIR" 2>/dev/null || return 0
+    exec 9>"$RZ_XRAY_DIR/.rz-db.lock" 2>/dev/null || return 0
+    flock -w 30 9 || { exec 9>&-; return 1; }
+    _RZ_DB_LOCKED=1
+}
+_rz_db_unlock() {
+    [ -n "${_RZ_DB_LOCKED:-}" ] || return 0
+    _RZ_DB_LOCKED=$((_RZ_DB_LOCKED - 1))
+    if [ "$_RZ_DB_LOCKED" -le 0 ]; then
+        unset _RZ_DB_LOCKED
+        exec 9>&- 2>/dev/null || true
+    fi
+}
+
 # rz_db_add <proto> <user> <exp YYYY-MM-DD> <id>
 rz_db_add() {
+    _rz_db_lock || return 1
+    _rz_db_add_inner "$@"; local rc=$?
+    _rz_db_unlock; return $rc
+}
+_rz_db_add_inner() {
     local proto="$1" user="$2" exp="$3" id="$4"
     local db tmp
     db="$(rz_db_file "$proto")"
@@ -397,6 +508,11 @@ rz_db_add() {
 
 # rz_trial_add <proto> <user> <epoch> <id>
 rz_trial_add() {
+    _rz_db_lock || return 1
+    _rz_trial_add_inner "$@"; local rc=$?
+    _rz_db_unlock; return $rc
+}
+_rz_trial_add_inner() {
     local proto="$1" user="$2" epoch="$3" id="$4"
     local db tmp
     db="$(rz_trial_file "$proto")"
@@ -412,6 +528,11 @@ rz_trial_add() {
 
 # rz_db_del <proto> <user> — hapus dari DB utama DAN DB trial bila ada.
 rz_db_del() {
+    _rz_db_lock || return 1
+    _rz_db_del_inner "$@"; local rc=$?
+    _rz_db_unlock; return $rc
+}
+_rz_db_del_inner() {
     local proto="$1" user="$2" db tmp
     for db in "$(rz_db_file "$proto")" "$(rz_trial_file "$proto")"; do
         if [ -f "$db" ]; then
@@ -451,6 +572,11 @@ rz_db_get_id() {
 
 # rz_db_set_exp <proto> <user> <exp-baru YYYY-MM-DD> — ubah tanggal di DB utama.
 rz_db_set_exp() {
+    _rz_db_lock || return 1
+    _rz_db_set_exp_inner "$@"; local rc=$?
+    _rz_db_unlock; return $rc
+}
+_rz_db_set_exp_inner() {
     local proto="$1" user="$2" exp="$3"
     local db tmp
     db="$(rz_db_file "$proto")"
@@ -673,7 +799,7 @@ else:
 
 new_text = new_head + tail
 stripped = "\n".join(
-    ln for ln in new_text.splitlines()
+    ln for ln in new_text.replace(marker, "").splitlines()
     if not ln.strip().startswith("//") and not ln.strip().startswith("###")
 )
 try:
@@ -842,7 +968,7 @@ new_seg += "\n  "
 
 new_text = text[:lb + 1] + new_seg + text[rb:]
 stripped = "\n".join(
-    ln for ln in new_text.splitlines()
+    ln for ln in new_text.replace(marker, "").splitlines()
     if not ln.strip().startswith("//") and not ln.strip().startswith("###")
 )
 try:
@@ -1034,8 +1160,8 @@ rz_show_slowdns() {
     # gagal (mux tidak bisa membedakan protokol), jadi lewati seksi ini.
     if [ "$proto" = "vless" ] && [ -f "$RZ_SLOWDNS_HC_PUBKEY_FILE" ]; then
         hc_key="$(cat "$RZ_SLOWDNS_HC_PUBKEY_FILE" 2>/dev/null)"
-        if [ -n "$hc_key" ]; then
-            hc_domain="$(rz_slowdns_hc_domain)"
+        hc_domain="$(rz_slowdns_hc_domain)"
+        if [ -n "$hc_key" ] && [ -n "$hc_domain" ]; then
             rz_divider
             rz_section "SLOWDNS (DNS TUNNEL)"
             rz_kv "  Nameserver  : " "$hc_domain"
@@ -1050,6 +1176,7 @@ rz_show_slowdns() {
     ft_key="$(cat "$RZ_SLOWDNS_1FT_PUBKEY_FILE" 2>/dev/null)"
     [ -n "$ft_key" ] || return 0
     x1ft_domain="$(rz_slowdns_x1ft_domain)"
+    [ -n "$x1ft_domain" ] || return 0
     rz_divider
     rz_section "SLOWDNS 1FTUNNEL"
     rz_kv "  Nameserver  : " "$x1ft_domain"
@@ -1100,6 +1227,7 @@ rz_ssh_slowdns_block() {
     ft_key="$(cat "$RZ_SLOWDNS_1FT_PUBKEY_FILE" 2>/dev/null)"
     [ -n "$ft_key" ] || return 0
     ns1ft_domain="$(rz_slowdns_ns1ft_domain)"
+    [ -n "$ns1ft_domain" ] || return 0
     echo
     printf ' %bSLOWDNS 1FTUNNEL%b\n' "$CYAN" "$RESET"
     rz_kv " Nameserver      : " "$ns1ft_domain"
@@ -1131,8 +1259,8 @@ rz_tg_slowdns() {
     # HC (Type NULL) hanya untuk VLESS.
     if [ "$proto" = "vless" ] && [ -f "$RZ_SLOWDNS_HC_PUBKEY_FILE" ]; then
         hc_key="$(cat "$RZ_SLOWDNS_HC_PUBKEY_FILE" 2>/dev/null)"
-        if [ -n "$hc_key" ]; then
-            hc_domain="$(rz_slowdns_hc_domain)"
+        hc_domain="$(rz_slowdns_hc_domain)"
+        if [ -n "$hc_key" ] && [ -n "$hc_domain" ]; then
             printf '%s\n SLOWDNS (DNS TUNNEL)\n%s\n' "$B" "$B"
             printf 'Nameserver : %s\n' "$hc_domain"
             printf 'DNS Server : %s\n' "$addr"
@@ -1146,6 +1274,7 @@ rz_tg_slowdns() {
     ft_key="$(cat "$RZ_SLOWDNS_1FT_PUBKEY_FILE" 2>/dev/null)"
     [ -n "$ft_key" ] || return 0
     x1ft_domain="$(rz_slowdns_x1ft_domain)"
+    [ -n "$x1ft_domain" ] || return 0
     printf '%s\n SLOWDNS 1FTUNNEL\n%s\n' "$B" "$B"
     printf 'Nameserver : %s\n' "$x1ft_domain"
     printf 'DNS Server : %s\n' "$addr"
@@ -1170,6 +1299,7 @@ rz_show_ssh_slowdns() {
     hc_key="$(cat "$RZ_SLOWDNS_HC_PUBKEY_FILE" 2>/dev/null)"
     [ -n "$hc_key" ] || return 0
     hc_domain="$(rz_slowdns_hc_domain)"
+    [ -n "$hc_domain" ] || return 0
     addr="$(rz_slowdns_ip)"
     [ -n "$addr" ] || addr="$domain"
     echo " SSH DNSTT (DNS TUNNEL)"
@@ -1182,6 +1312,7 @@ rz_show_ssh_slowdns() {
     ft_key="$(cat "$RZ_SLOWDNS_1FT_PUBKEY_FILE" 2>/dev/null)"
     [ -n "$ft_key" ] || return 0
     ns1ft_domain="$(rz_slowdns_ns1ft_domain)"
+    [ -n "$ns1ft_domain" ] || return 0
     echo " SLOWDNS 1FTUNNEL"
     echo " Nameserver : $ns1ft_domain"
     echo " DNS Server : $addr"
@@ -1198,6 +1329,7 @@ rz_tg_ssh_slowdns() {
     hc_key="$(cat "$RZ_SLOWDNS_HC_PUBKEY_FILE" 2>/dev/null)"
     [ -n "$hc_key" ] || return 0
     hc_domain="$(rz_slowdns_hc_domain)"
+    [ -n "$hc_domain" ] || return 0
     addr="$(rz_slowdns_ip)"
     [ -n "$addr" ] || addr="$domain"
     printf '%s\n SSH DNSTT (DNS TUNNEL)\n%s\n' "$B" "$B"
@@ -1210,6 +1342,7 @@ rz_tg_ssh_slowdns() {
     ft_key="$(cat "$RZ_SLOWDNS_1FT_PUBKEY_FILE" 2>/dev/null)"
     [ -n "$ft_key" ] || return 0
     ns1ft_domain="$(rz_slowdns_ns1ft_domain)"
+    [ -n "$ns1ft_domain" ] || return 0
     printf '%s\n SLOWDNS 1FTUNNEL\n%s\n' "$B" "$B"
     printf 'Nameserver : %s\n' "$ns1ft_domain"
     printf 'DNS Server : %s\n' "$addr"

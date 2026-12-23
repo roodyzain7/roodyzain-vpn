@@ -2,11 +2,15 @@
 # ROODYZAIN — manage-hostnames: ganti domain server.
 # Alur: tampilkan domain lama -> prompt domain baru -> validasi format
 # -> cek DNS (peringatan bila domain belum mengarah ke IP server) ->
-# update /etc/xray/domain -> terbitkan ulang sertifikat dengan acme.sh
-# untuk domain baru (sertifikat diterbitkan ulang, bukan dipakai ulang)
-# -> update SNI/domain di config Xray bila masih menyebut domain lama
-# -> restart haproxy + xray.
-# Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
+# terbitkan ulang sertifikat acme.sh untuk domain baru (+ domain2
+# bila ada, SAN keduanya) -> update /etc/xray/domain -> sinkron:
+# SNI/domain di /etc/xray/config.json, nameserver SlowDNS turunan
+# domain lama (x1ft-/ns1ft-/dnstt./slow. + file domain + 
+# dnsttSettings), sertifikat+masquerade Hysteria2 -> restart+
+# verifikasi haproxy/xray/nginx/slowdns/hysteria2.
+# acme.sh hilang / sertifikat gagal / restart gagal = exit 1 jujur,
+# domain tidak diganti setengah. Record NS SlowDNS domain baru tetap
+# manual di DNS provider. Tidak ada phone-home/cek lisensi.
 
 RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
@@ -38,8 +42,23 @@ CERT_PEM="$HAPROXY_DIR/roodyzain.pem"
 # ATOMIK + terjaga — cat langsung ke .pem mengosongkan .pem bila
 # crt/key hilang/kosong (HAProxy gagal start sesudah renew).
 CERT_RELOADCMD="[ -s $CERT_CRT ] && [ -s $CERT_KEY ] && cat $CERT_CRT $CERT_KEY > $CERT_PEM.tmp && chmod 600 $CERT_PEM.tmp && mv $CERT_PEM.tmp $CERT_PEM; timeout 60 systemctl reload haproxy || true"
-ACME_SH="/root/.acme.sh/acme.sh"
+ACME_SH="${RZ_ACME_SH:-/root/.acme.sh/acme.sh}"
 [ -x "$ACME_SH" ] || ACME_SH="$HOME/.acme.sh/acme.sh"
+RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+XRAY_CONFIG="${RZ_XRAY_CONFIG:-$RZ_XRAY_DIR/config.json}"
+DOMAIN2_FILE="${RZ_DOMAIN2_FILE:-$RZ_XRAY_DIR/domain2}"
+SLOWDNS_1FT_SERVICE="${RZ_SLOWDNS_1FT_SERVICE:-/etc/systemd/system/slowdns-1ftunnel.service}"
+SLOWDNS_HC_SERVICE="${RZ_SLOWDNS_HC_SERVICE:-/etc/systemd/system/slowdns-hc-loopback.service}"
+HY2_DIR="${RZ_HYSTERIA_DIR:-/etc/hysteria2}"
+# Domain kedua ikut SAN sertifikat baru bila terpasang.
+domain2="$( [ -s "$DOMAIN2_FILE" ] && head -n 1 "$DOMAIN2_FILE" || echo "" )"
+cert_domains=()
+derive_prefixed() {
+    local prefix="$1" dom="$2"
+    local first="${dom%%.*}" rest="${dom#*.}"
+    if [ "$first" = "$dom" ]; then printf '%s-%s' "$prefix" "$dom";
+    else printf '%s-%s.%s' "$prefix" "$first" "$rest"; fi
+}
 
 clear
 rz_header "GANTI DOMAIN"
@@ -85,14 +104,29 @@ echo "Mengupdate domain ke: $new_domain"
 # Sertifikat diterbitkan ulang untuk domain baru via acme.sh.
 # (Perintah di bawah memakai mode standalone; haproxy/nginx dihentikan
 # sebentar agar port 80 bebas, lalu dinyalakan lagi.)
+cert_san_ok() {
+    local d
+    for d in "${cert_domains[@]}"; do
+        openssl x509 -in "$CERT_CRT" -noout -checkhost "$d" 2>/dev/null \
+            | grep -q "does match certificate" || return 1
+    done
+    return 0
+}
 # File domain baru ditulis SESUDAH sertifikat berhasil, supaya gagal
 # terbit tidak meninggalkan domain baru dengan sertifikat domain lama.
+if [ ! -x "$ACME_SH" ]; then
+    echo -e "${RED}acme.sh tidak ditemukan di $ACME_SH — sertifikat tidak bisa diterbitkan, domain TIDAK diganti (tetap $old_domain). Pasang acme.sh dulu.${RESET}"
+    exit 1
+fi
 if [ -x "$ACME_SH" ]; then
-    echo "Menerbitkan ulang sertifikat untuk $new_domain ..."
+    cert_domains=("$new_domain")
+    [ -n "$domain2" ] && [ "$domain2" != "$new_domain" ] && cert_domains+=("$domain2")
+    acme_args=(); for d in "${cert_domains[@]}"; do acme_args+=(-d "$d"); done
+    echo "Menerbitkan ulang sertifikat untuk ${cert_domains[*]} ..."
     timeout 60 systemctl stop haproxy nginx 2>/dev/null
     timeout 60 "$ACME_SH" --set-default-ca --server letsencrypt >/dev/null 2>&1
     issued=0
-    if timeout 300 "$ACME_SH" --issue -d "$new_domain" --standalone -k ec-256 --force --pre-hook "timeout 60 systemctl stop haproxy nginx" --post-hook "timeout 60 systemctl start haproxy nginx" >/dev/null 2>&1; then
+    if timeout 300 "$ACME_SH" --issue "${acme_args[@]}" --standalone -k ec-256 --force --pre-hook "timeout 60 systemctl stop haproxy nginx" --post-hook "timeout 60 systemctl start haproxy nginx" >/dev/null 2>&1; then
         issued=1
     else
         # Cadangan ZeroSSL otomatis (23 Des 2026, sama seperti setup.sh
@@ -108,7 +142,7 @@ if [ -x "$ACME_SH" ]; then
         mkdir -p /etc/xray && printf '%s\n' "$acme_email" > /etc/xray/acme-email
         chmod 600 /etc/xray/acme-email
         timeout 120 "$ACME_SH" --register-account -m "$acme_email" --server zerossl >/dev/null 2>&1 || true
-        if timeout 300 "$ACME_SH" --issue -d "$new_domain" --standalone -k ec-256 --server zerossl --force --pre-hook "timeout 60 systemctl stop haproxy nginx" --post-hook "timeout 60 systemctl start haproxy nginx" >/dev/null 2>&1; then
+        if timeout 300 "$ACME_SH" --issue "${acme_args[@]}" --standalone -k ec-256 --server zerossl --force --pre-hook "timeout 60 systemctl stop haproxy nginx" --post-hook "timeout 60 systemctl start haproxy nginx" >/dev/null 2>&1; then
             issued=1
             echo -e "${GREEN}Sertifikat diterbitkan lewat ZeroSSL (cadangan).${RESET}"
         fi
@@ -122,8 +156,7 @@ if [ -x "$ACME_SH" ]; then
             --fullchain-file "$CERT_CRT" --key-file "$CERT_KEY" \
             --reloadcmd "$CERT_RELOADCMD" >/dev/null 2>&1 \
         && [ -s "$CERT_CRT" ] && [ -s "$CERT_KEY" ] \
-        && openssl x509 -in "$CERT_CRT" -noout -checkhost "$new_domain" 2>/dev/null \
-            | grep -q "does match certificate" \
+        && cert_san_ok \
         && cat "$CERT_CRT" "$CERT_KEY" > "$CERT_PEM.tmp" \
         && chmod 600 "$CERT_PEM.tmp" && mv "$CERT_PEM.tmp" "$CERT_PEM"; then
         cert_ok=1
@@ -138,24 +171,119 @@ if [ -x "$ACME_SH" ]; then
         timeout 60 systemctl start haproxy nginx 2>/dev/null
         exit 1
     fi
-else
-    printf '%s\n' "$new_domain" > "$DOMAIN_FILE"
-    echo -e "${YELLOW}acme.sh tidak ditemukan di $ACME_SH — sertifikat TIDAK diterbitkan ulang. Terbitkan manual lalu restart haproxy.${RESET}"
 fi
 
-# Update SNI/domain lama di config Xray bila masih menyebut domain lama.
+# Update SNI/domain lama di config Xray (path BENAR: satu file
+# /etc/xray/config.json, bukan /etc/xray/*/config.json).
+gagal=0
+if [ -n "$old_domain" ] && [ "$old_domain" != "$new_domain" ] && [ -f "$XRAY_CONFIG" ]; then
+    if grep -qF -- "$old_domain" "$XRAY_CONFIG"; then
+        old_esc="$(printf '%s' "$old_domain" | sed 's/\./\\./g')"
+        if sed -i "s/$old_esc/$new_domain/g" "$XRAY_CONFIG"; then
+            echo "  SNI/domain diperbarui di: $XRAY_CONFIG"
+        else
+            echo -e "${RED}Gagal memperbarui $XRAY_CONFIG.${RESET}"; gagal=1
+        fi
+    fi
+fi
+
+# Sinkron nameserver SlowDNS turunan domain lama -> turunan domain
+# baru (hanya pola turunan persis; nameserver custom tidak disentuh,
+# dicatat supaya admin cek sendiri). File slowdns-domain/dnstt-domain
+# + dnsttSettings.domain ikut bila nilainya turunan lama.
+slowdns_changed=0
 if [ -n "$old_domain" ] && [ "$old_domain" != "$new_domain" ]; then
-    grep -rl -- "$old_domain" /etc/xray/*/config.json 2>/dev/null | while IFS= read -r cfg; do
-        sed -i "s/$old_domain/$new_domain/g" "$cfg"
-        echo "  SNI/domain diperbarui di: $cfg"
+    for prefix in slow x1ft ns1ft; do
+        old_ns="$(derive_prefixed "$prefix" "$old_domain")"
+        new_ns="$(derive_prefixed "$prefix" "$new_domain")"
+        for svcfile in "$SLOWDNS_1FT_SERVICE" "$SLOWDNS_HC_SERVICE"; do
+            if [ -f "$svcfile" ] && grep -qF -- "$old_ns" "$svcfile"; then
+                sed -i "s/$(printf '%s' "$old_ns" | sed 's/\./\\./g')/$new_ns/g" "$svcfile" \
+                    && slowdns_changed=1 \
+                    || { echo -e "${RED}Gagal sinkron $old_ns di $svcfile.${RESET}"; gagal=1; }
+                echo "  SlowDNS: $old_ns -> $new_ns ($svcfile)"
+            fi
+        done
     done
+    for pair in "dnstt.$old_domain dnstt.$new_domain" "slow.$old_domain slow.$new_domain"; do
+        set -- $pair
+        for svcfile in "$SLOWDNS_1FT_SERVICE" "$SLOWDNS_HC_SERVICE"; do
+            if [ -f "$svcfile" ] && grep -qF -- "$1" "$svcfile"; then
+                sed -i "s/$(printf '%s' "$1" | sed 's/\./\\./g')/$2/g" "$svcfile" \
+                    && slowdns_changed=1 \
+                    || { echo -e "${RED}Gagal sinkron $1 di $svcfile.${RESET}"; gagal=1; }
+                echo "  SlowDNS: $1 -> $2 ($svcfile)"
+            fi
+        done
+    done
+    # File domain SlowDNS/DNSTT yang menunjuk turunan lama.
+    if [ -s "$RZ_XRAY_DIR/slowdns-domain" ]; then
+        cur="$(head -n 1 "$RZ_XRAY_DIR/slowdns-domain")"
+        case "$cur" in
+            "$(derive_prefixed slow "$old_domain")") printf '%s\n' "$(derive_prefixed slow "$new_domain")" > "$RZ_XRAY_DIR/slowdns-domain" ;;
+            "slow.$old_domain") printf '%s\n' "slow.$new_domain" > "$RZ_XRAY_DIR/slowdns-domain" ;;
+        esac
+    fi
+    if [ -s "$RZ_XRAY_DIR/dnstt-domain" ]; then
+        cur="$(head -n 1 "$RZ_XRAY_DIR/dnstt-domain")"
+        if [ "$cur" = "dnstt.$old_domain" ]; then
+            printf '%s\n' "dnstt.$new_domain" > "$RZ_XRAY_DIR/dnstt-domain"
+            if type rz_sync_dnstt_domain >/dev/null 2>&1; then
+                rz_sync_dnstt_domain "dnstt.$new_domain" "$XRAY_CONFIG"
+                [ $? -eq 2 ] && { echo -e "${RED}Gagal sinkron dnsttSettings.domain.${RESET}"; gagal=1; }
+            fi
+        fi
+    fi
+    if [ "$slowdns_changed" = "1" ]; then
+        echo -e "${YELLOW}CATAT: buat record NS nameserver SlowDNS baru -> $new_domain di DNS provider, kalau tidak SlowDNS tidak konek.${RESET}"
+    elif [ -f "$SLOWDNS_1FT_SERVICE" ]; then
+        echo "  SlowDNS: nameserver bukan turunan domain lama (custom) — tidak diubah, cek via setnameserver."
+    fi
+fi
+[ -n "$domain2" ] && echo "  Domain kedua $domain2 tetap aktif (SAN sertifikat baru memuatnya)."
+
+# Sertifikat + masquerade Hysteria2 mengikuti domain/sertifikat baru.
+hy2_changed=0
+if [ -f "$HY2_DIR/config.yaml" ]; then
+    if [ -s "$CERT_CRT" ] && [ -s "$CERT_KEY" ]; then
+        cp "$CERT_CRT" "$HY2_DIR/fullchain.cer" && cp "$CERT_KEY" "$HY2_DIR/key.pem" \
+            && chmod 600 "$HY2_DIR/key.pem" && hy2_changed=1 \
+            || { echo -e "${RED}Gagal menyalin sertifikat ke Hysteria2.${RESET}"; gagal=1; }
+    fi
+    if [ -n "$old_domain" ] && grep -qF -- "$old_domain" "$HY2_DIR/config.yaml"; then
+        sed -i "s/$(printf '%s' "$old_domain" | sed 's/\./\\./g')/$new_domain/g" "$HY2_DIR/config.yaml" \
+            && hy2_changed=1 \
+            || { echo -e "${RED}Gagal memperbarui masquerade Hysteria2.${RESET}"; gagal=1; }
+    fi
 fi
 
-timeout 60 systemctl restart haproxy 2>/dev/null && echo "haproxy: OK" || echo "haproxy: GAGAL restart"
-timeout 60 systemctl restart xray 2>/dev/null && echo "xray: OK" || echo "xray: GAGAL restart"
-timeout 60 systemctl start nginx 2>/dev/null
+# Restart + verifikasi; gagal = exit 1 (bukan "berhasil" palsu).
+restart_svc() {
+    local svc="$1"
+    timeout 60 systemctl cat "$svc" >/dev/null 2>&1 || return 0
+    if timeout 60 systemctl restart "$svc" 2>/dev/null \
+        && timeout 60 systemctl is-active --quiet "$svc" 2>/dev/null; then
+        echo "$svc: OK"
+    else
+        echo -e "$svc: ${RED}GAGAL restart/tidak aktif${RESET}"
+        gagal=1
+    fi
+}
+[ "$slowdns_changed" = "1" ] && timeout 60 systemctl daemon-reload 2>/dev/null
+restart_svc haproxy
+restart_svc xray
+restart_svc nginx
+if [ "$slowdns_changed" = "1" ]; then
+    restart_svc slowdns-1ftunnel
+    restart_svc slowdns-hc-loopback
+fi
+[ "$hy2_changed" = "1" ] && restart_svc hysteria2
 
 echo
+if [ "$gagal" = "1" ]; then
+    echo -e "${RED}Domain diganti menjadi $new_domain, tapi ada langkah sinkron/restart GAGAL di atas — perbaiki lalu restart service terkait.${RESET}"
+    exit 1
+fi
 echo -e "${GREEN}Domain berhasil diganti menjadi $new_domain.${RESET}"
-read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..."
+read -n 1 -s -r -p "Tekan tombol apa pun untuk kembali..." || true
 echo
