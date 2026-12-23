@@ -1,7 +1,8 @@
 #!/bin/bash
 # dellvless — Hapus akun VLESS (ROODYZAIN).
 # Tampilkan daftar bernomor -> pilih nomor -> konfirmasi -> hapus dari
-# config (vless-ws & vless-grpc) + DB utama/trial -> restart xray.
+# config (SEMUA inbound protokol ini: ws/grpc/SlowDNS/DNSTT/
+# httpupgrade/xhttp + mirror ws-proxy) + DB utama/trial -> restart xray.
 _RZLIB="$(dirname "$0")/rzlib"
 [ -f "$_RZLIB" ] || _RZLIB="/usr/bin/rzlib"
 # shellcheck disable=SC1090
@@ -24,17 +25,29 @@ case "$yn" in
 esac
 
 if [ -n "$id" ]; then
-    rz_xray_del "vless-ws" "$id" || echo "Peringatan: akun tidak ditemukan di vless-ws."
-    rz_xray_del "vless-grpc" "$id" || echo "Peringatan: akun tidak ditemukan di vless-grpc."
-    if rz_xray_has_tag "vless-slowdns"; then
-        rz_xray_del "vless-slowdns" "$id" || echo "Peringatan: akun tidak ditemukan di vless-slowdns."
+    # Hapus dari SEMUA inbound protokol ini (audit 23 Des 2026: dulu
+    # dellvless melewatkan vless-dnstt dan delltrojan melewatkan
+    # trojan-slowdns, jadi akun terhapus masih bisa connect lewat
+    # DNSTT/SlowDNS). Daftar tag dari rz_proto_inbounds (rzlib);
+    # fallback daftar eksplisit bila rzlib lama belum punya fungsi itu.
+    # rz_xray_del pada *-ws sekalian menghapus mirror *-ws-proxy dan
+    # *-ws-slowdns. Tag yang tidak ada di config dilewati diam-diam;
+    # tag ada tapi akun tidak ditemukan = peringatan.
+    if type rz_proto_inbounds >/dev/null 2>&1; then
+        _tags="$(rz_proto_inbounds "$PROTO")"
+    else
+        _tags="vless-ws vless-grpc vless-slowdns vless-ws-slowdns vless-dnstt vless-httpupgrade vless-xhttp"
     fi
-    if rz_xray_has_tag "vless-httpupgrade"; then
-        rz_xray_del "vless-httpupgrade" "$id" || echo "Peringatan: akun tidak ditemukan di vless-httpupgrade."
-    fi
-    if rz_xray_has_tag "vless-xhttp"; then
-        rz_xray_del "vless-xhttp" "$id" || echo "Peringatan: akun tidak ditemukan di vless-xhttp."
-    fi
+    for _tag in $_tags; do
+        if type rz_xray_has_tag >/dev/null 2>&1 \
+            && ! rz_xray_has_tag "$_tag" 2>/dev/null; then
+            continue
+        fi
+        rz_xray_del "$_tag" "$id" 2>/dev/null \
+            || echo "Peringatan: akun tidak ditemukan di $_tag."
+    done
+else
+    echo "Peringatan: id akun tidak ada di DB — config Xray tidak dibersihkan."
 fi
 rz_db_del "$PROTO" "$user"
 rz_xray_restart

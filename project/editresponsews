@@ -53,7 +53,7 @@ valid_response() {
 restart_ws() {
     if command -v systemctl >/dev/null 2>&1 \
         && systemctl is-active --quiet ws-stunnel 2>/dev/null; then
-        if systemctl restart ws-stunnel 2>/dev/null; then
+        if timeout 60 systemctl restart ws-stunnel 2>/dev/null; then
             echo -e "${GREEN}Service ws-stunnel direstart.${RESET}"
         else
             echo -e "${YELLOW}Peringatan: restart service ws-stunnel gagal.${RESET}"

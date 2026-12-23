@@ -84,7 +84,7 @@ sync_extra_args_banner() {
 restart_dropbear() {
     if command -v systemctl >/dev/null 2>&1 \
         && systemctl is-active --quiet dropbear 2>/dev/null; then
-        if systemctl restart dropbear 2>/dev/null; then
+        if timeout 60 systemctl restart dropbear 2>/dev/null; then
             echo -e "${GREEN}Dropbear direstart.${RESET}"
         else
             echo -e "${YELLOW}Peringatan: restart dropbear gagal.${RESET}"

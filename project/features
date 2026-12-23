@@ -56,7 +56,7 @@ restart_all() {
     clear
     rz_header "RESTART SEMUA SERVICE"
     for svc in xray haproxy nginx ssh dropbear; do
-        if systemctl restart "$svc" 2>/dev/null; then
+        if timeout 60 systemctl restart "$svc" 2>/dev/null; then
             echo -e "$svc: ${RZ_OK}OK${RESET}"
         else
             echo -e "$svc: ${RZ_FAIL}GAGAL${RESET}"

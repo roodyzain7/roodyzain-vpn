@@ -42,10 +42,10 @@ issue_cert() {
         return 1
     fi
     echo "Menerbitkan sertifikat untuk: $main $* ..."
-    systemctl stop haproxy nginx 2>/dev/null
+    timeout 60 systemctl stop haproxy nginx 2>/dev/null
     timeout 60 "$ACME_SH" --set-default-ca --server letsencrypt >/dev/null 2>&1
     local issued=0
-    if timeout 300 "$ACME_SH" --issue "${args[@]}" --standalone -k ec-256 --force --pre-hook "systemctl stop haproxy nginx" --post-hook "systemctl start haproxy nginx"; then
+    if timeout 300 "$ACME_SH" --issue "${args[@]}" --standalone -k ec-256 --force --pre-hook "timeout 60 systemctl stop haproxy nginx" --post-hook "timeout 60 systemctl start haproxy nginx"; then
         issued=1
     else
         # Let's Encrypt membatasi 50 sertifikat/minggu per registered
@@ -61,23 +61,34 @@ issue_cert() {
             printf '%s\n' "$acme_email" > /etc/xray/acme-email
             chmod 600 /etc/xray/acme-email
             timeout 120 "$ACME_SH" --register-account -m "$acme_email" --server zerossl >/dev/null 2>&1
-            if timeout 300 "$ACME_SH" --issue "${args[@]}" --standalone -k ec-256 --server zerossl --force --pre-hook "systemctl stop haproxy nginx" --post-hook "systemctl start haproxy nginx"; then
+            if timeout 300 "$ACME_SH" --issue "${args[@]}" --standalone -k ec-256 --server zerossl --force --pre-hook "timeout 60 systemctl stop haproxy nginx" --post-hook "timeout 60 systemctl start haproxy nginx"; then
                 issued=1
             fi
         fi
     fi
     if [ "$issued" = "1" ]; then
-        "$ACME_SH" --install-cert -d "$main" --ecc \
+        # install-cert + gabung .pem ATOMIK + terjaga: cat langsung
+        # ke .pem mengosongkannya bila crt/key kosong, dan reloadcmd
+        # yang sama dipakai acme.sh tiap renew cron (audit 23 Des
+        # 2026). Gagal pasang = return 1, .pem lama tidak disentuh.
+        if timeout 120 "$ACME_SH" --install-cert -d "$main" --ecc \
             --fullchain-file /etc/haproxy/roodyzain.crt \
             --key-file /etc/haproxy/roodyzain.key \
-            --reloadcmd "cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem; systemctl reload haproxy || true"
-        cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem
-        chmod 600 /etc/haproxy/roodyzain.pem
-        systemctl start haproxy nginx 2>/dev/null
-        systemctl reload haproxy 2>/dev/null
-        return 0
+            --reloadcmd "[ -s /etc/haproxy/roodyzain.crt ] && [ -s /etc/haproxy/roodyzain.key ] && cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > /etc/haproxy/roodyzain.pem.tmp && chmod 600 /etc/haproxy/roodyzain.pem.tmp && mv /etc/haproxy/roodyzain.pem.tmp /etc/haproxy/roodyzain.pem; timeout 60 systemctl reload haproxy || true" \
+            && [ -s /etc/haproxy/roodyzain.crt ] \
+            && [ -s /etc/haproxy/roodyzain.key ] \
+            && cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key \
+                > /etc/haproxy/roodyzain.pem.tmp \
+            && chmod 600 /etc/haproxy/roodyzain.pem.tmp \
+            && mv /etc/haproxy/roodyzain.pem.tmp /etc/haproxy/roodyzain.pem; then
+            timeout 60 systemctl start haproxy nginx 2>/dev/null
+            timeout 60 systemctl reload haproxy 2>/dev/null
+            return 0
+        fi
+        rm -f /etc/haproxy/roodyzain.pem.tmp
+        echo -e "${RED}Sertifikat terbit tapi GAGAL dipasang ke /etc/haproxy/roodyzain.pem — .pem lama tidak disentuh.${RESET}"
     fi
-    systemctl start haproxy nginx 2>/dev/null
+    timeout 60 systemctl start haproxy nginx 2>/dev/null
     return 1
 }
 

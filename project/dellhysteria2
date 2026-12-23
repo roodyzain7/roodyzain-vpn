@@ -156,7 +156,7 @@ hy2_pick_user() {
 
 hy2_restart() {
     if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-        systemctl restart hysteria2 2>/dev/null \
+        timeout 60 systemctl restart hysteria2 2>/dev/null \
             || echo "Peringatan: systemctl restart hysteria2 gagal." >&2
     else
         echo "Peringatan: systemd tidak tersedia, lewati restart hysteria2." >&2

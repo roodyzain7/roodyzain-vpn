@@ -65,8 +65,8 @@ fi
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
 KILL_LOG="/var/log/xray/autokill.log"
-CRON_FILE="/etc/cron.d/roodyzain"
-LEGACY_CRON="/etc/cron.d/rz-autokill"
+CRON_FILE="${RZ_CRON_FILE:-/etc/cron.d/roodyzain}"
+LEGACY_CRON="${RZ_LEGACY_CRON:-/etc/cron.d/rz-autokill}"
 SSH_DB="$RZ_XRAY_DIR/ssh/.ssh.db"
 
 log_kill() {
@@ -137,7 +137,17 @@ cron_on() {
         printf 'SHELL=/bin/bash\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n*/5 * * * * root flock -n /var/lock/rz-autokill.lock /usr/bin/autokill >/dev/null 2>&1\n' > "$CRON_FILE"
         chmod 644 "$CRON_FILE"
     fi
-    systemctl restart cron 2>/dev/null || service cron restart 2>/dev/null || true
+    # Verifikasi jujur (audit 23 Des 2026): dulu tulis cron + restart
+    # cron gagal pun tetap dilaporkan terjadwal.
+    if ! grep -qs '^[^#]*autokill' "$CRON_FILE"; then
+        echo -e "${RED}GAGAL menulis baris autokill ke $CRON_FILE.${RESET}"
+        return 1
+    fi
+    if ! timeout 60 systemctl restart cron 2>/dev/null \
+        && ! timeout 60 service cron restart 2>/dev/null; then
+        echo -e "${RED}Baris cron tertulis, tapi restart service cron GAGAL — jadwal belum tentu jalan. Cek: systemctl status cron${RESET}"
+        return 1
+    fi
     echo -e "${GREEN}Autokill dijadwalkan tiap 5 menit (di $CRON_FILE).${RESET}"
 }
 
@@ -146,7 +156,15 @@ cron_off() {
     if [ -f "$CRON_FILE" ]; then
         sed -i -E 's|^\s*(\*/5 \* \* \* \* root (flock -n [^ ]+ )?/usr/bin/autokill.*)|#\1|' "$CRON_FILE"
     fi
-    systemctl restart cron 2>/dev/null || service cron restart 2>/dev/null || true
+    if [ -f "$CRON_FILE" ] && grep -qs '^[^#]*autokill' "$CRON_FILE"; then
+        echo -e "${RED}GAGAL mematikan baris autokill di $CRON_FILE.${RESET}"
+        return 1
+    fi
+    if ! timeout 60 systemctl restart cron 2>/dev/null \
+        && ! timeout 60 service cron restart 2>/dev/null; then
+        echo -e "${RED}Baris cron dikomentari, tapi restart service cron GAGAL. Cek: systemctl status cron${RESET}"
+        return 1
+    fi
     echo -e "${YELLOW}Autokill terjadwal dimatikan (baris cron dikomentari).${RESET}"
 }
 
@@ -159,8 +177,8 @@ cron_status() {
 }
 
 case "$1" in
-    on) cron_on; exit 0 ;;
-    off) cron_off; exit 0 ;;
+    on) cron_on; exit $? ;;
+    off) cron_off; exit $? ;;
     status) cron_status; exit 0 ;;
     run|"") run_once; exit 0 ;;
     *)
