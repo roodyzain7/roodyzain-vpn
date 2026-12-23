@@ -18,8 +18,11 @@
 #     device; hanya tumpang tindih lama (>45 detik) / mulai hampir
 #     bersamaan yang dihitung device lain. Bukan unik kumulatif
 #     jendela — itu mengunci palsu 1 HP (noob, 23 Des 2026).
-#     IP localhost/privat (127.x, 10.x, 192.168.x, 172.16-31.x)
-#     TIDAK dihitung (itu proxy/internal, bukan device pembeli).
+#     Sesi SlowDNS/DNSTT (IP localhost) digabung SATU identitas:
+#     1 HP membuka banyak sesi paralel berport sumber beda dan
+#     terbaca 4 device (noob, 23 Des 2026 11:29 WIB); port sesi
+#     tidak bisa membedakan sesi paralel 1 HP dari HP lain.
+#     Konsekuensi: berbagi akun sesama SlowDNS tidak terdeteksi.
 #   - Mode pesawat = IP ganti BERGANTIAN, jadi dalam satu jendela
 #     biasanya tetap 1-2 IP. Supaya tidak salah tuduh, user baru
 #     ditindak bila melebihi batas di PERSIST_CHECKS pindai
@@ -221,12 +224,12 @@ scan_log() {
         for (i = 5; i <= NF; i++) if ($i == "email:") { user = $(i+1); break }
         if (user == "") next
         if (ip ~ /^127\./ || ip ~ /^10\./ || ip ~ /^192\.168\./ || ip ~ /^172\.(1[6-9]|2[0-9]|3[01])\./) {
-            # SlowDNS/DNSTT: IP asli tidak terlihat, tapi port sumber
-            # internal persisten per tunnel = 1 sesi/device. Baris
+            # SlowDNS/DNSTT: IP asli tidak terlihat dan 1 HP membuka
+            # banyak sesi paralel berport sumber beda, jadi SEMUA
+            # sesi digabung 1 identitas (bukan per port). Baris
             # tanpa tag inbound = DNSTT custom; tag slowdns/dnstt sama.
-            # Jalur nginx biasa (tag ws/grpc dll) dilewati: portnya
-            # berganti tiap koneksi, bukan device.
-            if (($0 ~ /dnstt|slowdns/ || $0 !~ /\[/) && port ~ /^[0-9]+$/) ip = "sesi-" port
+            # Jalur nginx biasa (tag ws/grpc dll) dilewati.
+            if (($0 ~ /dnstt|slowdns/ || $0 !~ /\[/) && port ~ /^[0-9]+$/) ip = "sesi-slowdns"
             else next
         }
         if (is_cf(ip)) next
