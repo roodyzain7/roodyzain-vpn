@@ -1137,18 +1137,18 @@ rz_link_slowdns() {
     case "$proto" in
         vless)
             if [ "$label" = "1ftunnel" ]; then
-                printf 'vless://%s@%s:80?encryption=none&security=none&type=ws&host=%s&path=/vless#%s-1ftunnel\n' "$cred" "$addr" "$addr" "$user"
+                printf 'vless://%s@%s:80?encryption=none&security=none&type=ws&host=%s&path=/vless#ROODYZAIN%%20%%E2%%80%%A2%%20GUNAKAN%%20DENGAN%%20BIJAK%%20%%E2%%80%%A2%%20%s-1ftunnel\n' "$cred" "$addr" "$addr" "$user"
             else
-                printf 'vless://%s@%s:443?encryption=none&security=none&type=tcp#%s-slowdns\n' "$cred" "$addr" "$user"
+                printf 'vless://%s@%s:443?encryption=none&security=none&type=tcp#ROODYZAIN%%20%%E2%%80%%A2%%20GUNAKAN%%20DENGAN%%20BIJAK%%20%%E2%%80%%A2%%20%s-slowdns\n' "$cred" "$addr" "$user"
             fi ;;
         vmess)
-            j="$(printf '{"v":"2","ps":"%s-%s","add":"%s","port":"%s","id":"%s","aid":"0","net":"%s","type":"none","host":"%s","path":"%s","tls":""}' "$user" "$label" "$addr" "$port" "$cred" "$net" "$host" "$path")"
+            j="$(printf '{"v":"2","ps":"ROODYZAIN • GUNAKAN DENGAN BIJAK \u2022 %s-%s","add":"%s","port":"%s","id":"%s","aid":"0","net":"%s","type":"none","host":"%s","path":"%s","tls":""}' "$user" "$label" "$addr" "$port" "$cred" "$net" "$host" "$path")"
             printf 'vmess://%s\n' "$(printf '%s' "$j" | base64 -w0)" ;;
         trojan)
             if [ "$net" = "ws" ]; then
-                printf 'trojan://%s@%s:80?security=none&type=ws&host=%s&path=%s#%s-1ftunnel\n' "$cred" "$addr" "$addr" "$path" "$user"
+                printf 'trojan://%s@%s:80?security=none&type=ws&host=%s&path=%s#ROODYZAIN%%20%%E2%%80%%A2%%20GUNAKAN%%20DENGAN%%20BIJAK%%20%%E2%%80%%A2%%20%s-1ftunnel\n' "$cred" "$addr" "$addr" "$path" "$user"
             else
-                printf 'trojan://%s@%s:443?security=none&type=tcp#%s-slowdns\n' "$cred" "$addr" "$user"
+                printf 'trojan://%s@%s:443?security=none&type=tcp#ROODYZAIN%%20%%E2%%80%%A2%%20GUNAKAN%%20DENGAN%%20BIJAK%%20%%E2%%80%%A2%%20%s-slowdns\n' "$cred" "$addr" "$user"
             fi ;;
         *) return 1 ;;
     esac
