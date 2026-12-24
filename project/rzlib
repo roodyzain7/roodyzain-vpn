@@ -1137,18 +1137,18 @@ rz_link_slowdns() {
     case "$proto" in
         vless)
             if [ "$label" = "1ftunnel" ]; then
-                printf 'vless://%s@%s:80?encryption=none&security=none&type=ws&host=%s&path=/vless#ROODYZAIN%%20%%E2%%80%%A2%%20GUNAKAN%%20DENGAN%%20BIJAK%%20%%E2%%80%%A2%%20%s-1ftunnel\n' "$cred" "$addr" "$addr" "$user"
+                printf 'vless://%s@%s:80?encryption=none&security=none&type=ws&host=%s&path=/vless#%s-1ftunnel\n' "$cred" "$addr" "$addr" "$user"
             else
-                printf 'vless://%s@%s:443?encryption=none&security=none&type=tcp#ROODYZAIN%%20%%E2%%80%%A2%%20GUNAKAN%%20DENGAN%%20BIJAK%%20%%E2%%80%%A2%%20%s-slowdns\n' "$cred" "$addr" "$user"
+                printf 'vless://%s@%s:443?encryption=none&security=none&type=tcp#%s-slowdns\n' "$cred" "$addr" "$user"
             fi ;;
         vmess)
-            j="$(printf '{"v":"2","ps":"ROODYZAIN • GUNAKAN DENGAN BIJAK \u2022 %s-%s","add":"%s","port":"%s","id":"%s","aid":"0","net":"%s","type":"none","host":"%s","path":"%s","tls":""}' "$user" "$label" "$addr" "$port" "$cred" "$net" "$host" "$path")"
+            j="$(printf '{"v":"2","ps":"%s-%s","add":"%s","port":"%s","id":"%s","aid":"0","net":"%s","type":"none","host":"%s","path":"%s","tls":""}' "$user" "$label" "$addr" "$port" "$cred" "$net" "$host" "$path")"
             printf 'vmess://%s\n' "$(printf '%s' "$j" | base64 -w0)" ;;
         trojan)
             if [ "$net" = "ws" ]; then
-                printf 'trojan://%s@%s:80?security=none&type=ws&host=%s&path=%s#ROODYZAIN%%20%%E2%%80%%A2%%20GUNAKAN%%20DENGAN%%20BIJAK%%20%%E2%%80%%A2%%20%s-1ftunnel\n' "$cred" "$addr" "$addr" "$path" "$user"
+                printf 'trojan://%s@%s:80?security=none&type=ws&host=%s&path=%s#%s-1ftunnel\n' "$cred" "$addr" "$addr" "$path" "$user"
             else
-                printf 'trojan://%s@%s:443?security=none&type=tcp#ROODYZAIN%%20%%E2%%80%%A2%%20GUNAKAN%%20DENGAN%%20BIJAK%%20%%E2%%80%%A2%%20%s-slowdns\n' "$cred" "$addr" "$user"
+                printf 'trojan://%s@%s:443?security=none&type=tcp#%s-slowdns\n' "$cred" "$addr" "$user"
             fi ;;
         *) return 1 ;;
     esac
@@ -1170,7 +1170,6 @@ rz_slowdns_dnstt_link() {
 # (sniffing Xray cuma kenal HTTP/TLS/QUIC/BitTorrent), jadi semua
 # trafik HC jatuh ke VLESS dan VMess/Trojan lewat HC pasti gagal.
 # VMess/Trojan SlowDNS HANYA lewat 1FTunnel (Type 1F).
-rz_slowdns_banner() { printf '%s' "ROODYZAIN • GUNAKAN DENGAN BIJAK"; }
 rz_show_slowdns() {
     local proto="$1" user="$2" cred="$3"
     local tag hc_domain x1ft_domain hc_key ft_key addr link_addr
@@ -1195,7 +1194,6 @@ rz_show_slowdns() {
         if [ -n "$hc_key" ] && [ -n "$hc_domain" ]; then
             rz_divider
             rz_section "SLOWDNS (DNS TUNNEL)"
-            rz_kv "  Banner      : " "$(rz_slowdns_banner)"
             rz_kv "  Nameserver  : " "$hc_domain"
             rz_kv "  DNS Server  : " "$addr"
             rz_kv "  Public Key  : " "$hc_key"
@@ -1211,7 +1209,6 @@ rz_show_slowdns() {
     [ -n "$x1ft_domain" ] || return 0
     rz_divider
     rz_section "SLOWDNS 1FTUNNEL"
-    rz_kv "  Banner      : " "$(rz_slowdns_banner)"
     rz_kv "  Nameserver  : " "$x1ft_domain"
     rz_kv "  DNS Server  : " "$addr"
     rz_kv "  Public Key  : " "$ft_key"
@@ -1249,7 +1246,6 @@ rz_ssh_slowdns_block() {
     [ -n "$addr" ] || addr="$domain"
     echo
     printf ' %bSSH DNSTT (DNS TUNNEL)%b\n' "$CYAN" "$RESET"
-    rz_kv " Banner          : " "$(rz_slowdns_banner)"
     if [ -n "$passwd" ]; then
         rz_kv " SSH DNSTT       : " "${domain}:53@${user}:${passwd}"
     fi
@@ -1264,7 +1260,6 @@ rz_ssh_slowdns_block() {
     [ -n "$ns1ft_domain" ] || return 0
     echo
     printf ' %bSLOWDNS 1FTUNNEL%b\n' "$CYAN" "$RESET"
-    rz_kv " Banner          : " "$(rz_slowdns_banner)"
     rz_kv " Nameserver      : " "$ns1ft_domain"
     rz_kv " DNS Server      : " "$addr"
     rz_kv " Public Key      : " "$ft_key"
@@ -1297,7 +1292,6 @@ rz_tg_slowdns() {
         hc_domain="$(rz_slowdns_hc_domain)"
         if [ -n "$hc_key" ] && [ -n "$hc_domain" ]; then
             printf '%s\n SLOWDNS (DNS TUNNEL)\n%s\n' "$B" "$B"
-            printf 'Banner     : %s\n' "$(rz_slowdns_banner)"
             printf 'Nameserver : %s\n' "$hc_domain"
             printf 'DNS Server : %s\n' "$addr"
             printf 'Public Key : %s\n' "$(rz_tg_code "$hc_key")"
@@ -1312,7 +1306,6 @@ rz_tg_slowdns() {
     x1ft_domain="$(rz_slowdns_x1ft_domain)"
     [ -n "$x1ft_domain" ] || return 0
     printf '%s\n SLOWDNS 1FTUNNEL\n%s\n' "$B" "$B"
-    printf 'Banner     : %s\n' "$(rz_slowdns_banner)"
     printf 'Nameserver : %s\n' "$x1ft_domain"
     printf 'DNS Server : %s\n' "$addr"
     printf 'Public Key : %s\n' "$(rz_tg_code "$ft_key")"
@@ -1340,7 +1333,6 @@ rz_show_ssh_slowdns() {
     addr="$(rz_slowdns_ip)"
     [ -n "$addr" ] || addr="$domain"
     echo " SSH DNSTT (DNS TUNNEL)"
-    echo " Banner     : $(rz_slowdns_banner)"
     [ -n "$passwd" ] && echo " SSH DNSTT  : $domain:53@$user:$passwd"
     echo " Nameserver : $hc_domain"
     echo " DNS Server : $addr"
@@ -1352,7 +1344,6 @@ rz_show_ssh_slowdns() {
     ns1ft_domain="$(rz_slowdns_ns1ft_domain)"
     [ -n "$ns1ft_domain" ] || return 0
     echo " SLOWDNS 1FTUNNEL"
-    echo " Banner     : $(rz_slowdns_banner)"
     echo " Nameserver : $ns1ft_domain"
     echo " DNS Server : $addr"
     echo " Public Key : $ft_key"
@@ -1372,7 +1363,6 @@ rz_tg_ssh_slowdns() {
     addr="$(rz_slowdns_ip)"
     [ -n "$addr" ] || addr="$domain"
     printf '%s\n SSH DNSTT (DNS TUNNEL)\n%s\n' "$B" "$B"
-    printf 'Banner     : %s\n' "$(rz_slowdns_banner)"
     [ -n "$passwd" ] && printf 'SSH DNSTT  : %s\n' "$(rz_tg_code "$domain:53@$user:$passwd")"
     printf 'Nameserver : %s\n' "$hc_domain"
     printf 'DNS Server : %s\n' "$addr"
@@ -1384,7 +1374,6 @@ rz_tg_ssh_slowdns() {
     ns1ft_domain="$(rz_slowdns_ns1ft_domain)"
     [ -n "$ns1ft_domain" ] || return 0
     printf '%s\n SLOWDNS 1FTUNNEL\n%s\n' "$B" "$B"
-    printf 'Banner     : %s\n' "$(rz_slowdns_banner)"
     printf 'Nameserver : %s\n' "$ns1ft_domain"
     printf 'DNS Server : %s\n' "$addr"
     printf 'Public Key : %s\n' "$(rz_tg_code "$ft_key")"
