@@ -209,8 +209,9 @@ rz_kv() { printf '%b%s%b%s\n' "$GREEN" "$1" "$RESET" "$2"; }
 # ---------------------------------------------------------------------------
 # SlowDNS: binary gabungan slowdns-roodyzain pegang UDP 53 (HC +
 # 1FTunnel + forward DNSTT DeemXray ke Xray 127.0.0.1:5353), loopback
-# HC 127.0.0.1:5301, sslh 2222 (SSH -> Dropbear 2223, lain -> mux
-# 10089), Xray inbound *-slowdns/*-ws-slowdns/vless-dnstt + slowdns-mux.
+# HC 127.0.0.1:5301, sslh 2222 (SSH -> Dropbear 2223, HTTP/WS ->
+# HAProxy 80 untuk VMess/Trojan HC, lain -> mux 10089 VLESS TCP),
+# Xray inbound *-slowdns/*-ws-slowdns/vless-dnstt + slowdns-mux.
 # Domain dibaca dari service slowdns-1ftunnel; TIDAK ada fallback
 # hardcode — belum diatur = kosong (jangan tampilkan domain server
 # lain ke pembeli). Public key dari file .pub (jangan baca .key).
@@ -1136,17 +1137,19 @@ rz_link_vless() {
 
 # rz_link_slowdns <proto> <user> <cred> <addr> <label>
 # Link SlowDNS siap import, sama seperti sg1 (slowdns_proto_link):
-# - HC (label slowdns): TCP port 443 (VLESS).
-# - Surya (label surya): VLESS TCP port 443; VMess WS port 80
-#   path /vmess (sniff-http binary Surya -> HAProxy, mux raw TCP
-#   tidak bisa membedakan VMess).
+# - HC (label slowdns): VLESS TCP port 443 (mux raw); VMess/Trojan
+#   WS non-TLS port 80 path /vmess|/trojan lewat sslh --http
+#   127.0.0.1:80 -> HAProxy 80 (terbukti live noob 25 Des 2026).
+# - Surya (label surya): VLESS TCP port 443; VMess/Trojan WS port 80
+#   path /vmess|/trojan (sniff-http binary Surya -> HAProxy, mux raw
+#   TCP tidak bisa membedakan VMess/Trojan).
 # - 1FTunnel (label 1ftunnel): WS port 80, path /vless /vmess /trojan.
 # <cred> = UUID (vmess/vless) atau password (trojan).
 rz_link_slowdns() {
     local proto="$1" user="$2" cred="$3" addr="$4" label="$5"
     local port net path host j
     port="443"; net="tcp"; path=""; host=""
-    if [ "$label" = "1ftunnel" ] || { [ "$label" = "surya" ] && [ "$proto" = "vmess" ]; }; then
+    if [ "$label" = "1ftunnel" ] || { { [ "$label" = "slowdns" ] || [ "$label" = "surya" ]; } && { [ "$proto" = "vmess" ] || [ "$proto" = "trojan" ]; }; }; then
         port="80"; net="ws"; host="$addr"
         case "$proto" in
             vless) path="/vless" ;;
@@ -1166,9 +1169,9 @@ rz_link_slowdns() {
             printf 'vmess://%s\n' "$(printf '%s' "$j" | base64 -w0)" ;;
         trojan)
             if [ "$net" = "ws" ]; then
-                printf 'trojan://%s@%s:80?security=none&type=ws&host=%s&path=%s#%s-1ftunnel\n' "$cred" "$addr" "$addr" "$path" "$user"
+                printf 'trojan://%s@%s:80?security=none&type=ws&host=%s&path=%s#%s-%s\n' "$cred" "$addr" "$addr" "$path" "$user" "$label"
             else
-                printf 'trojan://%s@%s:443?security=none&type=tcp#%s-slowdns\n' "$cred" "$addr" "$user"
+                printf 'trojan://%s@%s:443?security=none&type=tcp#%s-%s\n' "$cred" "$addr" "$user" "$label"
             fi ;;
         *) return 1 ;;
     esac
@@ -1181,15 +1184,16 @@ rz_slowdns_dnstt_link() {
     printf 'dnstt://%s@%s:53?protocol=vless&domain=%s&dns=1.1.1.1%%3A53&qtype=NULL&transport=udp&utls=none#%s-DNSTT\n' "$uuid" "$addr" "$hc_domain" "$user"
 }
 
-# rz_show_slowdns <proto> <user> <cred> — seksi SlowDNS (HC + 1FTunnel)
-# untuk blok terminal CEK AKUN, sama seperti sg1 (slowdns_client_block
-# + blok VLESS). Tampil hanya bila akun terdaftar di inbound slowdns
-# yang sesuai; diam bila SlowDNS belum terpasang (tidak ada key).
-# PENTING (12 Des 2026): HC (Type NULL) HANYA untuk VLESS/SSH — mux
-# dokodemo-door 10089 tidak bisa membedakan VLESS/VMess/Trojan
-# (sniffing Xray cuma kenal HTTP/TLS/QUIC/BitTorrent), jadi semua
-# trafik HC jatuh ke VLESS dan VMess/Trojan lewat HC pasti gagal.
-# VMess/Trojan SlowDNS HANYA lewat 1FTunnel (Type 1F).
+# rz_show_slowdns <proto> <user> <cred> — seksi SlowDNS (HC + Surya
+# + 1FTunnel) untuk blok terminal CEK AKUN, sama seperti sg1
+# (slowdns_client_block + blok VLESS). Tampil hanya bila akun
+# terdaftar di inbound slowdns yang sesuai; diam bila SlowDNS belum
+# terpasang (tidak ada key).
+# HC (Type NULL) untuk VLESS/VMess/Trojan (SSH di fungsi SSH):
+# VLESS TCP 443 lewat mux dokodemo-door 10089; VMess/Trojan WS
+# non-TLS port 80 path /vmess|/trojan lewat sslh --http
+# 127.0.0.1:80 -> HAProxy 80 (mux raw tidak bisa membedakan
+# protokol; terbukti live noob 25 Des 2026). Link DNSTT hanya VLESS.
 rz_show_slowdns() {
     local proto="$1" user="$2" cred="$3"
     local tag hc_domain x1ft_domain surya_domain hc_key ft_key surya_key addr link_addr
@@ -1206,9 +1210,9 @@ rz_show_slowdns() {
     # menampilkan domain, bukan IP. "DNS Server" dan link DNSTT tetap IP.
     link_addr="$(rz_domain)"
     [ -n "$link_addr" ] || link_addr="$addr"
-    # HC (Type NULL) hanya untuk VLESS — VMess/Trojan lewat HC pasti
-    # gagal (mux tidak bisa membedakan protokol), jadi lewati seksi ini.
-    if [ "$proto" = "vless" ] && [ -f "$RZ_SLOWDNS_HC_PUBKEY_FILE" ]; then
+    # HC (Type NULL) semua protokol Xray: VLESS TCP 443 + link
+    # DNSTT; VMess/Trojan WS 80 /vmess|/trojan lewat sslh --http.
+    if [ -f "$RZ_SLOWDNS_HC_PUBKEY_FILE" ]; then
         hc_key="$(cat "$RZ_SLOWDNS_HC_PUBKEY_FILE" 2>/dev/null)"
         hc_domain="$(rz_slowdns_hc_domain)"
         if [ -n "$hc_key" ] && [ -n "$hc_domain" ]; then
@@ -1218,13 +1222,23 @@ rz_show_slowdns() {
             rz_kv "  DNS Server  : " "$addr"
             rz_kv "  Public Key  : " "$hc_key"
             rz_kv "  Type        : " "NULL"
-            rz_kv "  VLESS SLOWDNS : " "$(rz_link_slowdns vless "$user" "$cred" "$link_addr" slowdns)"
-            rz_kv "  VLESS DNSTT   : " "$(rz_slowdns_dnstt_link "$user" "$cred" "$addr" "$hc_domain")"
+            case "$proto" in
+                vless)
+                    rz_kv "  VLESS SLOWDNS : " "$(rz_link_slowdns vless "$user" "$cred" "$link_addr" slowdns)"
+                    rz_kv "  VLESS DNSTT   : " "$(rz_slowdns_dnstt_link "$user" "$cred" "$addr" "$hc_domain")" ;;
+                vmess)
+                    rz_section "LINK VMESS SLOWDNS (SlowDNS WS)"
+                    echo "  $(rz_link_slowdns vmess "$user" "$cred" "$link_addr" slowdns)" ;;
+                trojan)
+                    rz_section "LINK TROJAN SLOWDNS (SlowDNS WS)"
+                    echo "  $(rz_link_slowdns trojan "$user" "$cred" "$link_addr" slowdns)" ;;
+            esac
         fi
     fi
-    # Surya (Surya Tunnel) VLESS (TCP 443) + VMess (WS 80 /vmess
-    # lewat sniff-http); tampil hanya bila binary Surya terpasang.
-    if { [ "$proto" = "vless" ] || [ "$proto" = "vmess" ]; } && [ -f "$RZ_SLOWDNS_SURYA_PUBKEY_FILE" ]; then
+    # Surya (Surya Tunnel) VLESS (TCP 443) + VMess/Trojan (WS 80
+    # /vmess|/trojan lewat sniff-http); tampil hanya bila binary
+    # Surya terpasang.
+    if [ -f "$RZ_SLOWDNS_SURYA_PUBKEY_FILE" ]; then
         surya_key="$(cat "$RZ_SLOWDNS_SURYA_PUBKEY_FILE" 2>/dev/null)"
         surya_domain="$(rz_slowdns_surya_domain)"
         if [ -n "$surya_key" ] && [ -n "$surya_domain" ]; then
@@ -1238,6 +1252,9 @@ rz_show_slowdns() {
             if [ "$proto" = "vmess" ]; then
                 rz_section "LINK VMESS SURYA (SlowDNS WS)"
                 echo "  $(rz_link_slowdns vmess "$user" "$cred" "$link_addr" surya)"
+            elif [ "$proto" = "trojan" ]; then
+                rz_section "LINK TROJAN SURYA (SlowDNS WS)"
+                echo "  $(rz_link_slowdns trojan "$user" "$cred" "$link_addr" surya)"
             else
                 rz_kv "  VLESS SURYA : " "$(rz_link_slowdns vless "$user" "$cred" "$link_addr" surya)"
             fi
@@ -1321,11 +1338,12 @@ rz_ssh_slowdns_block() {
     rz_kv " Type            : " "1F"
 }
 
-# rz_tg_slowdns <proto> <user> <cred> — seksi SlowDNS (HC + 1FTunnel)
-# untuk pesan Telegram (gaya ◇, link dibungkus <code>), isi sama seperti
-# terminal. Dipanggil dari rz_tg_format_xray.
-# HC (Type NULL) HANYA untuk VLESS (12 Des 2026) — mux tidak bisa
-# membedakan VMess/Trojan, jadi VMess/Trojan hanya tampil 1FTunnel.
+# rz_tg_slowdns <proto> <user> <cred> — seksi SlowDNS (HC + Surya
+# + 1FTunnel) untuk pesan Telegram (gaya ◇, link dibungkus <code>),
+# isi sama seperti terminal. Dipanggil dari rz_tg_format_xray.
+# HC (Type NULL) semua protokol Xray: VLESS TCP 443 + link DNSTT
+# (DNSTT hanya VLESS); VMess/Trojan WS 80 /vmess|/trojan lewat
+# sslh --http 127.0.0.1:80 -> HAProxy 80.
 rz_tg_slowdns() {
     local proto="$1" user="$2" cred="$3"
     local B="$RZ_TG_BORDER" pname tag hc_domain x1ft_domain surya_domain hc_key ft_key surya_key addr link_addr
@@ -1341,8 +1359,8 @@ rz_tg_slowdns() {
     # Alamat di LINK pakai domain (seperti sg1). "DNS Server" dan DNSTT tetap IP.
     link_addr="$(rz_domain)"
     [ -n "$link_addr" ] || link_addr="$addr"
-    # HC (Type NULL) hanya untuk VLESS.
-    if [ "$proto" = "vless" ] && [ -f "$RZ_SLOWDNS_HC_PUBKEY_FILE" ]; then
+    # HC (Type NULL) semua protokol Xray; link DNSTT hanya VLESS.
+    if [ -f "$RZ_SLOWDNS_HC_PUBKEY_FILE" ]; then
         hc_key="$(cat "$RZ_SLOWDNS_HC_PUBKEY_FILE" 2>/dev/null)"
         hc_domain="$(rz_slowdns_hc_domain)"
         if [ -n "$hc_key" ] && [ -n "$hc_domain" ]; then
@@ -1351,11 +1369,16 @@ rz_tg_slowdns() {
             printf 'DNS Server : %s\n' "$addr"
             printf 'Public Key : %s\n' "$(rz_tg_code "$hc_key")"
             printf 'Type       : NULL\n'
-            printf '%s\n %s SLOWDNS\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "$(rz_link_slowdns vless "$user" "$cred" "$link_addr" slowdns)")"
-            printf '%s\n %s DNSTT\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "$(rz_slowdns_dnstt_link "$user" "$cred" "$addr" "$hc_domain")")"
+            case "$proto" in
+                vless)
+                    printf '%s\n %s SLOWDNS\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "$(rz_link_slowdns vless "$user" "$cred" "$link_addr" slowdns)")"
+                    printf '%s\n %s DNSTT\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "$(rz_slowdns_dnstt_link "$user" "$cred" "$addr" "$hc_domain")")" ;;
+                vmess|trojan)
+                    printf '%s\n LINK %s SLOWDNS (SlowDNS WS)\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "$(rz_link_slowdns "$proto" "$user" "$cred" "$link_addr" slowdns)")" ;;
+            esac
         fi
     fi
-    if { [ "$proto" = "vless" ] || [ "$proto" = "vmess" ]; } && [ -f "$RZ_SLOWDNS_SURYA_PUBKEY_FILE" ]; then
+    if [ -f "$RZ_SLOWDNS_SURYA_PUBKEY_FILE" ]; then
         surya_key="$(cat "$RZ_SLOWDNS_SURYA_PUBKEY_FILE" 2>/dev/null)"
         surya_domain="$(rz_slowdns_surya_domain)"
         if [ -n "$surya_key" ] && [ -n "$surya_domain" ]; then

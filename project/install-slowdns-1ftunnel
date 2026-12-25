@@ -16,7 +16,10 @@
 #      |   (dnsttSettings.domain config Xray disinkronkan ke domain ini)
 #      '- domain ns1ft-<domain> ----> sslh 127.0.0.1:2222 (SSH)
 #   sslh 127.0.0.1:2222: SSH -> Dropbear 127.0.0.1:2223,
-#                        non-SSH -> Xray slowdns-mux 127.0.0.1:10089
+#                        HTTP/WS -> HAProxy 127.0.0.1:80 (VMess/Trojan
+#                        SlowDNS HC WS /vmess|/trojan),
+#                        lain -> Xray slowdns-mux 127.0.0.1:10089
+#                        (VLESS TCP 443)
 #   Xray: vless/vmess/trojan-slowdns (10086/10087/10088) + slowdns-mux
 #   dokodemo-door 10089 + *-ws-slowdns (10090/10091/10092, WS tanpa
 #   PROXY protocol khusus stream SlowDNS) — ada di template
@@ -90,7 +93,7 @@ DNSTT_SHA256="${RZ_DNSTT_SHA256:-f23b4453a07c128f130e3a01ad01bf63b172897ffa72f9d
 SLOWDNS_SHA256="${RZ_SLOWDNS_SHA256:-4a455c89e219cc7d045beaf425f3870a023056bbe593aeb9be55f2f2948f98b7}"
 # SHA-256 binary gabungan slowdns-roodyzain (terbukti live noob lama,
 # DNSTT DeemXray connect 21 Des 2026).
-GABUNG_SHA256="${RZ_GABUNG_SHA256:-d51355e60cbafabf1556ffcc76c0da4c666bfb85604d7222e45118e49e437ab9}"
+GABUNG_SHA256="${RZ_GABUNG_SHA256:-8dccb61938a89816bc821b6b78ea5dbde2a821ff39773489bd7c966f5ac1bd50}"
 
 RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
@@ -714,10 +717,11 @@ echo "    Xray : $X1FT_DOMAIN"
 echo "    SSH  : $NS1FT_DOMAIN"
 
 # ==================================================================
-# LANGKAH 6 — sslh: listen 127.0.0.1:2222, SSH -> 2223, lain -> mux 10089.
+# LANGKAH 6 — sslh: listen 127.0.0.1:2222, SSH -> 2223,
+# HTTP/WS -> HAProxy 80 (VMess/Trojan HC WS), lain -> mux 10089.
 # ==================================================================
 echo "Mengatur sslh (127.0.0.1:2222) ..."
-SSLH_OPTS="--user sslh --listen 127.0.0.1:2222 --ssh 127.0.0.1:2223 --anyprot 127.0.0.1:10089"
+SSLH_OPTS="--user sslh --listen 127.0.0.1:2222 --ssh 127.0.0.1:2223 --http 127.0.0.1:80 --anyprot 127.0.0.1:10089"
 if [ ! -f "${SSLH_DEFAULT}.bak-install-slowdns" ] && [ -f "$SSLH_DEFAULT" ]; then
     cp "$SSLH_DEFAULT" "${SSLH_DEFAULT}.bak-install-slowdns" 2>/dev/null || true
 fi
