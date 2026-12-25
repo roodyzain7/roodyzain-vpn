@@ -1136,14 +1136,17 @@ rz_link_vless() {
 
 # rz_link_slowdns <proto> <user> <cred> <addr> <label>
 # Link SlowDNS siap import, sama seperti sg1 (slowdns_proto_link):
-# - HC (label slowdns): TCP port 443 (VLESS/VMess/Trojan).
+# - HC (label slowdns): TCP port 443 (VLESS).
+# - Surya (label surya): VLESS TCP port 443; VMess WS port 80
+#   path /vmess (sniff-http binary Surya -> HAProxy, mux raw TCP
+#   tidak bisa membedakan VMess).
 # - 1FTunnel (label 1ftunnel): WS port 80, path /vless /vmess /trojan.
 # <cred> = UUID (vmess/vless) atau password (trojan).
 rz_link_slowdns() {
     local proto="$1" user="$2" cred="$3" addr="$4" label="$5"
     local port net path host j
     port="443"; net="tcp"; path=""; host=""
-    if [ "$label" = "1ftunnel" ]; then
+    if [ "$label" = "1ftunnel" ] || { [ "$label" = "surya" ] && [ "$proto" = "vmess" ]; }; then
         port="80"; net="ws"; host="$addr"
         case "$proto" in
             vless) path="/vless" ;;
@@ -1219,9 +1222,9 @@ rz_show_slowdns() {
             rz_kv "  VLESS DNSTT   : " "$(rz_slowdns_dnstt_link "$user" "$cred" "$addr" "$hc_domain")"
         fi
     fi
-    # Surya (Surya Tunnel) hanya VLESS, mux raw TCP sama HC; tampil
-    # hanya bila binary Surya loopback terpasang.
-    if [ "$proto" = "vless" ] && [ -f "$RZ_SLOWDNS_SURYA_PUBKEY_FILE" ]; then
+    # Surya (Surya Tunnel) VLESS (TCP 443) + VMess (WS 80 /vmess
+    # lewat sniff-http); tampil hanya bila binary Surya terpasang.
+    if { [ "$proto" = "vless" ] || [ "$proto" = "vmess" ]; } && [ -f "$RZ_SLOWDNS_SURYA_PUBKEY_FILE" ]; then
         surya_key="$(cat "$RZ_SLOWDNS_SURYA_PUBKEY_FILE" 2>/dev/null)"
         surya_domain="$(rz_slowdns_surya_domain)"
         if [ -n "$surya_key" ] && [ -n "$surya_domain" ]; then
@@ -1232,7 +1235,12 @@ rz_show_slowdns() {
             rz_kv "  Public Key  : " "$surya_key"
             rz_kv "  Type        : " "Automatic"
             rz_kv "  Verifikasi  : " "Nyalakan (SuryaVPN)"
-            rz_kv "  VLESS SURYA : " "$(rz_link_slowdns vless "$user" "$cred" "$link_addr" surya)"
+            if [ "$proto" = "vmess" ]; then
+                rz_section "LINK VMESS SURYA (SlowDNS WS)"
+                echo "  $(rz_link_slowdns vmess "$user" "$cred" "$link_addr" surya)"
+            else
+                rz_kv "  VLESS SURYA : " "$(rz_link_slowdns vless "$user" "$cred" "$link_addr" surya)"
+            fi
         fi
     fi
     [ -f "$RZ_SLOWDNS_1FT_PUBKEY_FILE" ] || return 0
@@ -1347,7 +1355,7 @@ rz_tg_slowdns() {
             printf '%s\n %s DNSTT\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "$(rz_slowdns_dnstt_link "$user" "$cred" "$addr" "$hc_domain")")"
         fi
     fi
-    if [ "$proto" = "vless" ] && [ -f "$RZ_SLOWDNS_SURYA_PUBKEY_FILE" ]; then
+    if { [ "$proto" = "vless" ] || [ "$proto" = "vmess" ]; } && [ -f "$RZ_SLOWDNS_SURYA_PUBKEY_FILE" ]; then
         surya_key="$(cat "$RZ_SLOWDNS_SURYA_PUBKEY_FILE" 2>/dev/null)"
         surya_domain="$(rz_slowdns_surya_domain)"
         if [ -n "$surya_key" ] && [ -n "$surya_domain" ]; then
@@ -1357,7 +1365,7 @@ rz_tg_slowdns() {
             printf 'Public Key : %s\n' "$(rz_tg_code "$surya_key")"
             printf 'Type       : Automatic\n'
             printf 'Verifikasi : Nyalakan (SuryaVPN)\n'
-            printf '%s\n %s SURYA\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "$(rz_link_slowdns vless "$user" "$cred" "$link_addr" surya)")"
+            printf '%s\n %s SURYA\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "$(rz_link_slowdns "$proto" "$user" "$cred" "$link_addr" surya)")"
         fi
     fi
     [ -f "$RZ_SLOWDNS_1FT_PUBKEY_FILE" ] || return 0
