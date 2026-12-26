@@ -32,6 +32,12 @@ HAPROXY_DIR="${RZ_HAPROXY_DIR:-/etc/haproxy}"
 CERT_CRT="$HAPROXY_DIR/roodyzain.crt"
 CERT_KEY="$HAPROXY_DIR/roodyzain.key"
 CERT_PEM="$HAPROXY_DIR/roodyzain.pem"
+HY2_DIR="${RZ_HYSTERIA_DIR:-/etc/hysteria2}"
+# reloadcmd renew acme.sh: sama seperti setup.sh (audit 26 Des
+# 2026) — gabung .pem atomik mktemp + segarkan cert Hysteria2 +
+# restart-nya. Reloadcmd lama menimpa punya setup.sh dan cert
+# Hysteria2 tidak pernah ikut renew sampai kedaluwarsa.
+CERT_RELOADCMD="tmp=\$(mktemp $HAPROXY_DIR/.rz-pem.XXXXXX) && cat $CERT_CRT $CERT_KEY > \"\$tmp\" && chmod 600 \"\$tmp\" && mv -f \"\$tmp\" $CERT_PEM; if [ -d $HY2_DIR ]; then tc=\$(mktemp $HY2_DIR/.rz-cer.XXXXXX); tk=\$(mktemp $HY2_DIR/.rz-key.XXXXXX); awk -v c=\"\$tc\" -v k=\"\$tk\" '/-----BEGIN CERTIFICATE-----/{f=c} /-----BEGIN .*PRIVATE KEY-----/{f=k} f{print > f}' $CERT_PEM; chmod 644 \"\$tc\"; chmod 600 \"\$tk\"; mv -f \"\$tc\" $HY2_DIR/fullchain.cer; mv -f \"\$tk\" $HY2_DIR/key.pem; timeout 120 systemctl restart hysteria2 >/dev/null 2>&1 || true; fi; timeout 60 systemctl reload haproxy || timeout 60 systemctl restart haproxy || true"
 
 domain2_now() { [ -s "$DOMAIN2_FILE" ] && head -n 1 "$DOMAIN2_FILE" || echo ""; }
 
@@ -82,7 +88,7 @@ issue_cert() {
         if timeout 120 "$ACME_SH" --install-cert -d "$main" --ecc \
             --fullchain-file "$CERT_CRT" \
             --key-file "$CERT_KEY" \
-            --reloadcmd "[ -s $CERT_CRT ] && [ -s $CERT_KEY ] && cat $CERT_CRT $CERT_KEY > $CERT_PEM.tmp && chmod 600 $CERT_PEM.tmp && mv $CERT_PEM.tmp $CERT_PEM; timeout 60 systemctl reload haproxy || true" \
+            --reloadcmd "$CERT_RELOADCMD" \
             && [ -s "$CERT_CRT" ] && [ -s "$CERT_KEY" ]; then
             # Verifikasi SAN memuat SEMUA domain yang diminta.
             for d in "$main" "$@"; do

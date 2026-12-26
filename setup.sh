@@ -568,7 +568,7 @@ rz_keputusan_reinstall() {
 # file lama utuh (jangan timpa template) supaya password selamat.
 rz_hysteria_preserve_config() {
     RZ_HY_CFG="$1" RZ_HY_DOMAIN="$2" python3 - <<'PYEOF'
-import os, sys, tempfile
+import os, secrets, sys, tempfile
 try:
     import yaml
 except ImportError:
@@ -602,7 +602,14 @@ if not isinstance(up, dict):
     up = {}
     auth["userpass"] = up
 if not up:
-    up["hysteria"] = "hysteria123"
+    # Acak, bukan bawaan publik hysteria123 (audit 26 Des 2026):
+    # user awal ini bukan akun jualan, passwordnya tidak perlu
+    # diketahui siapa pun; akun pembeli dibuat lewat addhysteria2.
+    up["hysteria"] = secrets.token_hex(18)
+elif up.get("hysteria") == "hysteria123":
+    # Config lama yang belum sempat dirotasi fix: password publik
+    # dari repo tidak boleh ikut hidup lagi sesudah reinstall.
+    up["hysteria"] = secrets.token_hex(18)
 masq = data.get("masquerade")
 if not isinstance(masq, dict):
     masq = {}
@@ -1053,10 +1060,14 @@ rz_proses_hidup() {
 # --- Audit terminal 23 Des 2026: helper tambahan ---
 # Port bind semua template (HAProxy/Nginx/Xray/ws-stunnel/Dropbear/
 # SSH/OpenVPN/Hysteria2/SlowDNS/UDP Custom/BadVPN loopback).
-RZ_PORT_TCP_SEMUA="80 443 8080 22 109 143 222 444 2082 2086 2095 8443 1194 1010 1013 18080 2222 2223 5353 10001 10002 10003 10004 10005 10006 10007 10008 10009 10010 10011 10012 10013 10014 10015 10085 10086 10087 10088 10089 10090 10091 10092 10101 10102 10103 10104 7100 7200 7300 7400 7500 7600"
+RZ_PORT_TCP_SEMUA="80 443 8080 22 109 143 222 444 2082 2086 2095 8443 1194 1010 1013 18080 2222 2223 10001 10002 10003 10004 10005 10006 10007 10008 10009 10010 10011 10012 10013 10014 10015 10085 10086 10087 10088 10089 10090 10091 10092 10101 10102 10103 10104 7100 7200 7300 7400 7500 7600"
 RZ_PORT_UDP_SEMUA="53 443 1194 5301 5353 7100 7200 7300 7400 7500 7600 36712"
-# Port listen inti yang wajib hidup di verifikasi akhir.
-RZ_PORT_TCP_INTI="80 443 8080 22 109 143 222 444 2082 2086 2095 8443 1010 1013 18080 5353 10001 10002 10003 10004 10005 10006 10007 10008 10009 10010 10011 10012 10013 10014 10015 10085 10086 10087 10088 10089 10090 10091 10092 10101 10102 10103 10104"
+# Port listen inti yang wajib hidup di verifikasi akhir. 5353
+# (vless-dnstt) HANYA UDP (transport dnstt/udp, terverifikasi binary
+# bundel 26 Des 2026) — dulu ikut daftar TCP sehingga verifikasi
+# akhir SELALU gagal tcp/5353 walau instalasi sehat.
+RZ_PORT_TCP_INTI="80 443 8080 22 109 143 222 444 2082 2086 2095 8443 1010 1013 18080 10001 10002 10003 10004 10005 10006 10007 10008 10009 10010 10011 10012 10013 10014 10015 10085 10086 10087 10088 10089 10090 10091 10092 10101 10102 10103 10104"
+RZ_PORT_UDP_INTI="5353"
 
 # rz_user_db_xray <prefix> — cetak "proto user" unik dari DB Xray.
 rz_user_db_xray() {
@@ -1324,7 +1335,12 @@ rz_verifikasi_akhir() {
     if [ -n "${RZ_PF_SS_FILE:-}" ]; then
         ss_out="$(cat "$RZ_PF_SS_FILE" 2>/dev/null || true)"
     elif command -v ss >/dev/null 2>&1; then
-        ss_out="$(timeout 15 ss -H -tlnp 2>/dev/null || true)"
+        # WAJIB -tulnp (audit 26 Des 2026): `ss -tlnp` saja kolom
+        # pertamanya "LISTEN" (tanpa proto) dan $5 = alamat peer,
+        # jadi parser $1=="tcp"/$5-lokal tidak pernah cocok dan
+        # verifikasi akhir selalu gagal semua port. Format -tulnp:
+        # "tcp LISTEN 0 0 <lokal> <peer> users:(...)".
+        ss_out="$(timeout 15 ss -H -tulnp 2>/dev/null || true)"
     fi
     if [ -z "$ss_out" ]; then
         echo "ss tidak tersedia/kosong — listen port inti tidak bisa diverifikasi"
@@ -1337,6 +1353,18 @@ rz_verifikasi_akhir() {
                 echo "tcp/${port}: tidak ada yang listen"; masalah=1
             fi
         done
+        # UDP inti (5353 vless-dnstt) hanya wajib bila binary Xray
+        # custom terpasang; jalur fallback Xray resmi inbound-nya
+        # dihapus di langkah 8 dan DNSTT memang belum aktif.
+        if [ "${RZ_XRAY_CUSTOM_OK:-1}" = "1" ]; then
+            for port in $RZ_PORT_UDP_INTI; do
+                if ! printf '%s\n' "$ss_out" | awk -v p="$port" '
+                    $1 == "udp" { n = split($5, b, ":"); if (b[n] == p) ada = 1 }
+                    END { exit(ada ? 0 : 1) }'; then
+                    echo "udp/${port}: tidak ada yang listen"; masalah=1
+                fi
+            done
+        fi
     fi
     [ "$masalah" = "0" ]
 }
@@ -1584,7 +1612,12 @@ rz_udp_listen() {
         [ -f "$RZ_PF_SS_FILE" ] || return 2
         ss_out="$(cat "$RZ_PF_SS_FILE" 2>/dev/null || true)"
     elif command -v ss >/dev/null 2>&1; then
-        ss_out="$(timeout 15 ss -H -ulnp 2>/dev/null || true)"
+        # -tulnp, bukan -ulnp: tanpa -t kolom proto hilang ("UNCONN"
+        # jadi $1, $5 alamat peer) dan cek ini selalu gagal —
+        # SlowDNS/Hysteria2/UDP Custom selalu tercatat belum aktif
+        # walau listen (audit 26 Des 2026, sama seperti verifikasi
+        # akhir di rz_verifikasi_akhir).
+        ss_out="$(timeout 15 ss -H -tulnp 2>/dev/null || true)"
     else
         return 2
     fi
@@ -1627,6 +1660,92 @@ rz_cocok_db_nonxray() {
         done < "$db"
     done
     [ "$masalah" = "0" ]
+}
+
+# rz_hapus_inbound <config> <tag> — hapus satu inbound dari config
+# Xray secara tekstual (marker/komentar inbound lain dipertahankan),
+# tulis atomik mode 600, validasi JSON hasil. Return 0 terhapus,
+# 1 tag tidak ada, 2 gagal (config tidak disentuh). Dipakai jalur
+# fallback Xray resmi: transport "dnstt" hanya dikenal binary
+# custom, jadi inbound vless-dnstt WAJIB dicabut sebelum config
+# dites/dijalankan Xray resmi — dulu fallback ini mati di
+# `xray run -test` langkah 8 walau catatannya bilang lanjut resmi.
+rz_hapus_inbound() {
+    command -v python3 >/dev/null 2>&1 || return 2
+    RZ_CFG_HAPUS="$1" RZ_TAG_HAPUS="$2" python3 - <<'PYEOF'
+import json, os, re, sys, tempfile
+cfg, tag = os.environ["RZ_CFG_HAPUS"], os.environ["RZ_TAG_HAPUS"]
+try:
+    text = open(cfg).read()
+except OSError:
+    sys.exit(2)
+m = re.search(r'"tag"\s*:\s*"' + re.escape(tag) + r'"', text)
+if not m:
+    sys.exit(1)
+# Awal objek: '{' terakhir sebelum tag yang membuka inbound ini.
+awal = text.rfind("{", 0, m.start())
+if awal < 0:
+    sys.exit(2)
+# Akhir objek: brace matching, abaikan brace di dalam string.
+dalam_str = False
+escape = False
+kedalaman = 0
+akhir = -1
+for i in range(awal, len(text)):
+    ch = text[i]
+    if dalam_str:
+        if escape:
+            escape = False
+        elif ch == "\\":
+            escape = True
+        elif ch == '"':
+            dalam_str = False
+        continue
+    if ch == '"':
+        dalam_str = True
+    elif ch == "{":
+        kedalaman += 1
+    elif ch == "}":
+        kedalaman -= 1
+        if kedalaman == 0:
+            akhir = i + 1
+            break
+if akhir < 0:
+    sys.exit(2)
+# Buang koma pemisah: koma sesudah objek, atau koma sebelum objek
+# bila ini elemen terakhir array.
+sisa = text[akhir:]
+koma_sesudah = re.match(r"\s*,", sisa)
+if koma_sesudah:
+    baru = text[:awal] + sisa[koma_sesudah.end():]
+else:
+    sebelum = text[:awal].rstrip()
+    if sebelum.endswith(","):
+        sebelum = sebelum[:-1]
+    baru = sebelum + "\n" + sisa
+stripped = "\n".join(
+    ln for ln in baru.splitlines()
+    if not ln.strip().startswith("//") and not ln.strip().startswith("###"))
+try:
+    hasil = json.loads(stripped)
+except ValueError:
+    sys.exit(2)
+if any(ib.get("tag") == tag for ib in hasil.get("inbounds", [])):
+    sys.exit(2)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cfg) or ".", prefix=".rz-cfg-")
+try:
+    with os.fdopen(fd, "w") as f:
+        f.write(baru)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, cfg)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+sys.exit(0)
+PYEOF
 }
 
 # === RZ-REINSTALL-FUNGSI-SELESAI ===
@@ -2023,6 +2142,22 @@ if [ -n "$RZ_SLOWDNS_LAMA" ] && rz_domain_valid "$RZ_SLOWDNS_LAMA" \
     peringatan "Domain SlowDNS custom lama dipertahankan: ${SLOWDNS_DOMAIN} (bukan slow.${DOMAIN})."
 fi
 info "Domain SlowDNS: ${SLOWDNS_DOMAIN}"
+# Mode background/panel tidak melewati prompt cek A record di atas
+# (audit 26 Des 2026): domain yang belum mengarah ke VPS ini baru
+# ketahuan gagal di langkah sertifikat sesudah apt belasan menit.
+# Peringatkan sejak awal di log (tidak menghentikan: domain bisa
+# saja di-proxy Cloudflare dan sertifikat tetap terbit).
+if [ "$RZ_BG_RUN" = "1" ]; then
+    _IP_BG="$(curl -fsS --max-time 10 https://ipinfo.io/ip 2>/dev/null || true)"
+    rz_ipv4_valid "$_IP_BG" || _IP_BG=""
+    _IP_DOM_BG="$(timeout 10 getent hosts "$DOMAIN" 2>/dev/null | awk '{print $1}' | head -n 1)"
+    if [ -z "$_IP_DOM_BG" ]; then
+        peringatan "Domain ${DOMAIN} belum bisa di-resolve dari VPS ini — sertifikat kemungkinan gagal. Buat record A ${DOMAIN} ke IP VPS ini${_IP_BG:+ (${_IP_BG})}."
+    elif [ -n "$_IP_BG" ] && rz_ipv4_valid "$_IP_DOM_BG" && [ "$_IP_DOM_BG" != "$_IP_BG" ]; then
+        peringatan "Domain ${DOMAIN} mengarah ke ${_IP_DOM_BG}, bukan IP VPS ini (${_IP_BG}) — sertifikat kemungkinan gagal bila bukan proxy Cloudflare. Betulkan record A-nya."
+    fi
+    unset _IP_BG _IP_DOM_BG
+fi
 # Nama turunan wajib valid + tidak bentrok satu sama lain (audit
 # terminal): domain utama valid tapi slow.<domain>/x1ft-<label>
 # bisa lewat 253/63 karakter, dan DOMAIN_DNSTT dari env background
@@ -2155,11 +2290,13 @@ judul "Menyiapkan paket sistem"
 apt() {
     local _batas=300
     [ "$1" = "install" ] && _batas=900
-    # DPkg::Lock::Timeout=300 (audit fresh 23 Des 2026): VPS baru
+    # DPkg::Lock::Timeout=180 (audit fresh 23 Des 2026): VPS baru
     # sering apt-nya sedang dipegang cloud-init/unattended-upgrades;
     # tunggu lock lepas daripada langsung gagal "Could not get lock".
+    # 180, bukan 300: batas total apt update 300 dtk, lock yang
+    # menunggu 300 menyisakan 0 dtk untuk kerja apt-nya sendiri.
     DEBIAN_FRONTEND=noninteractive \
-        timeout "$_batas" apt-get -o DPkg::Lock::Timeout=300 \
+        timeout "$_batas" apt-get -o DPkg::Lock::Timeout=180 \
                         -o Dpkg::Options::="--force-confdef" \
                         -o Dpkg::Options::="--force-confold" "$@"
 }
@@ -2360,26 +2497,37 @@ fi
 # Sebelum ganti: verifikasi SHA + tes config; binary lama dibackup
 # ke xray.official; binary baru gagal jalan = rollback backup.
 RZ_XRAY_CUSTOM_SHA="ac2dd379934834b8fd9c5d1bc72fe74db88d5f374db739affca4b82e8c7c5371"
+RZ_XRAY_CUSTOM_OK=0
 RZ_XRAY_SHA_SKRG="$(sha256sum /usr/local/bin/xray 2>/dev/null | awk '{print $1}')"
 if [ "$RZ_XRAY_SHA_SKRG" = "$RZ_XRAY_CUSTOM_SHA" ]; then
+    RZ_XRAY_CUSTOM_OK=1
     ok "Xray DNSTT custom sudah terpasang (SHA sama) — dilewati."
 elif ls "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* >/dev/null 2>&1; then
     _XRAY_DNSTT_TMP="$(mktemp /tmp/rz-xray-dnstt.XXXXXX)"
     RZ_XRAY_CFG_UJI="/etc/xray/config.json"
     [ -f "$RZ_XRAY_CFG_UJI" ] || RZ_XRAY_CFG_UJI="${REPO_DIR}/fodder/xray/xray.json"
+    # Tes config lama ATAU template (audit 26 Des 2026): config lama
+    # yang rusak/custom tidak boleh menolak binary custom padahal
+    # config baru dari template (yang akan dipakai) valid.
     if cat "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* | base64 -d > "$_XRAY_DNSTT_TMP" 2>/dev/null \
         && [ "$(sha256sum "$_XRAY_DNSTT_TMP" 2>/dev/null | awk '{print $1}')" = "$RZ_XRAY_CUSTOM_SHA" ] \
         && chmod 755 "$_XRAY_DNSTT_TMP" \
-        && timeout 30 "$_XRAY_DNSTT_TMP" run -test -config "$RZ_XRAY_CFG_UJI" >/dev/null 2>&1 \
+        && { timeout 30 "$_XRAY_DNSTT_TMP" run -test -config "$RZ_XRAY_CFG_UJI" >/dev/null 2>&1 \
+             || timeout 30 "$_XRAY_DNSTT_TMP" run -test -config "${REPO_DIR}/fodder/xray/xray.json" >/dev/null 2>&1; } \
         && cp -a /usr/local/bin/xray /usr/local/bin/xray.official \
         && install -m 755 "$_XRAY_DNSTT_TMP" /usr/local/bin/xray.new \
         && mv /usr/local/bin/xray.new /usr/local/bin/xray; then
-        if /usr/local/bin/xray version >/dev/null 2>&1; then
+        if timeout 15 /usr/local/bin/xray version >/dev/null 2>&1; then
+            RZ_XRAY_CUSTOM_OK=1
             ok "Xray DNSTT terpasang (custom 26.11.9 build 4c63e95, DNSTT DeemXray aktif)."
         else
             peringatan "Xray custom gagal jalan — rollback ke binary lama."
-            install -m 755 /usr/local/bin/xray.official /usr/local/bin/xray.new \
-                && mv /usr/local/bin/xray.new /usr/local/bin/xray
+            if install -m 755 /usr/local/bin/xray.official /usr/local/bin/xray.new \
+                && mv /usr/local/bin/xray.new /usr/local/bin/xray; then
+                :
+            else
+                gagal "Rollback Xray ke binary lama GAGAL — pulihkan manual: install -m 755 /usr/local/bin/xray.official /usr/local/bin/xray"
+            fi
             catat_gagal_opsional "Binary Xray DNSTT (custom)" "Update script lewat Features [17], lalu jalankan ulang setup.sh supaya binary bundel terpasang."
         fi
     else
@@ -2633,18 +2781,6 @@ if [ "${AKUN_LAMA:-0}" = "1" ]; then
     unset _DIGABUNG
 fi
 
-# Periksa dulu config-nya valid sebelum service dinyalakan.
-# Inbound vless-dnstt listen 127.0.0.1:5353 (bukan UDP 53) — query
-# DNSTT diteruskan binary SlowDNS gabungan dari UDP 53, jadi tidak
-# bentrok bind seperti DNSTT Xray lama yang dihapus 11 Des 2026.
-if ! timeout 30 /usr/local/bin/xray run -test -config /etc/xray/config.json >/dev/null 2>&1; then
-    if [ -n "$RZ_BACKUP_REINSTALL" ] && [ -f "${RZ_BACKUP_REINSTALL}/etc/xray/config.json" ]; then
-        cp -a "${RZ_BACKUP_REINSTALL}/etc/xray/config.json" /etc/xray/config.json
-        gagal "Config baru tidak valid menurut 'xray run -test' — config lama dipulihkan dari ${RZ_BACKUP_REINSTALL}, instalasi dihentikan."
-    fi
-    gagal "Config /etc/xray/config.json tidak valid menurut 'xray run -test'."
-fi
-chmod 600 /etc/xray/config.json
 # Verifikasi fan-out per user sesudah gabung (audit terminal).
 if [ "${AKUN_LAMA:-0}" = "1" ]; then
     if ! MASALAH_FANOUT="$(rz_verifikasi_fanout /etc/xray/config.json)"; then
@@ -2664,6 +2800,31 @@ if [ "${AKUN_LAMA:-0}" = "1" ]; then
     fi
     unset SELISIH_DB
 fi
+# Fallback Xray resmi (binary custom gagal dipasang di langkah 6):
+# transport "dnstt" tidak dikenal Xray resmi, jadi inbound
+# vless-dnstt dicabut dari config baru SEBELUM dites — DNSTT
+# DeemXray belum aktif (sudah dicatat opsional di langkah 6),
+# protokol lain tetap jalan. Fan-out di atas sengaja sebelum ini
+# supaya client lama tetap terverifikasi lengkap dulu.
+if [ "${RZ_XRAY_CUSTOM_OK:-0}" != "1" ]; then
+    if rz_hapus_inbound /etc/xray/config.json vless-dnstt; then
+        peringatan "Inbound vless-dnstt dicabut dari config baru (Xray resmi tidak mendukung transport dnstt) — DNSTT DeemXray belum aktif, protokol lain lanjut."
+    else
+        peringatan "Inbound vless-dnstt tidak bisa dicabut dari config baru — tes config di bawah yang menentukan."
+    fi
+fi
+# Periksa dulu config-nya valid sebelum service dinyalakan.
+# Inbound vless-dnstt listen UDP 127.0.0.1:5353 (bukan UDP 53) —
+# query DNSTT diteruskan binary SlowDNS gabungan dari UDP 53, jadi
+# tidak bentrok bind seperti DNSTT Xray lama yang dihapus 11 Des 2026.
+if ! timeout 30 /usr/local/bin/xray run -test -config /etc/xray/config.json >/dev/null 2>&1; then
+    if [ -n "$RZ_BACKUP_REINSTALL" ] && [ -f "${RZ_BACKUP_REINSTALL}/etc/xray/config.json" ]; then
+        cp -a "${RZ_BACKUP_REINSTALL}/etc/xray/config.json" /etc/xray/config.json
+        gagal "Config baru tidak valid menurut 'xray run -test' — config lama dipulihkan dari ${RZ_BACKUP_REINSTALL}, instalasi dihentikan."
+    fi
+    gagal "Config /etc/xray/config.json tidak valid menurut 'xray run -test'."
+fi
+chmod 600 /etc/xray/config.json
 ok "Config Xray valid (UUID awal fresh)."
 
 # Bebaskan port UDP 53 untuk SlowDNS (dnstt-server): matikan stub
@@ -2851,6 +3012,18 @@ ok "Unit systemd siap: ${UNIT_DISALIN[*]}"
 judul "Menyiapkan Dropbear, SSH, dan OpenVPN"
 
 # --- Dropbear ---
+# Port internal lama ditangkap sebelum ditimpa (audit 26 Des 2026):
+# install ulang di VPS yang SlowDNS-nya sudah jalan, Dropbear ada
+# di 127.0.0.1:2223 dan sslh memegang 2222. Template fodder
+# mengembalikan Dropbear ke 2222, lalu restart di langkah 15
+# bentrok bind dengan sslh yang masih jalan — Dropbear mati dan
+# hanya selamat bila installer SlowDNS langkah 15b berhasil
+# memindahkannya lagi. Pertahankan 2223 sejak awal.
+RZ_DROPBEAR_2223=0
+if [ -f /etc/default/dropbear ] \
+    && grep -q '127\.0\.0\.1:2223' /etc/default/dropbear 2>/dev/null; then
+    RZ_DROPBEAR_2223=1
+fi
 # Utamakan file fodder (sumber kebenaran); bila tidak ada, tulis inline.
 if [ -f "${REPO_DIR}/fodder/dropbear/dropbear" ]; then
     rz_salin_atomik "${REPO_DIR}/fodder/dropbear/dropbear" /etc/default/dropbear 644 \
@@ -2864,6 +3037,11 @@ DROPBEAR_BANNER="/etc/dropbear/banner"
 DROPBEAR_RECEIVE_WINDOW=65536
 EOF
 fi
+if [ "$RZ_DROPBEAR_2223" = "1" ] && [ -f /etc/default/dropbear ]; then
+    sed -i 's/-p 127\.0\.0\.1:2222/-p 127.0.0.1:2223/g' /etc/default/dropbear
+    info "Dropbear internal dipertahankan di 127.0.0.1:2223 (sslh memegang 2222)."
+fi
+unset RZ_DROPBEAR_2223
 # Dropbear menolak user yang shell-nya tidak terdaftar di /etc/shells.
 # Akun SSH ROODYZAIN memakai /usr/sbin/nologin (tanpa shell interaktif,
 # hanya untuk tunneling) — daftarkan supaya Dropbear menerimanya, sama
@@ -3158,7 +3336,7 @@ if ! rz_binary_sehat /usr/bin/udp-custom udp-custom; then
     [ -x /usr/bin/udp-custom ] \
         && peringatan "Binary udp-custom ada tapi SHA tidak cocok (korup/versi lain) — diunduh ulang."
     _UDP_TMP="$(mktemp /tmp/rz-udp-custom.XXXXXX)"
-    if curl -fsSL --max-time 60 -o "$_UDP_TMP" "$UDP_CUSTOM_URL" 2>/dev/null \
+    if curl -fsSL --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 120 -o "$_UDP_TMP" "$UDP_CUSTOM_URL" 2>/dev/null \
         && [ "$(sha256sum "$_UDP_TMP" 2>/dev/null | awk '{print $1}')" = "$UDP_CUSTOM_SHA256" ]; then
         install -m 755 "$_UDP_TMP" /usr/bin/udp-custom
         ok "udp-custom terpasang."
@@ -3226,7 +3404,7 @@ if [ -f /etc/haproxy/roodyzain.pem ]; then
         [ -x /usr/local/bin/hysteria ] \
             && peringatan "Binary hysteria ada tapi korup (tes version gagal) — diunduh ulang."
         _HY_TMP="$(mktemp /tmp/rz-hysteria.XXXXXX)"
-        if curl -fsSL --max-time 60 -o "$_HY_TMP" "$HYSTERIA_URL" 2>/dev/null \
+        if curl -fsSL --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 180 -o "$_HY_TMP" "$HYSTERIA_URL" 2>/dev/null \
             && [ "$(stat -c %s "$_HY_TMP" 2>/dev/null)" = "$HYSTERIA_SIZE" ] \
             && [ "$(sha256sum "$_HY_TMP" 2>/dev/null | awk '{print $1}')" = "$HYSTERIA_SHA256" ]; then
             install -m 755 "$_HY_TMP" /usr/local/bin/hysteria
@@ -3260,6 +3438,17 @@ if [ -f /etc/haproxy/roodyzain.pem ]; then
             elif [ -f "${REPO_DIR}/fodder/hysteria2/config.yaml" ]; then
                 rz_salin_atomik "${REPO_DIR}/fodder/hysteria2/config.yaml" /etc/hysteria2/config.yaml 600 || true
                 sed -i "s/__RZ_DOMAIN__/${DOMAIN}/g" /etc/hysteria2/config.yaml 2>/dev/null || true
+                # Password bawaan publik template dirotasi acak SEBELUM
+                # service start (audit 26 Des 2026) — dulu baru
+                # dirotasi fix --auto cron 5 menit, jadi UDP 443 sempat
+                # terbuka dengan hysteria/hysteria123 yang diketahui
+                # publik dari repo. User awal bukan akun jualan.
+                _HY_PASS_ACAK="$(head -c 18 /dev/urandom 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n')"
+                if [ -n "$_HY_PASS_ACAK" ]; then
+                    sed -i -E "s/^([[:space:]]*hysteria:[[:space:]]*)hysteria123[[:space:]]*$/\1${_HY_PASS_ACAK}/" \
+                        /etc/hysteria2/config.yaml 2>/dev/null || true
+                fi
+                unset _HY_PASS_ACAK
                 chmod 600 /etc/hysteria2/config.yaml 2>/dev/null || true
             fi
             if [ -f "${REPO_DIR}/fodder/hysteria2/hysteria2.service" ]; then
@@ -3663,7 +3852,7 @@ echo -e "    SSH-WS      : 10015  (path /rzssh)"
 echo -e "    DNSTT       : 53 (UDP)"
 echo -e "    SSH         : 22     Dropbear: 109, 143, 222, 444, 2082, 2086, 2095, 8443"
 echo -e "    OpenVPN     : 1194 (TCP)"
-echo -e "    Hysteria2   : ${RZ_HY_LISTEN:-443} (UDP, listen efektif config)  (install ulang: password lama dipertahankan; fresh: user hysteria, ganti password di /etc/hysteria2/config.yaml)"
+echo -e "    Hysteria2   : ${RZ_HY_LISTEN:-443} (UDP, listen efektif config)  (password akun lama dipertahankan; user awal hysteria passwordnya acak, bukan bawaan)"
 echo -e "    UDP cadang  : 7100, 7200, 7300, 7400, 7500, 7600"
 echo ""
 echo -e "  Sertifikat    : /etc/haproxy/roodyzain.pem (auto-renew via cron jam 01:00)"

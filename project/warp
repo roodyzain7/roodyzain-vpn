@@ -70,7 +70,7 @@ warp_install_wgcf() {
         return 1
     fi
     chmod +x "$tmp"
-    if ! "$tmp" --help >/dev/null 2>&1; then
+    if ! timeout 15 "$tmp" --help >/dev/null 2>&1; then
         rm -f "$tmp"
         echo -e "${RED}Binary wgcf hasil unduhan tidak bisa dijalankan.${RESET}"
         return 1

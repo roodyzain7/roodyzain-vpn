@@ -383,14 +383,15 @@ _rz_slowdns_conntrack() {
     local sysctl_file="${RZ_CONNTRACK_SYSCTL:-/etc/sysctl.d/zz-roodyzain-conntrack.conf}"
     local berubah=0
     if command -v iptables >/dev/null 2>&1; then
-        if ! iptables -t raw -C PREROUTING -p udp --dport 53 -j NOTRACK 2>/dev/null; then
-            iptables -t raw -I PREROUTING 1 -p udp --dport 53 -j NOTRACK 2>/dev/null && berubah=1
+        if ! timeout 15 iptables -w 5 -t raw -C PREROUTING -p udp --dport 53 -j NOTRACK 2>/dev/null; then
+            timeout 15 iptables -w 5 -t raw -I PREROUTING 1 -p udp --dport 53 -j NOTRACK 2>/dev/null && berubah=1
         fi
-        if ! iptables -t raw -C OUTPUT -p udp --sport 53 -j NOTRACK 2>/dev/null; then
-            iptables -t raw -I OUTPUT 1 -p udp --sport 53 -j NOTRACK 2>/dev/null && berubah=1
+        if ! timeout 15 iptables -w 5 -t raw -C OUTPUT -p udp --sport 53 -j NOTRACK 2>/dev/null; then
+            timeout 15 iptables -w 5 -t raw -I OUTPUT 1 -p udp --sport 53 -j NOTRACK 2>/dev/null && berubah=1
         fi
     fi
-    if [ ! -f "$sysctl_file" ]; then
+    if [ ! -f "$sysctl_file" ] \
+        || ! grep -q '^net.netfilter.nf_conntrack_max=262144' "$sysctl_file" 2>/dev/null; then
         mkdir -p "$(dirname "$sysctl_file")" 2>/dev/null
         printf '%s\n' \
             '# SlowDNS: query UDP 53 sangat banyak port sumber unik, tabel conntrack penuh = respons dibuang (download lemot).' \
@@ -410,9 +411,9 @@ _rz_slowdns_conntrack() {
 
 _repair_slowdns_conntrack() {
     local sebelum=""
-    sebelum="$(iptables -t raw -C PREROUTING -p udp --dport 53 -j NOTRACK 2>/dev/null && echo ada || echo belum)"
+    sebelum="$(timeout 15 iptables -w 5 -t raw -C PREROUTING -p udp --dport 53 -j NOTRACK 2>/dev/null && echo ada || echo belum)"
     _rz_slowdns_conntrack
-    if [ "$sebelum" = "belum" ] && iptables -t raw -C PREROUTING -p udp --dport 53 -j NOTRACK 2>/dev/null; then
+    if [ "$sebelum" = "belum" ] && timeout 15 iptables -w 5 -t raw -C PREROUTING -p udp --dport 53 -j NOTRACK 2>/dev/null; then
         _report_line "conntrack SlowDNS" "FIXED (UDP 53 NOTRACK + tabel 262144)" "$GREEN"
         FIXED=$((FIXED + 1)); FIXED_LIST="$FIXED_LIST conntrack-slowdns"
     fi

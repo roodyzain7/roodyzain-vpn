@@ -41,7 +41,12 @@ CERT_PEM="$HAPROXY_DIR/roodyzain.pem"
 # reloadcmd acme.sh saat renew cron: gabung crt+key ke .pem secara
 # ATOMIK + terjaga — cat langsung ke .pem mengosongkan .pem bila
 # crt/key hilang/kosong (HAProxy gagal start sesudah renew).
-CERT_RELOADCMD="[ -s $CERT_CRT ] && [ -s $CERT_KEY ] && cat $CERT_CRT $CERT_KEY > $CERT_PEM.tmp && chmod 600 $CERT_PEM.tmp && mv $CERT_PEM.tmp $CERT_PEM; timeout 60 systemctl reload haproxy || true"
+HY2_DIR_RELOAD="${RZ_HYSTERIA_DIR:-/etc/hysteria2}"
+# Sama seperti setup.sh/domain2 (audit 26 Des 2026): .pem atomik
+# mktemp + cert Hysteria2 ikut disegarkan saat renew, bukan hanya
+# HAProxy — reloadcmd lama menimpa punya setup.sh.
+CERT_RELOADCMD="tmp=\$(mktemp $HAPROXY_DIR/.rz-pem.XXXXXX) && cat $CERT_CRT $CERT_KEY > \"\$tmp\" && chmod 600 \"\$tmp\" && mv -f \"\$tmp\" $CERT_PEM; if [ -d $HY2_DIR_RELOAD ]; then tc=\$(mktemp $HY2_DIR_RELOAD/.rz-cer.XXXXXX); tk=\$(mktemp $HY2_DIR_RELOAD/.rz-key.XXXXXX); awk -v c=\"\$tc\" -v k=\"\$tk\" '/-----BEGIN CERTIFICATE-----/{f=c} /-----BEGIN .*PRIVATE KEY-----/{f=k} f{print > f}' $CERT_PEM; chmod 644 \"\$tc\"; chmod 600 \"\$tk\"; mv -f \"\$tc\" $HY2_DIR_RELOAD/fullchain.cer; mv -f \"\$tk\" $HY2_DIR_RELOAD/key.pem; timeout 120 systemctl restart hysteria2 >/dev/null 2>&1 || true; fi; timeout 60 systemctl reload haproxy || timeout 60 systemctl restart haproxy || true"
+
 ACME_SH="${RZ_ACME_SH:-/root/.acme.sh/acme.sh}"
 [ -x "$ACME_SH" ] || ACME_SH="$HOME/.acme.sh/acme.sh"
 RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"

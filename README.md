@@ -31,9 +31,14 @@ ARISCTUNNEL.
   password di `/etc/hysteria2/config.yaml`); menggantikan ZiVPN yang
   sudah dihapus
 - **UDP Custom** — port 7100/7200/7300/7400/7500/7600 via badvpn-udpgw
-- **SlowDNS** — dnstt-server 1FTunnel di UDP 53 + mux Xray
-  (VLESS/VMess/Trojan; domain HC `slow.<domain>`, domain 1FTunnel
-  `x1ft.<domain>` / `ns1ft.<domain>`, buat record NS ke VPS ini)
+- **SlowDNS** — binary gabungan ROODYZAIN pegang UDP 53: 1FTunnel
+  (VLESS/VMess/Trojan/SSH) + DNSTT DeemXray ke 127.0.0.1:5353 +
+  forward HC ke binary HC resmi loopback 127.0.0.1:5301; Surya
+  loopback 127.0.0.1:5302 **tidak dibundel** (fresh belum ada,
+  hanya di-preserve bila forward-nya sudah ada di unit lama).
+  Domain HC `slow.<domain>`, 1FTunnel `x1ft-<domain>` /
+  `ns1ft-<domain>` (buat record NS ke VPS ini); nameserver/pubkey
+  tetap saat reinstall, buffer UDP cap 416KB (sysctl 212992)
 - **Manajemen akun** — buat/perpanjang/hapus/cek akun per protokol, akun
   trial 60 menit, hapus expired otomatis (cron tiap 5 menit), limit IP
   (batas sesi SSH, ditegakkan autokill), kuota tercatat, backup/restore

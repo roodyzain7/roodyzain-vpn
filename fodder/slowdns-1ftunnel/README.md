@@ -12,19 +12,47 @@ memakai installer ini bila SlowDNS belum terpasang.
 ## Arsitektur
 
 ```
-HP --UDP 53--> slowdns-roodyzain (binary gabungan HC+1FTunnel+DNSTT)
-   |- domain HC (slow-...) -----> sslh 127.0.0.1:2222
-   |   (loopback HC slowdns Go 127.0.0.1:5301 juga dipasang)
+HP --UDP 53--> slowdns-roodyzain (binary gabungan kita, pegang UDP 53)
+   |- domain HC (slow-...) -----> -hc-forward 127.0.0.1:5301
+   |   (binary HC resmi loopback)
+   |- domain surya.* -----------> 127.0.0.1:5302 HANYA bila pasangan
+   |   forward itu sudah ada di unit lama (di-preserve installer);
+   |   binary Surya TIDAK dibundel — fresh TIDAK otomatis ada
    |- domain x1ft-<domain> -----> -xray-route -> WS-SlowDNS 10090/10091/10092
    |- domain dnstt.<domain> ----> Xray vless-dnstt 127.0.0.1:5353
    '- domain ns1ft-<domain> ----> sslh 127.0.0.1:2222 (SSH)
 
 sslh 127.0.0.1:2222: SSH -> Dropbear 127.0.0.1:2223,
-                     non-SSH -> Xray slowdns-mux 127.0.0.1:10089
+                     HTTP/WS (--http) -> HAProxy 127.0.0.1:80,
+                     lain -> Xray slowdns-mux 127.0.0.1:10089
 Xray: *-slowdns 10086/10087/10088, slowdns-mux 10089,
       *-ws-slowdns 10090/10091/10092 (tanpa PROXY), vless-dnstt 5353
       (dnsttSettings.domain disinkronkan installer/setnameserver)
 ```
+
+- Bila binary HC loopback tidak tersedia saat fresh install,
+  1FTunnel (+DNSTT bila inbound-nya ada) tetap dipasang; ringkasan
+  installer menyebut HC dan Surya **BELUM AKTIF** (bukan sukses
+  palsu). Verifikasi akhir hanya mengecek listen 5301/5302 bila
+  jalur itu diklaim aktif, plus front UDP 53 dan sslh `--http`.
+- Binary HC existing yang SHA-nya beda dari bundel **tidak ditimpa**
+  (identitas HC + keypair/pubkey dipertahankan); bundel HC hanya
+  dipasang bila binary belum ada.
+- Reinstall: unit lama di-backup (`*.bak-install-slowdns.*`),
+  pasangan `-dnstt-domain`/`-dnstt-forward` ekstra (termasuk Surya
+  5302), `-mtu`, dan bind/listen custom di-merge ke unit baru; flag
+  lama tak dikenal membuat installer berhenti keras tanpa menimpa
+  unit lama. Nameserver dan pubkey tidak berubah saat reinstall.
+- Buffer UDP wajib cap 416KB: installer memasang sysctl
+  `net.core.rmem/wmem max+default=212992` persisten di
+  `/etc/sysctl.d/zz-roodyzain-udp-buffer.conf` dan memverifikasi
+  nilai runtime, plus conntrack 262144
+  (`zz-roodyzain-conntrack.conf`) + NOTRACK UDP 53 dua arah; bila
+  NOTRACK tidak bisa dipersistensikan (tanpa netfilter-persistent),
+  installer memperingatkan keras bahwa aturan hilang sesudah reboot.
+- Pasang binary atomik: rakit ke tmp, verifikasi SHA-256, chmod 755,
+  backup binary lama, `mv`, verifikasi SHA sesudah mv; service yang
+  diubah di-restart eksplisit lalu diverifikasi aktif + listen.
 
 ## Placeholder di template service
 
@@ -54,12 +82,16 @@ Features [16] bisa memasang ulang tanpa repo lokal.
 - `slowdns-roodyzain` (binary gabungan pemegang UDP 53):
   `slowdns-roodyzain.b64.part00`–`part14` ->
   `/root/slowdns-1ftunnel/slowdns-roodyzain`.
-  SHA-256: `d51355e60cbafabf1556ffcc76c0da4c666bfb85604d7222e45118e49e437ab9`
+  SHA-256: `07d4106567b514897bb1da08c241523f81fbc067799417a368e5a40000304c8a`
   (GABUNG_SHA256 di install-slowdns-1ftunnel, diverifikasi installer).
 - Salin manual binary ke path tujuan tetap bisa (cadangan bila
-  bagian bundel tidak ada) — SHA-256 semuanya tetap diverifikasi,
-  binary yang tidak cocok ditolak. Keypair setengah ada tidak
-  ditimpa installer; server.key mode 600.
+  bagian bundel tidak ada) — SHA-256 front/1FTunnel tetap
+  diverifikasi dan yang tidak cocok ditolak; pengecualian HC:
+  binary HC existing beda SHA dipertahankan apa adanya (tidak
+  ditimpa bundel) supaya identitas HC/pubkey tidak berubah.
+  Binary Surya (loopback 127.0.0.1:5302) tidak dibundel sama
+  sekali. Keypair setengah ada tidak ditimpa installer;
+  server.key mode 600.
 - Keypair FRESH per VPS (jangan salin private key dari VPS lain):
   `dnstt-server -gen-key -privkey-file server.key -pubkey-file server.pub`
   untuk 1FTunnel, dan cara yang sama untuk slowdns HC (keypair terpisah).
@@ -71,7 +103,10 @@ Features [16] bisa memasang ulang tanpa repo lokal.
 1. `apt install sslh`; pindah Dropbear internal 127.0.0.1:2222 ->
    127.0.0.1:2223 (di `/etc/default/dropbear`, `DROPBEAR_EXTRA_ARGS`).
 2. sslh listen 127.0.0.1:2222: SSH -> 127.0.0.1:2223,
-   selain SSH -> 127.0.0.1:10089.
+   HTTP/WS (`--http`) -> 127.0.0.1:80, selain itu -> 127.0.0.1:10089.
+   Buffer UDP cap 416KB (sysctl rmem/wmem max+default=212992,
+   `zz-roodyzain-udp-buffer.conf`) + conntrack 262144 + NOTRACK
+   UDP 53 persisten (installer memasangnya; manual harus sama).
 3. Rangkai kedua binary dari bagian bundel + buat keypair fresh
    (lihat di atas).
 4. Salin kedua service dari folder ini ke
