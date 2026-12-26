@@ -38,7 +38,17 @@ ARISCTUNNEL.
   hanya di-preserve bila forward-nya sudah ada di unit lama).
   Domain HC `slow.<domain>`, 1FTunnel `x1ft-<domain>` /
   `ns1ft-<domain>` (buat record NS ke VPS ini); nameserver/pubkey
-  tetap saat reinstall, buffer UDP cap 416KB (sysctl 212992)
+  tetap saat reinstall, buffer UDP cap 416KB (sysctl 212992).
+  Output akun VLESS (terminal + Telegram) menampilkan seksi
+  DNSTT DeemXray (Nameserver, Type DNS CAA, MTU 1200, link
+  `dnstt://...qtype=CAA...`) hanya bila rantai lengkap: forward
+  5353 ada di unit, inbound `vless-dnstt` ada, dan client
+  terdaftar di inbound itu. Instalasi lama yang inbound-nya
+  hilang disisipkan permanen oleh `fix` /
+  `install-slowdns-1ftunnel` (client VLESS tersinkron, backup
+  config, rollback bila restart gagal) hanya bila binary Xray
+  lolos `xray run -test` — Xray resmi menolak transport `dnstt`,
+  DNSTT lalu dinyatakan BELUM AKTIF dan config tidak diubah
 - **Manajemen akun** — buat/perpanjang/hapus/cek akun per protokol, akun
   trial 60 menit, hapus expired otomatis (cron tiap 5 menit), limit IP
   (batas sesi SSH, ditegakkan autokill), kuota tercatat, backup/restore

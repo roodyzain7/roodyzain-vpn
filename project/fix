@@ -4,7 +4,10 @@
 # Memeriksa service inti (xray, haproxy, nginx, ssh, dropbear,
 # ws-stunnel, hysteria2, openvpn-server@server, badvpn-7100..7600),
 # sslh + loopback HC/Surya (hanya bila unitnya ada), plus SLOWDNS
-# (binary gabungan, UDP 53) dan UDP HC
+# (binary gabungan, UDP 53), DNSTT DeemXray (hanya bila forward
+# 5353 ada di unit: inbound vless-dnstt hilang/domain tidak sama
+# = OFF, disisipkan/disinkronkan permanen bila binary Xray lolos
+# `xray run -test`), dan UDP HC
 # (udp-custom, hanya bila binary/unitnya ada). Bila semuanya ON, tidak
 # melakukan apa-apa. Bila ada yang OFF, restart HANYA service yang
 # OFF itu lalu cek ulang. Satu-satunya config yang dibuat: config
@@ -28,6 +31,11 @@
 # Tidak ada Telegram/bot, tidak ada phone-home, tidak ada cek lisensi.
 
 RZ_XRAY_DIR="${RZ_XRAY_DIR:-/etc/xray}"
+# Config mengikuti RZ_XRAY_DIR bila tidak di-override sendiri,
+# supaya helper rzlib (rz_xray_has_tag/dll) membaca file yang sama
+# dengan yang diperbaiki fix ini.
+RZ_XRAY_CONFIG="${RZ_XRAY_CONFIG:-$RZ_XRAY_DIR/config.json}"
+export RZ_XRAY_CONFIG
 RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
     # shellcheck disable=SC1091
@@ -374,7 +382,7 @@ _wait_on() {
 # Perintah cek yang relevan bila service masih gagal setelah restart.
 _diag_cmd() {  # $1=nama service
     case "$1" in
-        xray)       printf '%s' "xray run -test -config /etc/xray/config.json" ;;
+        xray|dnstt-deemxray) printf '%s' "xray run -test -config /etc/xray/config.json" ;;
         nginx)      printf '%s' "nginx -t" ;;
         haproxy)    printf '%s' "haproxy -c -f /etc/haproxy/haproxy.cfg" ;;
         *)          printf '%s' "journalctl -u $1 -n 30" ;;
@@ -601,6 +609,92 @@ _repair_hysteria_default_pass() {
     FIXED=$((FIXED + 1)); FIXED_LIST="$FIXED_LIST hysteria-pass"
 }
 
+# DNSTT DeemXray mati senyap (kasus 233): unit slowdns-1ftunnel
+# meneruskan domain DNSTT ke 127.0.0.1:5353, tapi inbound
+# vless-dnstt hilang dari config Xray (atau dnsttSettings.domain
+# tidak sama dengan domain forward) — SLOWDNS tetap dilaporkan ON
+# padahal jalur DeemXray putus. Perbaikan permanen: sisipkan
+# inbound (client VLESS existing tersinkron, marker utuh) HANYA
+# bila config kandidat lolos `xray run -test` (binary custom;
+# Xray resmi menolak = config tidak disentuh, DNSTT dinyatakan
+# BELUM AKTIF jujur), backup config, restart xray, rollback dari
+# backup bila restart gagal. Domain tidak sama disinkronkan
+# dengan pola backup/validasi/rollback yang sama. Deterministik
+# tanpa unduhan, jadi boleh juga di mode --auto (pola UDP HC);
+# kegagalan yang sama tidak di-notifikasi berulang (anti-spam
+# _autofix_notify). Hanya jalan bila pasangan forward 5353 ada
+# di unit (DNSTT_BAD di Tahap 1) — server tanpa DNSTT tidak
+# dipaksa punya inbound-nya.
+_repair_dnstt_deemxray() {
+    [ "${DNSTT_BAD:-0}" -eq 1 ] || return 0
+    local cfg="${RZ_XRAY_CONFIG:-$RZ_XRAY_DIR/config.json}"
+    local bak="" rc bin="${RZ_XRAY_BIN:-/usr/local/bin/xray}"
+    if ! type rz_ensure_vless_dnstt_inbound >/dev/null 2>&1 \
+        || ! type rz_sync_dnstt_domain >/dev/null 2>&1; then
+        _report_line "DNSTT DeemXray" "MASIH GAGAL (rzlib lama — perbarui script dulu)" "$RED"
+        FAILED=$((FAILED + 1)); FAILED_LIST="$FAILED_LIST dnstt-deemxray"
+        return 0
+    fi
+    if type rz_xray_has_tag >/dev/null 2>&1 && rz_xray_has_tag "vless-dnstt"; then
+        # Inbound ada tapi dnsttSettings.domain beda dari forward.
+        bak="${cfg}.bak-dnstt-$(date +%Y%m%d%H%M%S 2>/dev/null || echo manual)"
+        [ -e "$bak" ] && bak="${bak}.$$"
+        cp -a "$cfg" "$bak" 2>/dev/null || bak=""
+        rz_sync_dnstt_domain "$DNSTT_DOMAIN_FIX" "$cfg"
+        rc=$?
+        if [ "$rc" = "1" ]; then
+            _report_line "DNSTT DeemXray" "FIXED (ON)" "$GREEN"
+            FIXED=$((FIXED + 1)); FIXED_LIST="$FIXED_LIST dnstt-deemxray"
+            return 0
+        fi
+        if [ "$rc" != "0" ] \
+            || { [ -x "$bin" ] && ! timeout 30 "$bin" run -test -config "$cfg" >/dev/null 2>&1; }; then
+            [ -n "$bak" ] && [ -f "$bak" ] && cp -a "$bak" "$cfg" 2>/dev/null
+            _report_line "DNSTT DeemXray" "BELUM AKTIF (sinkron dnsttSettings.domain gagal / xray run -test menolak — config dipulihkan)" "$YELLOW"
+            FAILED=$((FAILED + 1)); FAILED_LIST="$FAILED_LIST dnstt-deemxray"
+            return 0
+        fi
+    else
+        bak="$(rz_ensure_vless_dnstt_inbound "$DNSTT_DOMAIN_FIX" "$cfg")"
+        rc=$?
+        case "$rc" in
+            0) ;;  # tersisip + tervalidasi, backup di $bak
+            1)
+                _report_line "DNSTT DeemXray" "FIXED (ON)" "$GREEN"
+                FIXED=$((FIXED + 1)); FIXED_LIST="$FIXED_LIST dnstt-deemxray"
+                return 0
+                ;;
+            2)
+                _report_line "DNSTT DeemXray" "BELUM AKTIF (binary Xray tidak mendukung transport dnstt / xray run -test menolak — config tidak diubah)" "$YELLOW"
+                FAILED=$((FAILED + 1)); FAILED_LIST="$FAILED_LIST dnstt-deemxray"
+                return 0
+                ;;
+            *)
+                _report_line "DNSTT DeemXray" "MASIH GAGAL menyisipkan inbound vless-dnstt ke $cfg" "$RED"
+                FAILED=$((FAILED + 1)); FAILED_LIST="$FAILED_LIST dnstt-deemxray"
+                return 0
+                ;;
+        esac
+    fi
+    # Config berubah + tervalidasi: restart xray, rollback bila gagal.
+    if _unit_exists xray; then
+        if timeout 60 systemctl restart xray >/dev/null 2>&1 && _wait_on xray; then
+            _report_line "DNSTT DeemXray" "FIXED (vless-dnstt aktif + xray direstart)" "$GREEN"
+            FIXED=$((FIXED + 1)); FIXED_LIST="$FIXED_LIST dnstt-deemxray"
+        else
+            [ -n "$bak" ] && [ -f "$bak" ] && cp -a "$bak" "$cfg" 2>/dev/null
+            timeout 60 systemctl restart xray >/dev/null 2>&1 || true
+            _report_line "DNSTT DeemXray" "MASIH GAGAL (restart xray gagal — config dipulihkan dari backup)" "$RED"
+            echo "    Cek: $(_diag_cmd xray)"
+            FAILED=$((FAILED + 1)); FAILED_LIST="$FAILED_LIST dnstt-deemxray"
+        fi
+    else
+        _report_line "DNSTT DeemXray" "FIXED (inbound vless-dnstt disisipkan; unit xray tidak ada untuk direstart)" "$GREEN"
+        FIXED=$((FIXED + 1)); FIXED_LIST="$FIXED_LIST dnstt-deemxray"
+    fi
+    return 0
+}
+
 # --- Mode --auto: notifikasi Telegram anti-spam ---
 # Kirim SATU notifikasi bila ada perubahan dibanding kejadian terakhir
 # yang sudah dinotifikasi (disimpan di $AUTOFIX_STATE: daftar service
@@ -628,6 +722,7 @@ _autofix_notify() {
     off_line=""
     for s in $OFF_LIST; do off_line="${off_line:+$off_line, }$s"; done
     [ "$SLOWDNS_BAD" -eq 1 ] && off_line="${off_line:+$off_line, }SLOWDNS (UDP 53)"
+    [ "${DNSTT_BAD:-0}" -eq 1 ] && off_line="${off_line:+$off_line, }DNSTT DeemXray"
     [ "${UDP_CUSTOM_BAD:-0}" -eq 1 ] && off_line="${off_line:+$off_line, }UDP HC (udp-custom)"
     msg="$(printf '%s\n      AUTO-FIX\n%s' "$B" "$B")"
     msg="${msg}
@@ -731,6 +826,28 @@ else
     SLOWDNS_BAD=1
 fi
 
+# DNSTT DeemXray dicek terpisah dan hanya bila pasangan forward
+# 5353 ada di unit slowdns-1ftunnel (server tanpa DNSTT tidak
+# dilaporkan OFF). Forward ada tapi inbound vless-dnstt hilang /
+# dnsttSettings.domain beda = jalur mati senyap (kasus 233),
+# bukan ON. Perbaikannya di _repair_dnstt_deemxray (Tahap 3).
+DNSTT_BAD=0
+DNSTT_DOMAIN_FIX=""
+if type _rz_svc_pair_domain >/dev/null 2>&1; then
+    DNSTT_DOMAIN_FIX="$(_rz_svc_pair_domain 5353)"
+fi
+if [ -n "$DNSTT_DOMAIN_FIX" ]; then
+    if type rz_xray_has_tag >/dev/null 2>&1 && rz_xray_has_tag "vless-dnstt" \
+        && type _rz_dnstt_settings_domain >/dev/null 2>&1 \
+        && [ "$(_rz_dnstt_settings_domain)" = "$DNSTT_DOMAIN_FIX" ]; then
+        _report_line "DNSTT DeemXray" "ON" "$GREEN"
+        ON_COUNT=$((ON_COUNT + 1))
+    else
+        _report_line "DNSTT DeemXray" "OFF (forward 5353 ada, inbound vless-dnstt hilang/domain tidak sama)" "$RED"
+        DNSTT_BAD=1
+    fi
+fi
+
 # UDP HC dicek terpisah dan hanya bila terpasang (opsional).
 UDP_CUSTOM_BAD=0
 if _udpcustom_installed; then
@@ -743,10 +860,11 @@ if _udpcustom_installed; then
     fi
 fi
 
-# Jumlah OFF = service OFF + SLOWDNS/UDP HC bila bermasalah.
+# Jumlah OFF = service OFF + SLOWDNS/DNSTT/UDP HC bila bermasalah.
 OFF_COUNT=0
 for _s in $OFF_LIST; do OFF_COUNT=$((OFF_COUNT + 1)); done
 [ "$SLOWDNS_BAD" -eq 1 ] && OFF_COUNT=$((OFF_COUNT + 1))
+[ "$DNSTT_BAD" -eq 1 ] && OFF_COUNT=$((OFF_COUNT + 1))
 [ "$UDP_CUSTOM_BAD" -eq 1 ] && OFF_COUNT=$((OFF_COUNT + 1))
 
 # Ringkasan "ON: X | OFF: Y" + daftar yang OFF (bila ada).
@@ -757,6 +875,7 @@ _print_summary_counts() {
         echo -e "${RED}Yang OFF:${RESET}"
         for _s in $OFF_LIST; do echo "  - $_s"; done
         [ "$SLOWDNS_BAD" -eq 1 ] && echo "  - SLOWDNS (UDP 53)"
+        [ "$DNSTT_BAD" -eq 1 ] && echo "  - DNSTT DeemXray"
         [ "$UDP_CUSTOM_BAD" -eq 1 ] && echo "  - UDP HC (udp-custom)"
     fi
 }
@@ -775,7 +894,7 @@ fi
 # --- Tahap 2: semua ON -> lewati restart, tapi perbaikan config
 # (iptables Dropbear/cron renew/ws.service) tetap dijalankan di bawah.
 SEMUA_ON=0
-if [ -z "$OFF_LIST" ] && [ "$SLOWDNS_BAD" -eq 0 ] && [ "$UDP_CUSTOM_BAD" -eq 0 ]; then
+if [ -z "$OFF_LIST" ] && [ "$SLOWDNS_BAD" -eq 0 ] && [ "$DNSTT_BAD" -eq 0 ] && [ "$UDP_CUSTOM_BAD" -eq 0 ]; then
     SEMUA_ON=1
 fi
 
@@ -972,6 +1091,10 @@ if [ "$UDP_CUSTOM_BAD" -eq 1 ]; then
         fi
     fi
 fi
+
+# DNSTT DeemXray diperbaiki sesudah service/SLOWDNS (butuh xray
+# ON untuk restart verifikasi; sisip inbound tervalidasi dulu).
+_repair_dnstt_deemxray
 
 fi  # SEMUA_ON=0
 

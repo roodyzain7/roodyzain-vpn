@@ -18,7 +18,9 @@
 #      |   fresh install TIDAK otomatis punya Surya
 #      |- domain x1ft-<domain> -----> -xray-route -> WS-SlowDNS 10090/10091/10092 (tanpa PROXY)
 #      |- domain dnstt.<domain> ----> Xray vless-dnstt 127.0.0.1:5353
-#      |   (dnsttSettings.domain config Xray disinkronkan ke domain ini)
+#      |   (dnsttSettings.domain disinkronkan; inbound yang hilang
+#      |    di config lama disisipkan bila binary Xray lolos
+#      |    `xray run -test` — Xray resmi = DNSTT BELUM AKTIF)
 #      '- domain ns1ft-<domain> ----> sslh 127.0.0.1:2222 (SSH)
 #   Bila binary HC loopback tidak tersedia di fresh install, 1FTunnel
 #   (+DNSTT bila inbound-nya ada) TETAP dipasang; ringkasan akhir
@@ -936,14 +938,52 @@ fi
 [ -n "$_CFG_BAK" ] && rm -f "$_CFG_BAK"
 unset _CFG_BAK _rc_inbound
 
-# Inbound vless-dnstt bisa memang tidak ada: jalur fallback Xray
-# resmi di setup.sh mencabutnya (transport dnstt hanya dikenal
-# binary custom). DNSTT DeemXray lalu belum aktif, tapi HC/1FTunnel
-# tetap harus bisa dipasang — jangan gagalkan seluruh SlowDNS.
+# Inbound vless-dnstt bisa hilang di config lama (kasus 233:
+# forward 5353 di unit ada, inbound tidak ada, DNSTT mati senyap)
+# atau memang dicabut jalur fallback Xray resmi di setup.sh
+# (transport dnstt hanya dikenal binary custom). Coba sisipkan
+# permanen (client VLESS existing disinkron, marker utuh) —
+# helper menguji config kandidat dengan `xray run -test` SEBELUM
+# config live diganti, jadi Xray resmi menolak tanpa config
+# disentuh: DNSTT lalu dinyatakan BELUM AKTIF jujur, HC/1FTunnel
+# tetap dipasang, jangan gagalkan seluruh SlowDNS.
 DNSTT_AKTIF=1
 if ! grep -q '"tag"[[:space:]]*:[[:space:]]*"vless-dnstt"' "$XRAY_CONFIG" 2>/dev/null; then
-    DNSTT_AKTIF=0
-    echo -e "${YELLOW}Inbound vless-dnstt tidak ada di config Xray (Xray resmi?) — DNSTT DeemXray dilewati, HC/1FTunnel tetap dipasang.${RESET}"
+    echo "Inbound vless-dnstt tidak ada di config Xray — mencoba menyisipkan (validasi xray run -test dulu) ..."
+    if type rz_ensure_vless_dnstt_inbound >/dev/null 2>&1; then
+        _DNSTT_BAK="$(rz_ensure_vless_dnstt_inbound "$DNSTT_DOMAIN" "$XRAY_CONFIG")"
+        _rc_dnstt=$?
+        case "$_rc_dnstt" in
+            0)
+                if _rz_systemctl restart xray 2>/dev/null; then
+                    echo "  Inbound vless-dnstt disisipkan (client VLESS tersinkron, backup: $_DNSTT_BAK) + xray direstart."
+                else
+                    echo -e "${RED}GAGAL restart xray sesudah menyisipkan vless-dnstt — config dipulihkan dari backup.${RESET}"
+                    [ -n "$_DNSTT_BAK" ] && [ -f "$_DNSTT_BAK" ] \
+                        && cp -a "$_DNSTT_BAK" "$XRAY_CONFIG" 2>/dev/null
+                    if ! _rz_systemctl restart xray 2>/dev/null; then
+                        echo -e "${RED}GAGAL restart xray sesudah rollback config — cek: systemctl status xray --no-pager ; xray run -test -config $XRAY_CONFIG${RESET}"
+                        exit 1
+                    fi
+                    DNSTT_AKTIF=0
+                    echo -e "${YELLOW}DNSTT DeemXray BELUM AKTIF (restart xray gagal, config lama dipulihkan) — HC/1FTunnel tetap dipasang.${RESET}"
+                fi
+                ;;
+            1) echo "  Inbound vless-dnstt sudah ada." ;;
+            2)
+                DNSTT_AKTIF=0
+                echo -e "${YELLOW}DNSTT DeemXray BELUM AKTIF (binary Xray tidak mendukung transport dnstt / xray run -test menolak — config tidak diubah) — HC/1FTunnel tetap dipasang.${RESET}"
+                ;;
+            *)
+                DNSTT_AKTIF=0
+                echo -e "${YELLOW}DNSTT DeemXray BELUM AKTIF (gagal menyisipkan inbound vless-dnstt ke $XRAY_CONFIG) — HC/1FTunnel tetap dipasang.${RESET}"
+                ;;
+        esac
+        unset _DNSTT_BAK _rc_dnstt
+    else
+        DNSTT_AKTIF=0
+        echo -e "${YELLOW}DNSTT DeemXray BELUM AKTIF (rzlib lama tanpa rz_ensure_vless_dnstt_inbound — perbarui script dulu) — HC/1FTunnel tetap dipasang.${RESET}"
+    fi
 fi
 
 # Sinkron dnsttSettings.domain config Xray dengan domain DNSTT
@@ -1362,7 +1402,7 @@ fi
 if [ "$DNSTT_AKTIF" = "1" ]; then
     echo "  DNSTT DeemXray : $DNSTT_DOMAIN (VLESS, Type CAA, MTU 1200)"
 else
-    echo -e "  DNSTT DeemXray : ${YELLOW}BELUM AKTIF (inbound vless-dnstt tidak ada — binary Xray custom belum terpasang)${RESET}"
+    echo -e "  DNSTT DeemXray : ${YELLOW}BELUM AKTIF (inbound vless-dnstt tidak bisa dipasang — binary Xray tidak mendukung transport dnstt)${RESET}"
 fi
 echo "  Xray (Type 1F) : $X1FT_DOMAIN"
 echo "  SSH  (Type 1F) : $NS1FT_DOMAIN"

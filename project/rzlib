@@ -228,7 +228,7 @@ rz_slowdns_ip() {
     # IP publik dari A record domain utama (VPS NAT: hostname -I hanya
     # mengembalikan IP internal, mis. 10.3.0.x — klien butuh IP publik).
     local d ip
-    d="$(cat /etc/xray/domain 2>/dev/null | head -1)"
+    d="$(cat "$RZ_XRAY_DIR/domain" 2>/dev/null | head -1)"
     if [ -n "$d" ]; then
         ip="$(timeout 10 getent hosts "$d" 2>/dev/null | awk '{print $1}' | head -1)"
         [ -n "$ip" ] && { printf '%s' "$ip"; return; }
@@ -464,6 +464,237 @@ if rb < 0:
     sys.exit(1)
 sys.exit(0 if ('"%s"' % cid) in text[lb:rb] else 1)
 PYEOF
+}
+
+# _rz_dnstt_settings_domain — dnsttSettings.domain inbound
+# vless-dnstt di config Xray, kosong bila inbound/settings absen.
+_rz_dnstt_settings_domain() {
+    local cfg="${RZ_XRAY_CONFIG:-/etc/xray/config.json}"
+    [ -f "$cfg" ] || return 0
+    RZ_DNSTT_CFG="$cfg" python3 - <<'PYEOF'
+import os, re
+try:
+    text = open(os.environ["RZ_DNSTT_CFG"]).read()
+except OSError:
+    raise SystemExit(0)
+m = re.search(r'"tag"\s*:\s*"vless-dnstt"', text)
+if not m:
+    raise SystemExit(0)
+m2 = re.search(r'"tag"\s*:\s*"', text[m.end():])
+seg = text[m.start():m.end() + m2.start()] if m2 else text[m.start():]
+ms = re.search(r'"dnsttSettings"\s*:\s*\{[^}]*?"domain"\s*:\s*"([^"]*)"', seg, re.S)
+print(ms.group(1) if ms else "", end="")
+PYEOF
+}
+
+# rz_slowdns_dnstt_siap <cred> — gerbang jujur output DNSTT
+# DeemXray (VLESS saja, samakan panel): cetak domain DNSTT dan
+# return 0 HANYA bila rantai lengkap — pasangan forward 5353 ada
+# di unit slowdns-1ftunnel (domain dari pasangan unit itu, BUKAN
+# fallback file dnstt-domain yang bisa basi), inbound vless-dnstt
+# ada di config, client <cred> terdaftar di inbound itu, dan
+# dnsttSettings.domain sama dengan domain forward (beda = query
+# DeemXray ditolak Xray diam-diam). Selain itu diam, return 1 —
+# output akun tidak boleh menjanjikan jalur yang mati (kasus 233:
+# forward 5353 ada, inbound hilang, jalur mati senyap).
+rz_slowdns_dnstt_siap() {
+    local cred="$1" d
+    [ -n "$cred" ] || return 1
+    d="$(_rz_svc_pair_domain 5353)"
+    [ -n "$d" ] || return 1
+    rz_xray_has_tag "vless-dnstt" || return 1
+    rz_xray_has_client "vless-dnstt" "$cred" || return 1
+    [ "$(_rz_dnstt_settings_domain)" = "$d" ] || return 1
+    printf '%s' "$d"
+}
+
+# rz_ensure_vless_dnstt_inbound <domain> [config] — sisipkan
+# inbound vless-dnstt (127.0.0.1:5353, transport dnstt/udp,
+# sniffing sama template fodder/xray/xray.json) ke config yang
+# inbound-nya hilang (instalasi lama seperti 233: forward 5353
+# di unit ada, inbound tidak ada). Client disinkron dari SEMUA
+# inbound VLESS existing (id+email, dedup per id, UUID nol
+# dibuang, flow dibuang — bukan Vision), marker // __RZ_CLIENTS__
+# dipertahankan, config TIDAK ditulis ulang json.dumps — hanya
+# blok inbound baru yang disisipkan tekstual di akhir array
+# inbounds. Config kandidat diuji `xray run -test` SEBELUM
+# menggantikan config live: binary Xray resmi menolak transport
+# dnstt = config live tidak disentuh sama sekali. Sukses: config
+# lama di-backup ke <config>.bak-dnstt-<timestamp> (path-nya
+# dicetak ke stdout untuk rollback pemanggil bila restart gagal),
+# lalu kandidat dipasang atomik. Return: 0 = disisipkan,
+# 1 = inbound sudah ada, 2 = binary Xray tidak ada / menolak
+# config kandidat (DNSTT belum aktif, jangan paksa),
+# 3 = domain/config tidak valid atau gagal sisip.
+rz_ensure_vless_dnstt_inbound() {
+    local domain="$1" cfg="${2:-$RZ_XRAY_CONFIG}" rc
+    [ -n "$domain" ] && [ -f "$cfg" ] || return 3
+    local RZ_XRAY_CONFIG="$cfg"
+    _rz_cfg_lock || return 3
+    RZ_DNSTT_ENSURE_DOMAIN="$domain" RZ_DNSTT_ENSURE_CFG="$cfg" python3 - <<'PYEOF'
+import json, os, re, shutil, subprocess, sys, tempfile, time
+cfg = os.environ["RZ_DNSTT_ENSURE_CFG"]
+domain = os.environ["RZ_DNSTT_ENSURE_DOMAIN"]
+if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+", domain):
+    print("rz_ensure_vless_dnstt_inbound: domain tidak valid: %s" % domain, file=sys.stderr)
+    sys.exit(3)
+try:
+    text = open(cfg).read()
+except OSError as e:
+    print("rz_ensure_vless_dnstt_inbound: config tidak terbaca: %s" % e, file=sys.stderr)
+    sys.exit(3)
+marker = "// __RZ_CLIENTS__"
+stripped = "\n".join(
+    ln for ln in text.replace(marker, "").splitlines()
+    if not ln.strip().startswith("//") and not ln.strip().startswith("###"))
+try:
+    data = json.loads(stripped)
+except ValueError as e:
+    print("rz_ensure_vless_dnstt_inbound: config bukan JSON valid: %s" % e, file=sys.stderr)
+    sys.exit(3)
+inbounds = data.get("inbounds") if isinstance(data, dict) else None
+if not isinstance(inbounds, list):
+    print("rz_ensure_vless_dnstt_inbound: array inbounds tidak ditemukan", file=sys.stderr)
+    sys.exit(3)
+if any(isinstance(ib, dict) and ib.get("tag") == "vless-dnstt" for ib in inbounds):
+    sys.exit(1)
+# Sinkron client VLESS existing (semua inbound vless lain).
+clients, seen = [], set()
+for ib in inbounds:
+    if not isinstance(ib, dict) or ib.get("protocol") != "vless":
+        continue
+    for c in (ib.get("settings") or {}).get("clients") or []:
+        if not isinstance(c, dict):
+            continue
+        cid = c.get("id")
+        if not isinstance(cid, str) or not cid or cid in seen:
+            continue
+        if cid == "00000000-0000-0000-0000-000000000000":
+            continue  # kredensial publik template, jangan disebar
+        seen.add(cid)
+        nc = {"id": cid}
+        if isinstance(c.get("email"), str) and c["email"]:
+            nc["email"] = c["email"]
+        if isinstance(c.get("level"), int):
+            nc["level"] = c["level"]
+        clients.append(nc)
+if clients:
+    client_lines = ",\n".join(
+        "          " + json.dumps(c, ensure_ascii=False) for c in clients)
+    clients_block = client_lines + "\n          " + marker
+else:
+    clients_block = "          " + marker
+block = (
+    '    {\n'
+    '      "tag": "vless-dnstt",\n'
+    '      "listen": "127.0.0.1",\n'
+    '      "port": 5353,\n'
+    '      "protocol": "vless",\n'
+    '      "settings": {\n'
+    '        "decryption": "none",\n'
+    '        "clients": [\n'
+    + clients_block + '\n'
+    '        ]\n'
+    '      },\n'
+    '      "streamSettings": {\n'
+    '        "network": "dnstt",\n'
+    '        "dnsttSettings": {\n'
+    '          "domain": ' + json.dumps(domain) + ',\n'
+    '          "transport": "udp"\n'
+    '        }\n'
+    '      },\n'
+    '      "sniffing": {\n'
+    '        "enabled": true,\n'
+    '        "destOverride": [\n'
+    '          "http",\n'
+    '          "tls"\n'
+    '        ]\n'
+    '      }\n'
+    '    }')
+# Akhir array inbounds (kurung siku pasangan, hormati string +
+# komentar //): sisip blok di sana, pola marker tekstual utuh.
+mi = text.find('"inbounds"')
+lb = text.find("[", mi) if mi >= 0 else -1
+if lb < 0:
+    print("rz_ensure_vless_dnstt_inbound: array inbounds tidak ditemukan", file=sys.stderr)
+    sys.exit(3)
+depth = 0; in_str = False; esc = False; rb = -1; i = lb
+while i < len(text):
+    ch = text[i]
+    if in_str:
+        if esc: esc = False
+        elif ch == "\\": esc = True
+        elif ch == '"': in_str = False
+        i += 1; continue
+    if ch == '"':
+        in_str = True
+    elif ch == "/" and text[i + 1:i + 2] == "/":
+        nl = text.find("\n", i)
+        i = len(text) if nl < 0 else nl
+        continue
+    elif ch == "[":
+        depth += 1
+    elif ch == "]":
+        depth -= 1
+        if depth == 0:
+            rb = i; break
+    i += 1
+if rb < 0:
+    print("rz_ensure_vless_dnstt_inbound: akhir array inbounds tidak ditemukan", file=sys.stderr)
+    sys.exit(3)
+head = text[:rb].rstrip()
+sep = "" if head.endswith("[") or head.endswith(",") else ","
+new = head + sep + "\n" + block + "\n  " + text[rb:]
+stripped_new = "\n".join(
+    ln for ln in new.replace(marker, "").splitlines()
+    if not ln.strip().startswith("//") and not ln.strip().startswith("###"))
+try:
+    json.loads(stripped_new)
+except ValueError as e:
+    print("rz_ensure_vless_dnstt_inbound: hasil sisip bukan JSON valid: %s" % e, file=sys.stderr)
+    sys.exit(3)
+# Tes config kandidat dengan binary Xray SEBELUM config live
+# diganti — transport dnstt hanya dikenal binary custom; Xray
+# resmi menolak di sini dan config live tidak disentuh.
+xray_bin = os.environ.get("RZ_XRAY_BIN") or "/usr/local/bin/xray"
+if not os.access(xray_bin, os.X_OK):
+    print("rz_ensure_vless_dnstt_inbound: binary Xray tidak ditemukan/tidak executable: %s" % xray_bin, file=sys.stderr)
+    sys.exit(2)
+cfg_dir = os.path.dirname(cfg) or "."
+fd, cand = tempfile.mkstemp(dir=cfg_dir, prefix=".rz-dnstt-cfg-")
+try:
+    with os.fdopen(fd, "w") as f:
+        f.write(new)
+    os.chmod(cand, os.stat(cfg).st_mode & 0o7777)
+    try:
+        r = subprocess.run([xray_bin, "run", "-test", "-config", cand],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print("rz_ensure_vless_dnstt_inbound: 'xray run -test' gagal jalan: %s" % e, file=sys.stderr)
+        sys.exit(2)
+    if r.returncode != 0:
+        tail = r.stdout.decode("utf-8", "replace").strip().splitlines()[-3:]
+        print("rz_ensure_vless_dnstt_inbound: binary Xray menolak config "
+              "vless-dnstt (transport dnstt tidak didukung?): %s"
+              % " | ".join(tail), file=sys.stderr)
+        sys.exit(2)
+    backup = "%s.bak-dnstt-%s" % (cfg, time.strftime("%Y%m%d%H%M%S"))
+    if os.path.exists(backup):
+        backup = "%s.%d" % (backup, os.getpid())
+    shutil.copy2(cfg, backup)
+    os.replace(cand, cfg)
+    cand = None
+    print(backup)
+finally:
+    if cand:
+        try: os.unlink(cand)
+        except OSError: pass
+sys.exit(0)
+PYEOF
+    rc=$?
+    _rz_cfg_unlock
+    return $rc
 }
 
 # Cetak domain server (isi /etc/xray/domain; fallback hostname bila belum ada).
@@ -1251,18 +1482,28 @@ rz_link_slowdns() {
     esac
 }
 
-# rz_slowdns_dnstt_link <user> <uuid> <addr> <hc-domain>
-# Link dnstt:// VLESS (HC) — sama seperti sg1 (skema dnstt://, port 53).
+# rz_slowdns_dnstt_link <user> <uuid> <addr> <domain> [qtype]
+# Link dnstt:// VLESS — sama seperti sg1 (skema dnstt://, port 53).
+# qtype bawaan NULL (jalur HC); DNSTT DeemXray memakai CAA.
 rz_slowdns_dnstt_link() {
-    local user="$1" uuid="$2" addr="$3" hc_domain="$4"
-    printf 'dnstt://%s@%s:53?protocol=vless&domain=%s&dns=1.1.1.1%%3A53&qtype=NULL&transport=udp&utls=none#%s-DNSTT\n' "$uuid" "$addr" "$hc_domain" "$user"
+    local user="$1" uuid="$2" addr="$3" hc_domain="$4" qtype="${5:-NULL}"
+    printf 'dnstt://%s@%s:53?protocol=vless&domain=%s&dns=1.1.1.1%%3A53&qtype=%s&transport=udp&utls=none#%s-DNSTT\n' "$uuid" "$addr" "$hc_domain" "$qtype" "$user"
+}
+
+# rz_dnstt_deemxray_link <user> <uuid> <ip> <dnstt-domain> — link
+# DNSTT DeemXray VLESS saja, format samakan panel (Type DNS CAA,
+# MTU 1200 di baris seksi, bukan di link).
+rz_dnstt_deemxray_link() {
+    rz_slowdns_dnstt_link "$1" "$2" "$3" "$4" "CAA"
 }
 
 # rz_show_slowdns <proto> <user> <cred> — seksi SlowDNS (HC + Surya
-# + 1FTunnel) untuk blok terminal CEK AKUN, sama seperti sg1
-# (slowdns_client_block + blok VLESS). Tampil hanya bila akun
-# terdaftar di inbound slowdns yang sesuai; diam bila SlowDNS belum
-# terpasang (tidak ada key).
+# + DNSTT DeemXray + 1FTunnel) untuk blok terminal CEK AKUN, sama
+# seperti sg1 (slowdns_client_block + blok VLESS). HC/Surya/1FTunnel
+# tampil hanya bila akun terdaftar di inbound *-slowdns; DNSTT
+# DeemXray (VLESS saja, samakan panel) gerbangnya sendiri
+# (rz_slowdns_dnstt_siap) supaya akun yang hanya ada di
+# vless-dnstt tetap tampil dan jalur mati tidak dijanjikan.
 # HC (Type NULL) untuk VLESS/VMess/Trojan (SSH di fungsi SSH):
 # VLESS TCP 443 lewat mux dokodemo-door 10089; VMess/Trojan WS
 # non-TLS port 80 path /vmess|/trojan lewat sslh --http
@@ -1270,14 +1511,14 @@ rz_slowdns_dnstt_link() {
 # protokol; terbukti live noob 25 Des 2026). Link DNSTT hanya VLESS.
 rz_show_slowdns() {
     local proto="$1" user="$2" cred="$3"
-    local tag hc_domain x1ft_domain surya_domain hc_key ft_key surya_key addr link_addr
+    local tag hc_domain x1ft_domain surya_domain dnstt_domain hc_key ft_key surya_key addr link_addr slowdns_ok=0
     case "$proto" in
         vless) tag="vless-slowdns" ;;
         vmess) tag="vmess-slowdns" ;;
         trojan) tag="trojan-slowdns" ;;
         *) return 0 ;;
     esac
-    rz_xray_has_client "$tag" "$cred" || return 0
+    rz_xray_has_client "$tag" "$cred" && slowdns_ok=1
     addr="$(rz_slowdns_ip)"
     [ -n "$addr" ] || addr="$(rz_domain)"
     # Alamat di LINK pakai domain (seperti sg1) supaya aplikasi klien
@@ -1289,7 +1530,7 @@ rz_show_slowdns() {
     if [ -f "$RZ_SLOWDNS_HC_PUBKEY_FILE" ]; then
         hc_key="$(cat "$RZ_SLOWDNS_HC_PUBKEY_FILE" 2>/dev/null)"
         hc_domain="$(rz_slowdns_hc_domain)"
-        if [ -n "$hc_key" ] && [ -n "$hc_domain" ] && rz_slowdns_hc_siap; then
+        if [ "$slowdns_ok" = "1" ] && [ -n "$hc_key" ] && [ -n "$hc_domain" ] && rz_slowdns_hc_siap; then
             rz_divider
             rz_section "SLOWDNS (DNS TUNNEL)"
             rz_kv "  Nameserver  : " "$hc_domain"
@@ -1315,7 +1556,7 @@ rz_show_slowdns() {
     if [ -f "$RZ_SLOWDNS_SURYA_PUBKEY_FILE" ]; then
         surya_key="$(cat "$RZ_SLOWDNS_SURYA_PUBKEY_FILE" 2>/dev/null)"
         surya_domain="$(rz_slowdns_surya_domain)"
-        if [ -n "$surya_key" ] && [ -n "$surya_domain" ] && rz_slowdns_surya_siap; then
+        if [ "$slowdns_ok" = "1" ] && [ -n "$surya_key" ] && [ -n "$surya_domain" ] && rz_slowdns_surya_siap; then
             rz_divider
             rz_section "SLOWDNS SURYA"
             rz_kv "  Nameserver  : " "$surya_domain"
@@ -1334,6 +1575,23 @@ rz_show_slowdns() {
             fi
         fi
     fi
+    # DNSTT DeemXray: VLESS saja (VMess/Trojan ditolak import
+    # DeemXray), format samakan panel — Nameserver, Type DNS CAA,
+    # MTU 1200, link dnstt:// qtype=CAA. Gerbang rantai lengkap
+    # di rz_slowdns_dnstt_siap (forward 5353 + inbound + client).
+    if [ "$proto" = "vless" ]; then
+        dnstt_domain="$(rz_slowdns_dnstt_siap "$cred")"
+        if [ -n "$dnstt_domain" ]; then
+            rz_divider
+            rz_section "DNSTT DEEMXRAY"
+            rz_kv "  Nameserver  : " "$dnstt_domain"
+            rz_kv "  DNS Server  : " "$addr"
+            rz_kv "  Type DNS    : " "CAA"
+            rz_kv "  MTU         : " "1200"
+            rz_kv "  VLESS DNSTT : " "$(rz_dnstt_deemxray_link "$user" "$cred" "$addr" "$dnstt_domain")"
+        fi
+    fi
+    [ "$slowdns_ok" = "1" ] || return 0
     [ -f "$RZ_SLOWDNS_1FT_PUBKEY_FILE" ] || return 0
     ft_key="$(cat "$RZ_SLOWDNS_1FT_PUBKEY_FILE" 2>/dev/null)"
     [ -n "$ft_key" ] || return 0
@@ -1414,21 +1672,24 @@ rz_ssh_slowdns_block() {
 }
 
 # rz_tg_slowdns <proto> <user> <cred> — seksi SlowDNS (HC + Surya
-# + 1FTunnel) untuk pesan Telegram (gaya ◇, link dibungkus <code>),
-# isi sama seperti terminal. Dipanggil dari rz_tg_format_xray.
+# + DNSTT DeemXray + 1FTunnel) untuk pesan Telegram (gaya ◇, link
+# dibungkus <code>), isi sama seperti terminal. Dipanggil dari
+# rz_tg_format_xray. HC/Surya/1FTunnel butuh client di inbound
+# *-slowdns; DNSTT DeemXray (VLESS saja) gerbangnya sendiri
+# (rz_slowdns_dnstt_siap).
 # HC (Type NULL) semua protokol Xray: VLESS TCP 443 + link DNSTT
 # (DNSTT hanya VLESS); VMess/Trojan WS 80 /vmess|/trojan lewat
 # sslh --http 127.0.0.1:80 -> HAProxy 80.
 rz_tg_slowdns() {
     local proto="$1" user="$2" cred="$3"
-    local B="$RZ_TG_BORDER" pname tag hc_domain x1ft_domain surya_domain hc_key ft_key surya_key addr link_addr
+    local B="$RZ_TG_BORDER" pname tag hc_domain x1ft_domain surya_domain dnstt_domain hc_key ft_key surya_key addr link_addr slowdns_ok=0
     case "$proto" in
         vless) tag="vless-slowdns"; pname="VLESS" ;;
         vmess) tag="vmess-slowdns"; pname="VMESS" ;;
         trojan) tag="trojan-slowdns"; pname="TROJAN" ;;
         *) return 0 ;;
     esac
-    rz_xray_has_client "$tag" "$cred" || return 0
+    rz_xray_has_client "$tag" "$cred" && slowdns_ok=1
     addr="$(rz_slowdns_ip)"
     [ -n "$addr" ] || addr="$(rz_domain)"
     # Alamat di LINK pakai domain (seperti sg1). "DNS Server" dan DNSTT tetap IP.
@@ -1438,7 +1699,7 @@ rz_tg_slowdns() {
     if [ -f "$RZ_SLOWDNS_HC_PUBKEY_FILE" ]; then
         hc_key="$(cat "$RZ_SLOWDNS_HC_PUBKEY_FILE" 2>/dev/null)"
         hc_domain="$(rz_slowdns_hc_domain)"
-        if [ -n "$hc_key" ] && [ -n "$hc_domain" ] && rz_slowdns_hc_siap; then
+        if [ "$slowdns_ok" = "1" ] && [ -n "$hc_key" ] && [ -n "$hc_domain" ] && rz_slowdns_hc_siap; then
             printf '%s\n SLOWDNS (DNS TUNNEL)\n%s\n' "$B" "$B"
             printf 'Nameserver : %s\n' "$hc_domain"
             printf 'DNS Server : %s\n' "$addr"
@@ -1456,7 +1717,7 @@ rz_tg_slowdns() {
     if [ -f "$RZ_SLOWDNS_SURYA_PUBKEY_FILE" ]; then
         surya_key="$(cat "$RZ_SLOWDNS_SURYA_PUBKEY_FILE" 2>/dev/null)"
         surya_domain="$(rz_slowdns_surya_domain)"
-        if [ -n "$surya_key" ] && [ -n "$surya_domain" ] && rz_slowdns_surya_siap; then
+        if [ "$slowdns_ok" = "1" ] && [ -n "$surya_key" ] && [ -n "$surya_domain" ] && rz_slowdns_surya_siap; then
             printf '%s\n SLOWDNS SURYA\n%s\n' "$B" "$B"
             printf 'Nameserver : %s\n' "$surya_domain"
             printf 'DNS Server : %s\n' "$addr"
@@ -1466,6 +1727,21 @@ rz_tg_slowdns() {
             printf '%s\n %s SURYA\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "$(rz_link_slowdns "$proto" "$user" "$cred" "$link_addr" surya)")"
         fi
     fi
+    # DNSTT DeemXray: VLESS saja, format samakan panel (Type DNS
+    # CAA, MTU 1200, link dnstt:// qtype=CAA), gerbang rantai
+    # lengkap di rz_slowdns_dnstt_siap.
+    if [ "$proto" = "vless" ]; then
+        dnstt_domain="$(rz_slowdns_dnstt_siap "$cred")"
+        if [ -n "$dnstt_domain" ]; then
+            printf '%s\n DNSTT DEEMXRAY\n%s\n' "$B" "$B"
+            printf 'Nameserver : %s\n' "$dnstt_domain"
+            printf 'DNS Server : %s\n' "$addr"
+            printf 'Type DNS   : CAA\n'
+            printf 'MTU        : 1200\n'
+            printf '%s\n %s DNSTT\n%s\n%s\n' "$B" "$pname" "$B" "$(rz_tg_code "$(rz_dnstt_deemxray_link "$user" "$cred" "$addr" "$dnstt_domain")")"
+        fi
+    fi
+    [ "$slowdns_ok" = "1" ] || return 0
     [ -f "$RZ_SLOWDNS_1FT_PUBKEY_FILE" ] || return 0
     ft_key="$(cat "$RZ_SLOWDNS_1FT_PUBKEY_FILE" 2>/dev/null)"
     [ -n "$ft_key" ] || return 0

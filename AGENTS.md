@@ -850,3 +850,34 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   (path apply-panel-routing.py + bentuk blok routing panel asli
   belum terbukti di server panel; pencarian script dibatasi
   folder panel yang masuk akal + override RZ_PANEL_ROUTING_SCRIPT).
+- DNSTT DeemXray hilang di output terminal + inbound hilang di
+  instalasi lama (27 Des 2026, BELUM push/live — menunggu perintah
+  pemilik): rz_show_slowdns/rz_tg_slowdns (rzlib) kini punya seksi
+  DNSTT DEEMXRAY VLESS saja, format samakan panel (Nameserver,
+  DNS Server, Type DNS CAA, MTU 1200, link dnstt:// qtype=CAA).
+  Gerbang jujur rz_slowdns_dnstt_siap: pasangan forward 5353 di
+  unit (domain dari pasangan itu, BUKAN fallback file
+  dnstt-domain yang bisa basi) + inbound vless-dnstt ada + client
+  terdaftar di inbound itu + dnsttSettings.domain sama dengan
+  domain forward. HC/Surya/1FTunnel tetap butuh client di inbound
+  *-slowdns (slowdns_ok), DNSTT gerbangnya sendiri. Helper
+  rz_ensure_vless_dnstt_inbound (rzlib): sisip inbound
+  vless-dnstt 127.0.0.1:5353 tekstual di akhir array inbounds
+  (config tidak ditulis ulang json.dumps, marker
+  // __RZ_CLIENTS__ utuh), client disinkron dari semua inbound
+  VLESS existing (id+email+level, dedup, UUID nol + flow
+  dibuang), config kandidat diuji `xray run -test` SEBELUM
+  menggantikan config live — Xray resmi menolak transport dnstt
+  = config tidak disentuh, return 2, DNSTT dinyatakan BELUM
+  AKTIF. Sukses: backup <config>.bak-dnstt-<timestamp> (path
+  dicetak untuk rollback pemanggil) + pasang atomik.
+  install-slowdns-1ftunnel mencoba sisip ini sebelum menyatakan
+  DNSTT BELUM AKTIF (restart gagal = rollback backup). `fix`
+  memeriksa DNSTT hanya bila forward 5353 ada (inbound hilang /
+  domain beda = OFF, termasuk --check), memperbaikinya di Tahap 3
+  termasuk mode --auto (deterministik, anti-spam notifikasi),
+  sinkron dnsttSettings.domain bila inbound ada tapi beda.
+  setup.sh tidak disentuh. Teruji mock lokal (lihat laporan
+  tugas): output tampil/hilang sesuai gerbang, sisip inbound +
+  idempoten + binary menolak, fix + installer mode tes.
+  Belum teruji di VPS/HP — DNSTT connect dari HP tetap penentu.
