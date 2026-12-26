@@ -111,7 +111,7 @@ DNSTT_SHA256="${RZ_DNSTT_SHA256:-f23b4453a07c128f130e3a01ad01bf63b172897ffa72f9d
 SLOWDNS_SHA256="${RZ_SLOWDNS_SHA256:-4a455c89e219cc7d045beaf425f3870a023056bbe593aeb9be55f2f2948f98b7}"
 # SHA-256 binary gabungan slowdns-roodyzain (terbukti live noob lama,
 # DNSTT DeemXray connect 21 Des 2026).
-GABUNG_SHA256="${RZ_GABUNG_SHA256:-07d4106567b514897bb1da08c241523f81fbc067799417a368e5a40000304c8a}"
+GABUNG_SHA256="${RZ_GABUNG_SHA256:-7b1ab4d6dbe1dbe1b9b3263b87d141ad0dafea6f0b400f9c158abf245a495ee8}"
 
 RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
