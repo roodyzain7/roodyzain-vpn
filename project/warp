@@ -31,6 +31,55 @@ if ! type rz_header >/dev/null 2>&1; then
 fi
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+# Lock instalasi (audit 26 Des 2026): alat pengubah service/config
+# tidak boleh jalan bersamaan dengan setup.sh/alat sejenis — dulu
+# hanya menu.sh + cron yang mengecek, jadi alat ini bisa me-restart
+# haproxy/nginx di tengah acme standalone setup.sh atau menimpa
+# file di tengah instalasi. Lock dipegang selama alat jalan (fd
+# CLOEXEC). Pengecualian: RZ_LOCK_HELD=1 (dipanggil setup.sh) dan
+# holder-nya leluhur proses ini (wrapper flock cron).
+RZ_LOCK_SUDAH=0
+_rz_lock_holder_leluhur() {
+    local lock="$1" inode pid ppid hops=0 stat_line
+    inode="$(stat -c %i "$lock" 2>/dev/null)" || return 1
+    [ -n "$inode" ] || return 1
+    pid="$(awk -v ino=":$inode" '$2 == "FLOCK" && $6 ~ (ino "$") { print $5; exit }' /proc/locks 2>/dev/null)"
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$pid" = "$$" ] && return 0
+    ppid="$$"
+    while [ "$ppid" -gt 1 ] && [ "$hops" -lt 32 ]; do
+        stat_line="$(cat "/proc/$ppid/stat" 2>/dev/null)" || return 1
+        stat_line="${stat_line##*) }"
+        # shellcheck disable=SC2086
+        set -- $stat_line
+        ppid="${2:-}"
+        case "$ppid" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$ppid" = "$pid" ] && return 0
+        hops=$((hops + 1))
+    done
+    return 1
+}
+_rz_lock_install() {
+    [ "${RZ_LOCK_SUDAH:-0}" = "1" ] && return 0
+    [ "${RZ_LOCK_HELD:-0}" = "1" ] && { RZ_LOCK_SUDAH=1; return 0; }
+    command -v flock >/dev/null 2>&1 || return 0
+    local _lock="${RZ_INSTALL_LOCK:-/var/lock/roodyzain-install.lock}"
+    [ -e "$_lock" ] || return 0
+    ( exec {RZ_LOCK_FD}>>"$_lock" ) 2>/dev/null || return 0
+    exec {RZ_LOCK_FD}>>"$_lock"
+    if flock -n "$RZ_LOCK_FD"; then
+        RZ_LOCK_SUDAH=1
+        return 0
+    fi
+    if _rz_lock_holder_leluhur "$_lock"; then
+        exec {RZ_LOCK_FD}>&-
+        RZ_LOCK_SUDAH=1
+        return 0
+    fi
+    exec {RZ_LOCK_FD}>&-
+    return 1
+}
+
 
 RZ_WARP_DIR="${RZ_WARP_DIR:-/etc/xray/warp}"
 RZ_XRAY_CONFIG="${RZ_XRAY_CONFIG:-/etc/xray/config.json}"
@@ -84,22 +133,44 @@ warp_install_wgcf() {
 warp_register() {
     warp_install_wgcf || return 1
     mkdir -p "$RZ_WARP_DIR" && chmod 700 "$RZ_WARP_DIR"
+    # --force: akun lama dicadangkan dulu, bukan dihapus (audit
+    # 26 Des 2026: daftar ulang gagal jaringan = akun lama hilang
+    # padahal config Xray masih memakai secretKey-nya, WARP mati
+    # total sampai pendaftaran berhasil). Gagal = pulihkan.
+    local bak_dir=""
     if [ "$1" = "--force" ]; then
-        rm -f "$RZ_WARP_DIR/wgcf-account.toml" "$RZ_WARP_DIR/wgcf-profile.conf"
+        bak_dir="$(mktemp -d "$RZ_WARP_DIR/.rz-warp-bak.XXXXXX" 2>/dev/null || echo "")"
+        if [ -n "$bak_dir" ]; then
+            chmod 700 "$bak_dir" 2>/dev/null || true
+            [ -f "$RZ_WARP_DIR/wgcf-account.toml" ] && mv "$RZ_WARP_DIR/wgcf-account.toml" "$bak_dir/" 2>/dev/null
+            [ -f "$RZ_WARP_DIR/wgcf-profile.conf" ] && mv "$RZ_WARP_DIR/wgcf-profile.conf" "$bak_dir/" 2>/dev/null
+        else
+            rm -f "$RZ_WARP_DIR/wgcf-account.toml" "$RZ_WARP_DIR/wgcf-profile.conf"
+        fi
     fi
-    if [ ! -f "$RZ_WARP_DIR/wgcf-account.toml" ]; then
+    _warp_pulihkan() {
+        [ -n "$bak_dir" ] || return 0
+        [ -f "$bak_dir/wgcf-account.toml" ] && mv -f "$bak_dir/wgcf-account.toml" "$RZ_WARP_DIR/" 2>/dev/null
+        [ -f "$bak_dir/wgcf-profile.conf" ] && mv -f "$bak_dir/wgcf-profile.conf" "$RZ_WARP_DIR/" 2>/dev/null
+        rm -rf "$bak_dir"
+        echo -e "${YELLOW}Akun WARP lama dipulihkan — WARP lama tetap berlaku.${RESET}"
+    }
+    if [ ! -s "$RZ_WARP_DIR/wgcf-account.toml" ]; then
         echo "Mendaftarkan akun WARP gratis..."
         (cd "$RZ_WARP_DIR" && timeout 60 "$WGCF_BIN" register --accept-tos) || {
             echo -e "${RED}Pendaftaran WARP gagal.${RESET}"
+            _warp_pulihkan
             return 1
         }
     fi
-    if [ ! -f "$RZ_WARP_DIR/wgcf-profile.conf" ]; then
+    if [ ! -s "$RZ_WARP_DIR/wgcf-profile.conf" ]; then
         (cd "$RZ_WARP_DIR" && timeout 60 "$WGCF_BIN" generate) || {
             echo -e "${RED}Gagal membuat profil WireGuard WARP.${RESET}"
+            _warp_pulihkan
             return 1
         }
     fi
+    [ -n "$bak_dir" ] && rm -rf "$bak_dir"
     chmod 600 "$RZ_WARP_DIR/wgcf-account.toml" "$RZ_WARP_DIR/wgcf-profile.conf" 2>/dev/null
     echo -e "Akun WARP: ${GREEN}OK${RESET}"
 }
@@ -319,7 +390,7 @@ warp_restart_xray() {
     if command -v xray >/dev/null 2>&1; then xray_bin="xray";
     elif [ -x /usr/local/bin/xray ]; then xray_bin="/usr/local/bin/xray"; fi
     if [ -n "$xray_bin" ]; then
-        if ! "$xray_bin" run -test -config "$RZ_XRAY_CONFIG" >/dev/null 2>&1; then
+        if ! timeout 30 "$xray_bin" run -test -config "$RZ_XRAY_CONFIG" >/dev/null 2>&1; then
             echo -e "${RED}Config Xray hasil edit tidak lolos tes — dikembalikan.${RESET}"
             [ -f "$RZ_XRAY_CONFIG.bak-warp" ] && cp "$RZ_XRAY_CONFIG.bak-warp" "$RZ_XRAY_CONFIG"
             return 1
@@ -327,7 +398,7 @@ warp_restart_xray() {
     fi
     if timeout 60 systemctl restart xray 2>/dev/null; then
         sleep 2
-        if systemctl is-active --quiet xray; then
+        if timeout 15 systemctl is-active --quiet xray; then
             echo -e "Xray restart: ${GREEN}OK${RESET}"
             return 0
         fi
@@ -339,6 +410,10 @@ warp_restart_xray() {
 }
 
 warp_on() {
+    if ! _rz_lock_install; then
+        echo -e "${RED}Instalasi/alat ROODYZAIN lain sedang berjalan — tunggu selesai, lalu ulangi.${RESET}" >&2
+        return 1
+    fi
     warp_register "$1" || return 1
     warp_apply_config on || return 1
     warp_restart_xray || return 1
@@ -348,6 +423,10 @@ warp_on() {
 }
 
 warp_off() {
+    if ! _rz_lock_install; then
+        echo -e "${RED}Instalasi/alat ROODYZAIN lain sedang berjalan — tunggu selesai, lalu ulangi.${RESET}" >&2
+        return 1
+    fi
     warp_apply_config off || return 1
     warp_restart_xray || return 1
     warp_status_text

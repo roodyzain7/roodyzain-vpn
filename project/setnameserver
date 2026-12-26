@@ -45,12 +45,61 @@ if ! type rz_header >/dev/null 2>&1; then
 fi
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+# Lock instalasi (audit 26 Des 2026): alat pengubah service/config
+# tidak boleh jalan bersamaan dengan setup.sh/alat sejenis. Lock
+# dipegang selama alat jalan (fd CLOEXEC). Pengecualian:
+# RZ_LOCK_HELD=1 (dipanggil setup.sh) dan holder leluhur (cron).
+RZ_LOCK_SUDAH=0
+_rz_lock_holder_leluhur() {
+    local lock="$1" inode pid ppid hops=0 stat_line
+    inode="$(stat -c %i "$lock" 2>/dev/null)" || return 1
+    [ -n "$inode" ] || return 1
+    pid="$(awk -v ino=":$inode" '$2 == "FLOCK" && $6 ~ (ino "$") { print $5; exit }' /proc/locks 2>/dev/null)"
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$pid" = "$$" ] && return 0
+    ppid="$$"
+    while [ "$ppid" -gt 1 ] && [ "$hops" -lt 32 ]; do
+        stat_line="$(cat "/proc/$ppid/stat" 2>/dev/null)" || return 1
+        stat_line="${stat_line##*) }"
+        # shellcheck disable=SC2086
+        set -- $stat_line
+        ppid="${2:-}"
+        case "$ppid" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$ppid" = "$pid" ] && return 0
+        hops=$((hops + 1))
+    done
+    return 1
+}
+_rz_lock_install() {
+    [ "${RZ_LOCK_SUDAH:-0}" = "1" ] && return 0
+    [ "${RZ_LOCK_HELD:-0}" = "1" ] && { RZ_LOCK_SUDAH=1; return 0; }
+    command -v flock >/dev/null 2>&1 || return 0
+    local _lock="${RZ_INSTALL_LOCK:-/var/lock/roodyzain-install.lock}"
+    [ -e "$_lock" ] || return 0
+    ( exec {RZ_LOCK_FD}>>"$_lock" ) 2>/dev/null || return 0
+    exec {RZ_LOCK_FD}>>"$_lock"
+    if flock -n "$RZ_LOCK_FD"; then
+        RZ_LOCK_SUDAH=1
+        return 0
+    fi
+    if _rz_lock_holder_leluhur "$_lock"; then
+        exec {RZ_LOCK_FD}>&-
+        RZ_LOCK_SUDAH=1
+        return 0
+    fi
+    exec {RZ_LOCK_FD}>&-
+    return 1
+}
+
 
 # Validasi format domain: huruf/angka/strip per label, dipisah titik,
 # minimal 2 label, TLD minimal 2 huruf.
 valid_domain() {
     local d="$1"
-    [[ "$d" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] \
+    # Label maks 63 + total maks 253 (audit 26 Des 2026): dulu label
+    # raksasa lolos, masuk unit, lalu binary gagal start.
+    [ "${#d}" -le 253 ] \
+        && [[ "$d" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]] \
         && [[ "$d" =~ \.[a-z]{2,}$ ]]
 }
 
@@ -60,6 +109,27 @@ svc_flag() {  # <flag> -> token sesudahnya
     awk -v flag="$1" '/^ExecStart=/ { for (i=1;i<=NF;i++) if ($i==flag) { print $(i+1); exit } }' \
         "$SLOWDNS_1FT_SERVICE" 2>/dev/null
 }
+svc_pair_domain() {  # <port> domain pasangan -dnstt-domain yang forward-nya :<port>
+    # Pasangan dipilih berdasarkan port forward, BUKAN kemunculan
+    # pertama (audit silang 26 Des 2026): pasangan Surya 5302 bisa
+    # mendahului DNSTT 5353 — mengambil yang pertama menimpa Surya.
+    [ -f "$SLOWDNS_1FT_SERVICE" ] || return 0
+    awk -v port="$1" '/^ExecStart=/ { dom=""; found=""
+        for (i=1;i<=NF;i++) {
+            tok=$i
+            if (tok=="-dnstt-domain") { dom=$(i+1); i++ }
+            else if (index(tok, "-dnstt-domain=") == 1) dom=substr(tok, 15)
+            else if (tok=="-dnstt-forward") {
+                if (dom != "" && $(i+1) ~ (":" port "$")) found=dom
+                dom=""; i++
+            }
+            else if (index(tok, "-dnstt-forward=") == 1) {
+                if (dom != "" && substr(tok, 16) ~ (":" port "$")) found=dom
+                dom=""
+            }
+        }
+        print found }' "$SLOWDNS_1FT_SERVICE" 2>/dev/null
+}
 svc_ns1ft() {  # token domain tepat sebelum 127.0.0.1:2222
     [ -f "$SLOWDNS_1FT_SERVICE" ] || return 0
     awk '/^ExecStart=/ { for (i=2;i<=NF;i++) if ($i=="127.0.0.1:2222") d=$(i-1) } END { print d }' \
@@ -67,7 +137,8 @@ svc_ns1ft() {  # token domain tepat sebelum 127.0.0.1:2222
 }
 cur_hc="$(svc_flag -hc-domain)"
 cur_x1ft="$(svc_flag -xray-domain)"
-cur_dnstt="$(svc_flag -dnstt-domain)"
+cur_dnstt="$(svc_pair_domain 5353)"
+cur_surya="$(svc_pair_domain 5302)"
 cur_ns1ft="$(svc_ns1ft)"
 case "$cur_ns1ft" in -*) cur_ns1ft="" ;; esac
 
@@ -77,6 +148,10 @@ new_hc="${1:-}"; new_x1ft="${2:-}"; new_ns1ft="${3:-}"; new_dnstt="${4:-}"
 norm() { echo "$1" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]'; }
 new_hc="$(norm "$new_hc")"; new_x1ft="$(norm "$new_x1ft")"; new_ns1ft="$(norm "$new_ns1ft")"; new_dnstt="$(norm "$new_dnstt")"
 
+if ! _rz_lock_install; then
+    echo -e "${RED}Instalasi/alat ROODYZAIN lain sedang berjalan — tunggu selesai, lalu ulangi.${RESET}" >&2
+    exit 1
+fi
 clear
 rz_header "NAMESERVER SLOWDNS (HC + 1FTUNNEL + DNSTT)"
 if [ -f "$SLOWDNS_1FT_SERVICE" ] && [ -f "$SLOWDNS_HC_SERVICE" ]; then
@@ -145,6 +220,15 @@ for _a in "$new_hc" "$new_x1ft" "$new_ns1ft" "$new_dnstt"; do
     fi
 done
 unset _a _b _n
+if [ -n "$cur_surya" ]; then
+    for _a in "$new_hc" "$new_x1ft" "$new_ns1ft" "$new_dnstt"; do
+        if [ "$_a" = "$cur_surya" ]; then
+            echo -e "${RED}Nameserver tidak boleh sama dengan domain Surya yang ada: $cur_surya (forward 5302).${RESET}"
+            exit 1
+        fi
+    done
+    unset _a
+fi
 
 if [ "$new_hc" = "$cur_hc" ] && [ "$new_x1ft" = "$cur_x1ft" ] && [ "$new_ns1ft" = "$cur_ns1ft" ] && [ "$new_dnstt" = "$cur_dnstt" ]; then
     echo -e "${YELLOW}Semua nameserver sudah sama, tidak ada yang diubah.${RESET}"
@@ -191,11 +275,16 @@ if [ -n "$new_ns1ft" ] && [ "$new_ns1ft" != "$cur_ns1ft" ]; then
         || { echo -e "${RED}Gagal mengubah ns1ft di service 1FTunnel.${RESET}"; restore_services; exit 1; }
 fi
 
-# 4. DNSTT DeemXray: -dnstt-domain di service 1FTunnel. Service lama
-# tanpa flag itu: sisipkan flag + forward sebelum domain SSH.
+# 4. DNSTT DeemXray: pasangan -dnstt-domain yang forward-nya 5353
+# di service 1FTunnel — HANYA token domain pasangan itu yang diganti
+# (pasangan Surya 5302 tidak disentuh, urutan pasangan apa pun).
+# Belum ada pasangan 5353 (mis. baru ada Surya): sisipkan pasangan
+# DNSTT baru sebelum domain SSH, jangan timpa pasangan lain.
 if [ -n "$new_dnstt" ] && [ "$new_dnstt" != "$cur_dnstt" ]; then
-    if grep -q -- "-dnstt-domain" "$SLOWDNS_1FT_SERVICE"; then
-        sed -i -E "s/(-dnstt-domain[[:space:]]+)[^[:space:]]+/\1${new_dnstt}/" "$SLOWDNS_1FT_SERVICE" \
+    if [ -n "$cur_dnstt" ]; then
+        # Bentuk spasi dan bentuk = sama-sama ditangani; jangkar
+        # -dnstt-forward ...:5353 memastikan pasangan yang benar.
+        sed -i -E "s/(-dnstt-domain[[:space:]=]+)[^[:space:]]+([[:space:]]+-dnstt-forward[[:space:]=]+[^[:space:]]*:5353([[:space:]]|$))/\1${new_dnstt}\2/" "$SLOWDNS_1FT_SERVICE" \
             || { echo -e "${RED}Gagal mengubah dnstt di service 1FTunnel.${RESET}"; restore_services; exit 1; }
     else
         sed -i -E "s|([^[:space:]]+[[:space:]]+127\.0\.0\.1:2222) *$|-dnstt-domain ${new_dnstt} -dnstt-forward 127.0.0.1:5353 \1|" "$SLOWDNS_1FT_SERVICE" \
@@ -205,12 +294,14 @@ fi
 
 # Pastikan penggantian benar-benar terjadi (parse ulang per token).
 ok=1
-[ -n "$new_dnstt" ] && [ "$(svc_flag -dnstt-domain)" != "$new_dnstt" ] && ok=0
+[ -n "$new_dnstt" ] && [ "$(svc_pair_domain 5353)" != "$new_dnstt" ] && ok=0
+# Pasangan Surya wajib utuh sesudah edit.
+[ -n "$cur_surya" ] && [ "$(svc_pair_domain 5302)" != "$cur_surya" ] && ok=0
 [ -n "$new_ns1ft" ] && [ "$(svc_ns1ft)" != "$new_ns1ft" ] && ok=0
-[ -n "$new_hc" ] && ! grep -q -- "-hc-domain $new_hc" "$SLOWDNS_1FT_SERVICE" && ok=0
-[ -n "$new_hc" ] && ! grep -q -- "server.key $new_hc" "$SLOWDNS_HC_SERVICE" && ok=0
-[ -n "$new_x1ft" ] && ! grep -q -- "-xray-domain $new_x1ft" "$SLOWDNS_1FT_SERVICE" && ok=0
-[ -n "$new_ns1ft" ] && ! grep -q -- "$new_ns1ft 127.0.0.1:2222" "$SLOWDNS_1FT_SERVICE" && ok=0
+[ -n "$new_hc" ] && ! grep -qF -- "-hc-domain $new_hc" "$SLOWDNS_1FT_SERVICE" && ok=0
+[ -n "$new_hc" ] && ! grep -qF -- "server.key $new_hc" "$SLOWDNS_HC_SERVICE" && ok=0
+[ -n "$new_x1ft" ] && ! grep -qF -- "-xray-domain $new_x1ft" "$SLOWDNS_1FT_SERVICE" && ok=0
+[ -n "$new_ns1ft" ] && ! grep -qF -- "$new_ns1ft 127.0.0.1:2222" "$SLOWDNS_1FT_SERVICE" && ok=0
 if [ "$ok" != "1" ]; then
     echo -e "${RED}Nameserver baru tidak ditemukan di service setelah diubah. Service dikembalikan.${RESET}"
     restore_services
@@ -233,7 +324,11 @@ if [ -n "$new_dnstt" ]; then
     fi
 fi
 
-timeout 60 systemctl daemon-reload
+if ! timeout 60 systemctl daemon-reload; then
+    echo -e "${RED}systemctl daemon-reload GAGAL — unit baru belum tentu terbaca, service dikembalikan.${RESET}"
+    restore_services
+    exit 1
+fi
 # RC restart WAJIB dicek: service lama yang masih aktif membuat
 # is-active true walau restart gagal (proses lama, domain lama).
 restart_ok=1
@@ -243,7 +338,7 @@ if [ "$xray_restart" = "1" ]; then
 fi
 sleep 2
 
-if [ "$restart_ok" = "1" ] && systemctl is-active --quiet slowdns-1ftunnel && systemctl is-active --quiet slowdns-hc-loopback; then
+if [ "$restart_ok" = "1" ] && timeout 15 systemctl is-active --quiet slowdns-1ftunnel && timeout 15 systemctl is-active --quiet slowdns-hc-loopback; then
     if [ -n "$new_hc" ] && ! printf '%s\n' "$new_hc" > "$SLOWDNS_DOMAIN_FILE" 2>/dev/null; then
         echo -e "${RED}Gagal menyimpan $SLOWDNS_DOMAIN_FILE.${RESET}"; exit 1
     fi
@@ -255,7 +350,7 @@ if [ "$restart_ok" = "1" ] && systemctl is-active --quiet slowdns-1ftunnel && sy
     echo "  2. 1FTunnel Xray   : $new_x1ft"
     echo "  3. 1FTunnel SSH    : $new_ns1ft"
     echo "  4. DNSTT DeemXray  : $new_dnstt"
-    if ss -uln 2>/dev/null | grep -q ":53 "; then
+    if timeout 15 ss -uln 2>/dev/null | grep -q ":53 "; then
         echo -e "${GREEN}SlowDNS aktif (UDP 53 mendengarkan).${RESET}"
     else
         echo -e "${YELLOW}Service jalan, tapi UDP 53 belum terlihat mendengarkan. Cek 'ss -uln | grep 53'.${RESET}"

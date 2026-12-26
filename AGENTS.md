@@ -812,3 +812,41 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   repo ini lalu menjalankan setup.sh, jadi install fresh panel
   langsung dapat core custom. Isi binary tertutup/UPX, tidak bisa
   dipastikan bersih dari luar — keputusan pemilik.
+
+- Audit silang panel/terminal sisi TERMINAL (26 Des 2026, pemilik
+  menyebut terminal eksplisit, setup.sh boleh disentuh; BELUM
+  push/live): mode panel dideteksi dari penanda unit/env
+  roodyzain-panel (RZ_MODE_PANEL=1/0 memaksa). selfupdate mode
+  panel melewati 8 file menu terminal (menu, menussh, menuvless,
+  menuvmess, menutrojan, menushadowsocks, menuhysteria2, features)
+  di banding+salin+rollback — menu tidak hidup lagi, check tidak
+  selamanya ada update. setup.sh mode panel: menu tidak disalin +
+  sisa menu /usr/bin dibuang, auto-menu tidak dipasang (hook lama
+  dibuang), routing panel dipertahankan (blok panel_backend +
+  acl/use_backend + location /panel/ disimpan sebelum config
+  ditimpa) dan apply-panel-routing.py di server dijalankan ulang
+  sesudah service inti jalan (blok simpanan cadangan bila script
+  gagal; tidak ada keduanya = catatan BELUM LENGKAP). Fresh
+  terminal tanpa penanda tidak berubah. rz_cek_port_bentrok:
+  panel.py/roodyzain-panel bukan proses asing, python3 lain
+  pesannya menyebut panel.py, UDP 5302 ikut dicek. Surya:
+  installer SlowDNS enable+restart slowdns-surya-loopback bila
+  forward 5302 di-preserve dan unit ada (binary tetap TIDAK
+  dibundel); output rzlib HC/Surya digerbang rantai lengkap
+  (forward+unit loopback+binary executable, samakan panel);
+  backup tambah unit+folder Surya + zz-roodyzain-conntrack.conf;
+  RZ_ALL_SERVICES backup/features disamakan rzlib (termasuk
+  slowdns-surya-loopback). fix memeriksa sslh + loopback HC/Surya
+  bila unit ada (restart bila mati, tidak klaim ON bila mati).
+  Buffer/conntrack gagal di installer mencetak baris BELUM AKTIF
+  buffer/conntrack; setup.sh menangkap output installer dan
+  mencatatnya BELUM LENGKAP. setnameserver + rzlib memilih
+  pasangan DNSTT dari forward 5353 (bukan kemunculan pertama),
+  pasangan Surya 5302 tidak ditimpa. Teruji mock: bash -n semua,
+  selfupdate panel/terminal+rollback, setnameserver Surya-duluan
+  + sisip DNSTT, fix sslh mati (hidup lagi + tetap mati),
+  gerbang rzlib, fungsi setup (panel/port/blok routing/auto-menu),
+  installer Surya mode tes. BELUM teruji VPS fresh/panel beneran
+  (path apply-panel-routing.py + bentuk blok routing panel asli
+  belum terbukti di server panel; pencarian script dibatasi
+  folder panel yang masuk akal + override RZ_PANEL_ROUTING_SCRIPT).

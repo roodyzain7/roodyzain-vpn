@@ -705,7 +705,7 @@ rz_preflight_sistem() {
     if [ -n "${RZ_PF_DISK_MB:-}" ]; then
         disk_mb="$RZ_PF_DISK_MB"
     else
-        disk_mb="$(df -Pk / 2>/dev/null | awk 'NR==2 {print int($4/1024)}')"
+        disk_mb="$(timeout 15 df -Pk / 2>/dev/null | awk 'NR==2 {print int($4/1024)}')"
     fi
     case "${disk_mb:-}" in ''|*[!0-9]*) disk_mb=0 ;; esac
     if [ "$disk_mb" -lt 2048 ]; then
@@ -749,14 +749,14 @@ rz_preflight_sistem() {
     if [ -n "${RZ_PF_INODE_FREE:-}" ]; then
         inode_bebas="$RZ_PF_INODE_FREE"
     else
-        inode_bebas="$(df -Pi / 2>/dev/null | awk 'NR==2 {print $4}')"
+        inode_bebas="$(timeout 15 df -Pi / 2>/dev/null | awk 'NR==2 {print $4}')"
     fi
     case "${inode_bebas:-}" in ''|*[!0-9]*) inode_bebas=0 ;; esac
     if [ "$inode_bebas" -lt 10000 ]; then
         peringatan "Preflight: inode bebas di / hanya ${inode_bebas} (butuh minimal 10000) — bersihkan file kecil/log dulu."
         gagal_pf=1
     fi
-    dev_root="$(df -P / 2>/dev/null | awk 'NR==2 {print $1}')"
+    dev_root="$(timeout 15 df -P / 2>/dev/null | awk 'NR==2 {print $1}')"
     for partisi in /var /root /tmp; do
         batas_mb=512; [ "$partisi" = "/var" ] && batas_mb=1024
         case "$partisi" in
@@ -765,9 +765,9 @@ rz_preflight_sistem() {
             /tmp)  part_mb="${RZ_PF_TMP_MB:-}" ;;
         esac
         if [ -z "$part_mb" ]; then
-            dev_part="$(df -P "$partisi" 2>/dev/null | awk 'NR==2 {print $1}')"
+            dev_part="$(timeout 15 df -P "$partisi" 2>/dev/null | awk 'NR==2 {print $1}')"
             [ -n "$dev_part" ] && [ "$dev_part" = "$dev_root" ] && continue
-            part_mb="$(df -Pk "$partisi" 2>/dev/null | awk 'NR==2 {print int($4/1024)}')"
+            part_mb="$(timeout 15 df -Pk "$partisi" 2>/dev/null | awk 'NR==2 {print int($4/1024)}')"
         fi
         case "${part_mb:-}" in ''|*[!0-9]*) part_mb=0 ;; esac
         if [ "$part_mb" -lt "$batas_mb" ]; then
@@ -956,7 +956,7 @@ rz_sshd_config_aman() {
     if [ -z "$tambah" ]; then
         mkdir -p /run/sshd 2>/dev/null || true
         chmod 755 /run/sshd 2>/dev/null || true
-        "${RZ_SSHD_BIN:-sshd}" -t -f "$berkas" >/dev/null 2>&1 || return 3
+        timeout 15 "${RZ_SSHD_BIN:-sshd}" -t -f "$berkas" >/dev/null 2>&1 || return 3
         return 0
     fi
     tmp="$(mktemp /tmp/rz-sshd-config.XXXXXX)" || return 3
@@ -970,7 +970,7 @@ rz_sshd_config_aman() {
     ' "$berkas" > "$tmp" || { rm -f "$tmp"; return 3; }
     mkdir -p /run/sshd 2>/dev/null || true
     chmod 755 /run/sshd 2>/dev/null || true
-    if ! "${RZ_SSHD_BIN:-sshd}" -t -f "$tmp" >/dev/null 2>&1; then
+    if ! timeout 15 "${RZ_SSHD_BIN:-sshd}" -t -f "$tmp" >/dev/null 2>&1; then
         rm -f "$tmp"
         return 3
     fi
@@ -1000,12 +1000,12 @@ rz_validasi_config_inti() {
     local haproxy_cfg="$1" nginx_conf="$2" rc=0
     mkdir -p /run/haproxy 2>/dev/null || true
     chown haproxy:haproxy /run/haproxy 2>/dev/null || true
-    if ! "${RZ_NGINX_BIN:-nginx}" -t -c "$nginx_conf" >/dev/null 2>&1; then
-        peringatan "Config Nginx tidak valid: $("${RZ_NGINX_BIN:-nginx}" -t -c "$nginx_conf" 2>&1 | tail -n 3)"
+    if ! timeout 30 "${RZ_NGINX_BIN:-nginx}" -t -c "$nginx_conf" >/dev/null 2>&1; then
+        peringatan "Config Nginx tidak valid: $(timeout 30 "${RZ_NGINX_BIN:-nginx}" -t -c "$nginx_conf" 2>&1 | tail -n 3)"
         rc=1
     fi
-    if ! "${RZ_HAPROXY_BIN:-haproxy}" -c -f "$haproxy_cfg" >/dev/null 2>&1; then
-        peringatan "Config HAProxy tidak valid: $("${RZ_HAPROXY_BIN:-haproxy}" -c -f "$haproxy_cfg" 2>&1 | tail -n 3)"
+    if ! timeout 30 "${RZ_HAPROXY_BIN:-haproxy}" -c -f "$haproxy_cfg" >/dev/null 2>&1; then
+        peringatan "Config HAProxy tidak valid: $(timeout 30 "${RZ_HAPROXY_BIN:-haproxy}" -c -f "$haproxy_cfg" 2>&1 | tail -n 3)"
         rc=1
     fi
     return "$rc"
@@ -1017,7 +1017,7 @@ rz_validasi_config_inti() {
 rz_layanan_gagal() {
     local svc gagal_svc=0
     for svc in "$@"; do
-        if ! "${RZ_SYSTEMCTL_BIN:-systemctl}" is-active --quiet "$svc" 2>/dev/null; then
+        if ! timeout 15 "${RZ_SYSTEMCTL_BIN:-systemctl}" is-active --quiet "$svc" 2>/dev/null; then
             echo "$svc"
             gagal_svc=1
         fi
@@ -1061,13 +1061,255 @@ rz_proses_hidup() {
 # Port bind semua template (HAProxy/Nginx/Xray/ws-stunnel/Dropbear/
 # SSH/OpenVPN/Hysteria2/SlowDNS/UDP Custom/BadVPN loopback).
 RZ_PORT_TCP_SEMUA="80 443 8080 22 109 143 222 444 2082 2086 2095 8443 1194 1010 1013 18080 2222 2223 10001 10002 10003 10004 10005 10006 10007 10008 10009 10010 10011 10012 10013 10014 10015 10085 10086 10087 10088 10089 10090 10091 10092 10101 10102 10103 10104 7100 7200 7300 7400 7500 7600"
-RZ_PORT_UDP_SEMUA="53 443 1194 5301 5353 7100 7200 7300 7400 7500 7600 36712"
+RZ_PORT_UDP_SEMUA="53 443 1194 5301 5302 5353 7100 7200 7300 7400 7500 7600 36712"
 # Port listen inti yang wajib hidup di verifikasi akhir. 5353
 # (vless-dnstt) HANYA UDP (transport dnstt/udp, terverifikasi binary
 # bundel 26 Des 2026) — dulu ikut daftar TCP sehingga verifikasi
 # akhir SELALU gagal tcp/5353 walau instalasi sehat.
 RZ_PORT_TCP_INTI="80 443 8080 22 109 143 222 444 2082 2086 2095 8443 1010 1013 18080 10001 10002 10003 10004 10005 10006 10007 10008 10009 10010 10011 10012 10013 10014 10015 10085 10086 10087 10088 10089 10090 10091 10092 10101 10102 10103 10104"
 RZ_PORT_UDP_INTI="5353"
+
+# --- Mode panel (audit silang 26 Des 2026) ---
+# 8 file menu terminal yang tidak ada di mode panel (samakan dengan
+# daftar di project/selfupdate).
+RZ_MENU_FILES="menu menussh menuvless menuvmess menutrojan menushadowsocks menuhysteria2 features"
+
+# rz_mode_panel — 0 bila penanda panel ROODYZAIN ada di server ini
+# (unit/env roodyzain-panel, atau unit terdaftar di systemd).
+# RZ_MODE_PANEL=1/0 memaksa (pengujian / operator). Samakan logika
+# ini dengan _mode_panel di project/selfupdate. Mode panel berarti:
+# menu terminal + auto-menu TIDAK dikembalikan saat reinstall, dan
+# routing /panel/ dipertahankan/dipasang ulang (lihat langkah 9+15).
+rz_mode_panel() {
+    case "${RZ_MODE_PANEL:-}" in
+        1) return 0 ;;
+        0) return 1 ;;
+    esac
+    case "${RZ_PANEL_MODE:-}" in
+        1) return 0 ;;
+    esac
+    local f
+    for f in "${RZ_PANEL_UNIT_FILE:-/etc/systemd/system/roodyzain-panel.service}" \
+             /lib/systemd/system/roodyzain-panel.service \
+             /usr/lib/systemd/system/roodyzain-panel.service \
+             "${RZ_PANEL_ENV_FILE:-/etc/roodyzain-panel.env}" \
+             /etc/default/roodyzain-panel \
+             /etc/roodyzain-panel/roodyzain-panel.env \
+             /opt/roodyzain-panel/roodyzain-panel.env; do
+        [ -e "$f" ] && return 0
+    done
+    if command -v systemctl >/dev/null 2>&1; then
+        timeout 10 systemctl cat roodyzain-panel >/dev/null 2>&1 && return 0
+    fi
+    return 1
+}
+
+# rz_file_menu <basename> — 0 bila file menu terminal.
+rz_file_menu() {
+    case " $RZ_MENU_FILES " in
+        *" $1 "*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# rz_cari_apply_panel_routing — cetak path apply-panel-routing.py
+# panel bila ada di server (override RZ_PANEL_ROUTING_SCRIPT),
+# kosong bila tidak ditemukan. Pencarian dibatasi folder panel yang
+# masuk akal, bukan find seluruh filesystem.
+rz_cari_apply_panel_routing() {
+    local f d
+    if [ -n "${RZ_PANEL_ROUTING_SCRIPT:-}" ]; then
+        [ -f "$RZ_PANEL_ROUTING_SCRIPT" ] && printf '%s' "$RZ_PANEL_ROUTING_SCRIPT"
+        return 0
+    fi
+    for f in /opt/roodyzain-panel/apply-panel-routing.py \
+             /usr/local/lib/roodyzain-panel/apply-panel-routing.py \
+             /usr/share/roodyzain-panel/apply-panel-routing.py \
+             /root/roodyzain-panel/apply-panel-routing.py \
+             /etc/roodyzain-panel/apply-panel-routing.py \
+             /usr/local/bin/apply-panel-routing.py; do
+        if [ -f "$f" ]; then printf '%s' "$f"; return 0; fi
+    done
+    for d in /opt/roodyzain-panel /usr/local/lib/roodyzain-panel \
+             /usr/share/roodyzain-panel /root/roodyzain-panel \
+             /etc/roodyzain-panel; do
+        [ -d "$d" ] || continue
+        f="$(find "$d" -maxdepth 3 -name apply-panel-routing.py -type f 2>/dev/null | head -n 1)"
+        if [ -n "$f" ]; then printf '%s' "$f"; return 0; fi
+    done
+    return 0
+}
+
+# rz_simpan_blok_panel <haproxy-lama> <nginx-xray-lama> <nginx-lama> <dir>
+# Simpan blok routing panel dari config lama SEBELUM ditimpa
+# template: acl /panel + use_backend panel_backend + backend
+# panel_backend (HAProxy) dan location /panel/ (nginx). File hasil
+# di <dir>: haproxy-acl.txt, haproxy-use.txt, haproxy-backend.txt,
+# nginx-location.txt (hanya yang ditemukan). Return 0 bila ada
+# blok tersimpan, 1 bila tidak ada.
+rz_simpan_blok_panel() {
+    command -v python3 >/dev/null 2>&1 || return 1
+    RZ_PANEL_HA_LAMA="$1" RZ_PANEL_NG_XRAY_LAMA="$2" \
+    RZ_PANEL_NG_LAMA="$3" RZ_PANEL_BLOK_DIR="$4" python3 - <<'PYEOF'
+import os, re, sys
+ha, ngx, ng, out = (os.environ["RZ_PANEL_HA_LAMA"],
+                    os.environ["RZ_PANEL_NG_XRAY_LAMA"],
+                    os.environ["RZ_PANEL_NG_LAMA"],
+                    os.environ["RZ_PANEL_BLOK_DIR"])
+os.makedirs(out, exist_ok=True)
+ada = False
+def baca(path):
+    try:
+        with open(path) as f: return f.read()
+    except OSError:
+        return ""
+def simpan(nama, isi):
+    global ada
+    if isi.strip():
+        with open(os.path.join(out, nama), "w") as f:
+            f.write(isi.rstrip("\n") + "\n")
+        ada = True
+text = baca(ha)
+if text:
+    acl = [ln for ln in text.splitlines()
+           if re.match(r"\s*acl\s+\S+\s+.*(/panel|panel_backend)", ln)]
+    use = [ln for ln in text.splitlines()
+           if re.match(r"\s*use_backend\s+panel_backend\b", ln)]
+    simpan("haproxy-acl.txt", "\n".join(acl))
+    simpan("haproxy-use.txt", "\n".join(use))
+    m = re.search(r"^backend\s+panel_backend\s*$", text, re.M)
+    if m:
+        rest = text[m.start():]
+        akhir = re.search(
+            r"^(backend|frontend|listen|defaults|global|resolvers|peers|"
+            r"program|http-errors|mailers|ring|log-forward|fcgi-app|"
+            r"crt-store)\b", rest.split("\n", 1)[1] if "\n" in rest else "", re.M)
+        blok = rest[:akhir.start() + len(rest.split("\n", 1)[0]) + 1] if akhir else rest
+        simpan("haproxy-backend.txt", blok)
+for path in (ngx, ng):
+    text = baca(path)
+    if not text:
+        continue
+    m = re.search(r"^[ \t]*location\s+(?:=\s+|\^~\s+)?/panel/\s*\{", text, re.M)
+    if not m:
+        continue
+    i = text.index("{", m.start()); depth = 0; j = i
+    while j < len(text):
+        if text[j] == "{": depth += 1
+        elif text[j] == "}":
+            depth -= 1
+            if depth == 0: break
+        j += 1
+    if depth == 0:
+        simpan("nginx-location.txt", text[m.start():j + 1])
+        break
+sys.exit(0 if ada else 1)
+PYEOF
+}
+
+# rz_pasang_blok_panel <dir> <haproxy.cfg> <nginx-xray.conf>
+# Pasang kembali blok routing panel hasil rz_simpan_blok_panel ke
+# config template baru (idempotent: yang sudah ada dilewati).
+# Return 0 bila routing panel ada di config sesudahnya, 1 bila
+# tidak ada blok tersimpan, 2 gagal menulis.
+rz_pasang_blok_panel() {
+    command -v python3 >/dev/null 2>&1 || return 2
+    RZ_PANEL_BLOK_DIR="$1" RZ_PANEL_HA_BARU="$2" \
+    RZ_PANEL_NG_BARU="$3" python3 - <<'PYEOF'
+import os, re, sys
+blok = os.environ["RZ_PANEL_BLOK_DIR"]
+ha_path, ng_path = os.environ["RZ_PANEL_HA_BARU"], os.environ["RZ_PANEL_NG_BARU"]
+def baca(path):
+    try:
+        with open(path) as f: return f.read()
+    except OSError:
+        return ""
+def tulis(path, isi):
+    tmp = path + ".rz-panel.tmp"
+    with open(tmp, "w") as f: f.write(isi)
+    os.chmod(tmp, 0o644); os.replace(tmp, path)
+acl = baca(os.path.join(blok, "haproxy-acl.txt")).strip("\n")
+use = baca(os.path.join(blok, "haproxy-use.txt")).strip("\n")
+backend = baca(os.path.join(blok, "haproxy-backend.txt")).strip("\n")
+loc = baca(os.path.join(blok, "nginx-location.txt")).strip("\n")
+if not (acl or use or backend or loc):
+    sys.exit(1)
+try:
+    ha = baca(ha_path)
+    if ha and (acl or use or backend):
+        baru = ha
+        # acl panel: sesudah acl terakhir di frontend.
+        if acl:
+            for ln in acl.splitlines():
+                nama = ln.split()[1] if len(ln.split()) > 1 else ""
+                if nama and not re.search(r"^\s*acl\s+%s\b" % re.escape(nama), baru, re.M):
+                    garis = list(re.finditer(r"^\s*acl\s+.*$", baru, re.M))
+                    if garis:
+                        pos = garis[-1].end()
+                        baru = baru[:pos] + "\n" + ln + baru[pos:]
+        # use_backend panel_backend: sebelum default_backend, hanya
+        # bila acl yang dirujuknya dikenal (selain itu config rusak).
+        if use and not re.search(r"^\s*use_backend\s+panel_backend\b", baru, re.M):
+            dikenal = set(re.findall(r"^\s*acl\s+(\S+)", baru, re.M))
+            for ln in use.splitlines():
+                rujuk = re.findall(r"\bif\s+(.+)$", ln)
+                nama = [t for t in re.split(r"\s+", rujuk[0]) if t and t not in ("if",)] if rujuk else []
+                nama = [t.lstrip("!") for t in nama if not t.startswith("{")]
+                if "{" in ln:
+                    nama = []  # kondisi inline { ... }, bukan nama acl
+                if nama and not all(t in dikenal for t in nama):
+                    continue
+                m = re.search(r"^\s*default_backend\b.*$", baru, re.M)
+                if m:
+                    baru = baru[:m.start()] + ln + "\n" + baru[m.start():]
+        if backend and not re.search(r"^backend\s+panel_backend\s*$", baru, re.M):
+            baru = baru.rstrip("\n") + "\n\n" + backend + "\n"
+        if baru != ha:
+            tulis(ha_path, baru)
+    ng = baca(ng_path)
+    if ng and loc and not re.search(r"location\s+(?:=\s+|\^~\s+)?/panel/\s*\{", ng):
+        # Server pertama (18080, pintu default HAProxy): sisipkan
+        # sebelum location / { return 404; } pertamanya.
+        m = re.search(r"^[ \t]*location\s+/\s*\{", ng, re.M)
+        if m:
+            tulis(ng_path, ng[:m.start()] + loc + "\n\n" + ng[m.start():])
+        else:
+            sys.exit(2)
+except OSError:
+    sys.exit(2)
+sys.exit(0)
+PYEOF
+}
+
+# rz_hapus_auto_menu <bashrc> — buang blok hook auto-menu ROODYZAIN
+# (mode panel: login SSH tidak membuka menu terminal). Idempotent.
+rz_hapus_auto_menu() {
+    [ -f "$1" ] || return 0
+    grep -q "ROODYZAIN auto-menu" "$1" 2>/dev/null || return 0
+    command -v python3 >/dev/null 2>&1 || return 1
+    RZ_BASHRC="$1" python3 - <<'PYEOF'
+import os, sys
+path = os.environ["RZ_BASHRC"]
+try:
+    lines = open(path).read().splitlines(keepends=True)
+except OSError:
+    sys.exit(1)
+out, i = [], 0
+while i < len(lines):
+    if "ROODYZAIN auto-menu" in lines[i]:
+        # Lewati komentar marker + blok if..fi sesudahnya.
+        i += 1
+        while i < len(lines) and lines[i].strip() != "fi":
+            i += 1
+        i += 1  # baris fi
+        continue
+    out.append(lines[i]); i += 1
+tmp = path + ".rz-panel.tmp"
+with open(tmp, "w") as f: f.writelines(out)
+os.chmod(tmp, os.stat(path).st_mode & 0o7777)
+os.replace(tmp, path)
+PYEOF
+}
 
 # rz_user_db_xray <prefix> — cetak "proto user" unik dari DB Xray.
 rz_user_db_xray() {
@@ -1155,8 +1397,10 @@ PYEOF
 # rz_cek_port_bentrok — cetak "proto/port dipakai proses" untuk port
 # template yang dipegang proses asing. Return: 0 bersih, 1 bentrok,
 # 2 ss tidak tersedia (pemanggil wajib ulang cek sesudah apt).
-# Override mock: RZ_PF_SS_FILE. Proses ROODYZAIN sendiri + web server
-# yang dimatikan installer + stub resolved diizinkan.
+# Override mock: RZ_PF_SS_FILE. Proses ROODYZAIN sendiri (termasuk
+# panel.py/roodyzain-panel di mode panel — panel memang jalan terus
+# selama reinstall bahan) + web server yang dimatikan installer +
+# stub resolved diizinkan.
 rz_cek_port_bentrok() {
     local ss_out=""
     if [ -n "${RZ_PF_SS_FILE:-}" ]; then
@@ -1187,9 +1431,17 @@ rz_cek_port_bentrok() {
                 proc = substr($0, RSTART + 9, RLENGTH - 10)
             }
             if (proc ~ /^(haproxy|nginx|xray|dropbear|sshd|openvpn|hysteria|sslh|apache2|lighttpd|caddy|udp-custom|badvpn-udpgw)$/) next
-            if (proc ~ /^(slowdns|dnstt|systemd-resolve)/) next
+            if (proc ~ /^(slowdns|dnstt|surya|systemd-resolve)/) next
+            # Panel ROODYZAIN sendiri bukan proses asing (audit
+            # silang 26 Des 2026): panel.py tetap jalan selama
+            # reinstall di mode panel.
+            if (proc ~ /^(panel\.py|roodyzain-panel|roodyzain-pane)$/) next
             # ws-stunnel jalan sebagai python3 di 10015 saja.
             if (proc == "python3" && kunci == "tcp/10015") next
+            if (proc == "python3") {
+                print kunci " dipakai python3 (bukan ws-stunnel; cek panel.py/proses python lain, matikan/pindah portnya dulu)"
+                next
+            }
             print kunci " dipakai " (proc == "" ? "proses tak dikenal" : proc)
         }' | sort -u)"
     if [ -n "$bentrok" ]; then
@@ -1419,6 +1671,11 @@ rz_inventaris_asing() {
             */conf.d/xray.conf) continue ;;
             */sites-enabled/default) continue ;;
         esac
+        # Routing panel (location /panel/) bukan config asing —
+        # jangan dipindah saat reinstall mode panel.
+        if grep -qs "location.*/panel" "$f" 2>/dev/null; then
+            continue
+        fi
         rel="${f#"${prefix}/"}"
         mkdir -p "${tujuan}/$(dirname "$rel")" 2>/dev/null || continue
         if mv "$f" "${tujuan}/${rel}" 2>/dev/null; then
@@ -1822,7 +2079,19 @@ set -o pipefail
 # ------------------------------------------------------------------
 # 1. Harus root, harus Ubuntu 20.04 / 22.04
 # ------------------------------------------------------------------
+# Mode panel dideteksi sekali di awal (penanda unit/env
+# roodyzain-panel): reinstall di server panel tidak mengembalikan
+# menu terminal/auto-menu dan routing /panel/ dipertahankan.
+# Fresh terminal biasa tanpa penanda: perilaku lama persis.
+RZ_MODE_PANEL_AKTIF=0
+if rz_mode_panel; then
+    RZ_MODE_PANEL_AKTIF=1
+fi
+
 judul "ROODYZAIN v${ROODYZAIN_VERSI} — Installer Panel VPN"
+if [ "$RZ_MODE_PANEL_AKTIF" = "1" ]; then
+    info "Mode panel terdeteksi (penanda roodyzain-panel): menu terminal + auto-menu tidak dipasang, routing /panel/ dipertahankan/dipasang ulang."
+fi
 
 if [ "$(id -u)" -ne 0 ]; then
     gagal "Jalankan sebagai root. Coba: sudo -i lalu bash setup.sh"
@@ -1882,8 +2151,8 @@ if ! YANG_HILANG="$(rz_cek_file_repo "$REPO_DIR")"; then
     info "Mengunduh repo lengkap dari GitHub..."
     _BOOTSTRAP_DIR="$(mktemp -d /tmp/roodyzain-bootstrap.XXXXXX 2>/dev/null)"
     if [ -n "${_BOOTSTRAP_DIR}" ] \
-        && curl -fsSL --retry 2 --retry-delay 2 --max-time 120 -o "${_BOOTSTRAP_DIR}/repo.tar.gz" "https://github.com/roodyzain7/roodyzain-vpn/archive/refs/heads/main.tar.gz" \
-        && tar xzf "${_BOOTSTRAP_DIR}/repo.tar.gz" -C "${_BOOTSTRAP_DIR}" \
+        && curl -fsSL --retry 2 --retry-delay 2 --max-time 120 --max-filesize 209715200 -o "${_BOOTSTRAP_DIR}/repo.tar.gz" "https://github.com/roodyzain7/roodyzain-vpn/archive/refs/heads/main.tar.gz" \
+        && timeout 120 tar xzf "${_BOOTSTRAP_DIR}/repo.tar.gz" -C "${_BOOTSTRAP_DIR}" \
         && rz_cek_file_repo "${_BOOTSTRAP_DIR}/roodyzain-vpn-main" >/dev/null; then
         REPO_DIR="${_BOOTSTRAP_DIR}/roodyzain-vpn-main"
         ok "Repo lengkap terunduh ke ${REPO_DIR}."
@@ -2233,9 +2502,13 @@ if [ "$RZ_BG_RUN" = "0" ]; then
                 || gagal "Tidak bisa menyiapkan log instalasi ${LOG_INSTALL}."
             # screen lebih enak (bisa dilihat ulang), nohup+setsid jadi cadangan.
             if command -v screen >/dev/null 2>&1; then
+                # Anak dijalankan dari $REPO_DIR/setup.sh, bukan $0
+                # (audit 26 Des 2026): $0 bisa /dev/fd/63 (process
+                # substitution) atau path relatif yang tidak ada di
+                # cwd screen — anak langsung mati, log kosong.
                 RZ_LOCK_HELD=1 RZ_DOMAIN="$DOMAIN" RZ_DOMAIN_DNSTT="$DOMAIN_DNSTT" RZ_REPO_DIR="$REPO_DIR" \
                     RZ_INSTALL_BADVPN="${RZ_INSTALL_BADVPN:-0}" RZ_ACME_EMAIL="${RZ_ACME_EMAIL:-}" \
-                    screen -dmS roodyzain bash "$0" --background-run
+                    screen -dmS roodyzain bash "$REPO_DIR/setup.sh" --background-run
                 LAUNCHER="screen"
                 # Verifikasi anak benar-benar hidup: screen exit 0
                 # walau anaknya langsung mati. Anak menunggu lock
@@ -2249,7 +2522,7 @@ if [ "$RZ_BG_RUN" = "0" ]; then
             else
                 RZ_LOCK_HELD=1 RZ_DOMAIN="$DOMAIN" RZ_DOMAIN_DNSTT="$DOMAIN_DNSTT" RZ_REPO_DIR="$REPO_DIR" \
                     RZ_INSTALL_BADVPN="${RZ_INSTALL_BADVPN:-0}" RZ_ACME_EMAIL="${RZ_ACME_EMAIL:-}" \
-                    setsid nohup bash "$0" --background-run >/dev/null 2>&1 < /dev/null &
+                    setsid nohup bash "$REPO_DIR/setup.sh" --background-run >/dev/null 2>&1 < /dev/null &
                 PID_ANAK=$!
                 LAUNCHER="nohup"
                 sleep 2
@@ -2344,11 +2617,18 @@ fi
 # terpasang, sebelum config apa pun ditimpa.
 if [ "${RZ_PF_SS_TIDAK_ADA:-0}" = "1" ]; then
     RZ_PF_SS_TIDAK_ADA=0
-    if ! BENTROK_PORT="$(rz_cek_port_bentrok)"; then
+    BENTROK_PORT="$(rz_cek_port_bentrok)"; _rc_port=$?
+    if [ "$_rc_port" = "2" ]; then
+        # ss tetap tidak bisa dipakai/kosong sesudah apt (audit
+        # 26 Des 2026): dulu terbaca sebagai "port bentrok" dengan
+        # daftar kosong. Ini bukan bentrok — ceknya yang gagal.
+        gagal "Perintah ss tidak bisa dipakai/kosong sesudah apt — port template tidak bisa diverifikasi. Periksa iproute2 (ss -tulnp), lalu ulangi instalasi. Config lama belum ditimpa."
+    elif [ "$_rc_port" != "0" ]; then
         peringatan "Port template ROODYZAIN sudah dipakai proses lain:"
         printf '%s\n' "$BENTROK_PORT" | sed 's/^/  - /' >&2
         gagal "Matikan proses di atas dulu, lalu ulangi instalasi. Config lama belum ditimpa."
     fi
+    unset _rc_port
     unset BENTROK_PORT
     ok "Cek port sesudah apt: bersih."
 fi
@@ -2565,10 +2845,10 @@ if ! rz_binary_sehat /root/.acme.sh/acme.sh acme; then
     if ! rz_binary_sehat /root/.acme.sh/acme.sh acme; then
         peringatan "get.acme.sh gagal — mencoba tarball acme.sh dari GitHub..."
         _ACME_SRC="$(mktemp -d /tmp/rz-acme-src.XXXXXX)"
-        if curl -fsSL --retry 2 --retry-delay 2 --max-time 120 \
+        if curl -fsSL --retry 2 --retry-delay 2 --max-time 120 --max-filesize 52428800 \
                 -o "${_ACME_SRC}/acme.tar.gz" \
                 https://github.com/acmesh-official/acme.sh/archive/refs/heads/master.tar.gz \
-            && tar xzf "${_ACME_SRC}/acme.tar.gz" -C "$_ACME_SRC" \
+            && timeout 120 tar xzf "${_ACME_SRC}/acme.tar.gz" -C "$_ACME_SRC" \
             && timeout 180 bash "${_ACME_SRC}/acme.sh-master/acme.sh" \
                 --install --home /root/.acme.sh >/dev/null 2>&1; then
             ok "acme.sh terpasang dari tarball GitHub."
@@ -2698,6 +2978,17 @@ fi
 unset RZ_CERT_TERPASANG RZ_RELOADCMD
 [ -s /etc/haproxy/roodyzain.pem ] \
     || gagal "File sertifikat /etc/haproxy/roodyzain.pem kosong/tidak ada."
+# Kunci di .pem wajib cocok dengan sertifikatnya (audit 26 Des
+# 2026): pem lama yang cert-nya valid+cocok domain tapi key-nya
+# pasangan lain dulu lolos LEWATI_TERBIT, HAProxy baru gagal load
+# di restart langkah 15 — instalasi mati di akhir. Cek di sini,
+# sebelum config apa pun ditimpa.
+_RZ_PUB_CRT="$(timeout 15 openssl x509 -in /etc/haproxy/roodyzain.pem -pubkey -noout 2>/dev/null || true)"
+_RZ_PUB_KEY="$(timeout 15 openssl pkey -in /etc/haproxy/roodyzain.pem -pubout 2>/dev/null || true)"
+if [ -z "$_RZ_PUB_CRT" ] || [ "$_RZ_PUB_CRT" != "$_RZ_PUB_KEY" ]; then
+    gagal "Sertifikat /etc/haproxy/roodyzain.pem tidak berpasangan dengan kuncinya (pem rusak/campuran) — HAProxy tidak akan bisa load. Hapus pem lama itu lalu jalankan ulang setup.sh supaya sertifikat diterbitkan bersih."
+fi
+unset _RZ_PUB_CRT _RZ_PUB_KEY
 chmod 600 /etc/haproxy/roodyzain.pem /etc/haproxy/roodyzain.key 2>/dev/null || true
 ok "Sertifikat tersimpan di /etc/haproxy/roodyzain.pem"
 # Cert domain LAMA: nonaktifkan renew-nya SESUDAH cert baru sukses
@@ -2899,6 +3190,31 @@ else
 fi
 unset ASING_DIPINDAH
 
+# Mode panel: simpan blok routing panel dari config lama SEBELUM
+# ditimpa template (panel_backend + acl/use_backend HAProxy,
+# location /panel/ nginx). Bila apply-panel-routing.py panel ada
+# di server, script itu yang memasang ulang routing sesudah
+# service inti jalan (langkah 15) dan blok simpanan ini jadi
+# cadangan bila script gagal; bila script tidak ada, blok simpanan
+# langsung dipasang kembali di bawah sebelum validasi config.
+RZ_PANEL_BLOK_DIR=""
+RZ_PANEL_ROUTING_SCRIPT=""
+RZ_PANEL_BLOK_ADA=0
+if [ "$RZ_MODE_PANEL_AKTIF" = "1" ]; then
+    RZ_PANEL_BLOK_DIR="$(mktemp -d /tmp/rz-panel-blok.XXXXXX 2>/dev/null || echo "")"
+    RZ_PANEL_ROUTING_SCRIPT="$(rz_cari_apply_panel_routing)"
+    if [ -n "$RZ_PANEL_BLOK_DIR" ] \
+        && rz_simpan_blok_panel /etc/haproxy/haproxy.cfg \
+            /etc/nginx/conf.d/xray.conf /etc/nginx/nginx.conf \
+            "$RZ_PANEL_BLOK_DIR"; then
+        RZ_PANEL_BLOK_ADA=1
+        info "Blok routing panel lama disimpan (panel_backend/location /panel/)."
+    fi
+    if [ -n "$RZ_PANEL_ROUTING_SCRIPT" ]; then
+        info "apply-panel-routing.py ditemukan: $RZ_PANEL_ROUTING_SCRIPT (dijalankan sesudah service inti jalan)."
+    fi
+fi
+
 rz_salin_atomik "${REPO_DIR}/fodder/Haproxy/haproxy.cfg" /etc/haproxy/haproxy.cfg 644 \
     || gagal "Gagal memasang config HAProxy."
 rz_salin_atomik "${REPO_DIR}/fodder/nginx/nginx.conf" /etc/nginx/nginx.conf 644 \
@@ -2910,6 +3226,22 @@ rz_salin_atomik "${REPO_DIR}/fodder/websocket/ws-stunnel" /usr/bin/ws-stunnel 75
 
 # Hapus config bawaan nginx yang bentrok (default site) bila ada.
 rm -f /etc/nginx/sites-enabled/default
+
+# Mode panel tanpa apply-panel-routing.py: pasang kembali blok
+# routing panel simpanan ke config template baru sekarang, supaya
+# validasi config di bawah ikut memvalidasinya. Bila script panel
+# ada, pemasangan ditunda ke langkah 15 (script yang berwenang;
+# blok simpanan hanya cadangan bila script gagal).
+if [ "$RZ_MODE_PANEL_AKTIF" = "1" ] && [ "$RZ_PANEL_BLOK_ADA" = "1" ] \
+    && [ -z "$RZ_PANEL_ROUTING_SCRIPT" ]; then
+    if rz_pasang_blok_panel "$RZ_PANEL_BLOK_DIR" \
+        /etc/haproxy/haproxy.cfg /etc/nginx/conf.d/xray.conf; then
+        ok "Routing panel lama dipertahankan (panel_backend/location /panel/)."
+    else
+        peringatan "Blok routing panel lama gagal dipasang kembali — routing /panel/ dicatat belum lengkap di akhir."
+        catat_gagal_opsional "Routing panel (/panel/)" "Jalankan apply-panel-routing.py dari panel ROODYZAIN, atau pasang ulang routing /panel/ manual (backend panel_backend + location /panel/)."
+    fi
+fi
 
 # Validasi kering config inti (audit 23 Des 2026): config rusak
 # ketahuan sekarang, bukan sebagai restart gagal di langkah
@@ -3486,25 +3818,50 @@ judul "Memasang script project ke /usr/bin"
 # Sama seperti yang dilakukan menu.sh — disalin ATOMIK (tmp+mv,
 # audit terminal) dari folder repo lokal, bukan diunduh internet.
 JUMLAH=0
+JUMLAH_LEWAT_PANEL=0
 GAGAL_SALIN=()
 for berkas in "${REPO_DIR}"/project/*; do
     [ -f "$berkas" ] || continue
+    # Mode panel: 8 file menu terminal tidak dikembalikan.
+    if [ "$RZ_MODE_PANEL_AKTIF" = "1" ] && rz_file_menu "$(basename "$berkas")"; then
+        JUMLAH_LEWAT_PANEL=$((JUMLAH_LEWAT_PANEL + 1))
+        continue
+    fi
     if rz_salin_atomik "$berkas" "/usr/bin/$(basename "$berkas")"; then
         JUMLAH=$((JUMLAH + 1))
     else
         GAGAL_SALIN+=("$(basename "$berkas")")
     fi
 done
+if [ "$RZ_MODE_PANEL_AKTIF" = "1" ]; then
+    # Menu terminal sisa era terminal juga dibuang: keadaan akhir
+    # mode panel memang tanpa menu (sama seperti sesudah panel
+    # memasang), bukan sekadar tidak disalin ulang.
+    for _menu_file in $RZ_MENU_FILES; do
+        rm -f "/usr/bin/${_menu_file}"
+    done
+    unset _menu_file
+    info "Mode panel: ${JUMLAH_LEWAT_PANEL} file menu terminal dilewati + sisa menu di /usr/bin dibuang."
+fi
+unset JUMLAH_LEWAT_PANEL
 if [ "${#GAGAL_SALIN[@]}" -gt 0 ]; then
     gagal "Gagal memasang script project: ${GAGAL_SALIN[*]} — periksa ruang disk /usr/bin, lalu jalankan ulang setup.sh."
 fi
 unset GAGAL_SALIN
 # Verifikasi /usr/bin/menu benar-benar terpasang + bisa jalan.
-if [ ! -x /usr/bin/menu ] || [ ! -s /usr/bin/rzlib ] \
-    || ! bash -n /usr/bin/menu 2>/dev/null; then
-    gagal "Verifikasi gagal: /usr/bin/menu atau /usr/bin/rzlib tidak terpasang dengan benar."
+# Mode panel: menu memang tidak ada; yang diverifikasi rzlib.
+if [ "$RZ_MODE_PANEL_AKTIF" = "1" ]; then
+    if [ ! -s /usr/bin/rzlib ] || ! bash -n /usr/bin/rzlib 2>/dev/null; then
+        gagal "Verifikasi gagal: /usr/bin/rzlib tidak terpasang dengan benar (mode panel)."
+    fi
+    ok "${JUMLAH} script project terpasang di /usr/bin (mode panel, tanpa menu; rzlib terverifikasi)."
+else
+    if [ ! -x /usr/bin/menu ] || [ ! -s /usr/bin/rzlib ] \
+        || ! bash -n /usr/bin/menu 2>/dev/null; then
+        gagal "Verifikasi gagal: /usr/bin/menu atau /usr/bin/rzlib tidak terpasang dengan benar."
+    fi
+    ok "${JUMLAH} script project terpasang di /usr/bin (menu terverifikasi)."
 fi
-ok "${JUMLAH} script project terpasang di /usr/bin (menu terverifikasi)."
 
 # ------------------------------------------------------------------
 # 14. Cron: exp, autokill, logclear, backup, renew sertifikat
@@ -3551,6 +3908,16 @@ ok "Cron /etc/cron.d/roodyzain terpasang."
 # ------------------------------------------------------------------
 judul "Mengaktifkan menu otomatis saat login SSH"
 
+if [ "$RZ_MODE_PANEL_AKTIF" = "1" ]; then
+    # Mode panel: auto-menu tidak dikembalikan; hook lama dibuang
+    # supaya login SSH tidak membuka menu yang memang tidak ada.
+    if rz_hapus_auto_menu "$HOME/.bashrc"; then
+        ok "Mode panel: auto-menu tidak dipasang (hook lama di $HOME/.bashrc dibuang bila ada)."
+    else
+        peringatan "Mode panel: hook auto-menu lama di $HOME/.bashrc gagal dibuang — hapus blok 'ROODYZAIN auto-menu' manual."
+        catat_gagal_opsional "Auto-menu lama (mode panel)" "Hapus blok '# ROODYZAIN auto-menu' dari $HOME/.bashrc manual."
+    fi
+else
 # Buka `menu` otomatis setiap login SSH interaktif, supaya tidak perlu
 # ketik `menu` manual. Hanya untuk shell interaktif via SSH ($SSH_TTY)
 # dan bila perintah `menu` tersedia — scp, SSH non-interaktif, dan
@@ -3568,6 +3935,7 @@ BASHEOF
     ok "Menu otomatis saat login SSH aktif ($HOOK_BASHRC)."
 else
     ok "Menu otomatis saat login SSH sudah aktif."
+fi
 fi
 
 # ------------------------------------------------------------------
@@ -3702,6 +4070,54 @@ else
     ok "Service inti dinyalakan (verifikasi akhir sesudah SlowDNS)."
 fi
 
+# Mode panel: pasang ulang routing /panel/ sesudah HAProxy/Nginx
+# jalan dengan config template baru. apply-panel-routing.py panel
+# yang berwenang bila ada di server; gagal = blok simpanan langkah
+# 9 dipasang sebagai cadangan + reload. Tidak ada script dan tidak
+# ada blok simpanan = routing panel dicatat BELUM LENGKAP, bukan
+# diam-diam hilang (fresh panel: Start Installation panel biasanya
+# memasang routing sesudah setup.sh, catatan ini yang menandainya).
+if [ "$RZ_MODE_PANEL_AKTIF" = "1" ]; then
+    if [ -n "${RZ_PANEL_ROUTING_SCRIPT:-}" ]; then
+        info "Memasang ulang routing panel: $RZ_PANEL_ROUTING_SCRIPT"
+        if timeout 300 python3 "$RZ_PANEL_ROUTING_SCRIPT"; then
+            if rz_validasi_config_inti /etc/haproxy/haproxy.cfg /etc/nginx/nginx.conf; then
+                # Reload supaya routing aktif di proses berjalan,
+                # bukan hanya di file config (script panel mungkin
+                # sudah reload sendiri; reload kedua tidak berbahaya).
+                timeout 120 systemctl reload nginx >/dev/null 2>&1 || true
+                timeout 120 systemctl reload haproxy >/dev/null 2>&1 || true
+                ok "Routing panel terpasang ulang (apply-panel-routing.py) + config valid + HAProxy/Nginx di-reload."
+            else
+                peringatan "apply-panel-routing.py jalan tapi config HAProxy/Nginx tidak valid sesudahnya."
+                catat_gagal_opsional "Routing panel (/panel/)" "Cek: haproxy -c -f /etc/haproxy/haproxy.cfg ; nginx -t — lalu jalankan ulang apply-panel-routing.py dari panel."
+            fi
+        else
+            peringatan "apply-panel-routing.py GAGAL — mencoba blok routing panel simpanan."
+            if [ "${RZ_PANEL_BLOK_ADA:-0}" = "1" ] \
+                && rz_pasang_blok_panel "$RZ_PANEL_BLOK_DIR" \
+                    /etc/haproxy/haproxy.cfg /etc/nginx/conf.d/xray.conf \
+                && rz_validasi_config_inti /etc/haproxy/haproxy.cfg /etc/nginx/nginx.conf; then
+                timeout 120 systemctl restart nginx >/dev/null 2>&1 || true
+                timeout 120 systemctl restart haproxy >/dev/null 2>&1 || true
+                if timeout 15 systemctl is-active --quiet haproxy 2>/dev/null \
+                    && timeout 15 systemctl is-active --quiet nginx 2>/dev/null; then
+                    ok "Routing panel dipasang dari blok simpanan (panel_backend/location /panel/) + HAProxy/Nginx active."
+                else
+                    catat_gagal_opsional "Routing panel (/panel/)" "Blok simpanan terpasang tapi HAProxy/Nginx tidak active. Cek: systemctl status haproxy nginx --no-pager"
+                fi
+            else
+                catat_gagal_opsional "Routing panel (/panel/)" "Jalankan apply-panel-routing.py dari panel ROODYZAIN manual, lalu cek https://<domain>/panel/ dari HP."
+            fi
+        fi
+    elif [ "${RZ_PANEL_BLOK_ADA:-0}" != "1" ]; then
+        peringatan "Mode panel tapi apply-panel-routing.py tidak ditemukan dan tidak ada blok routing lama — routing /panel/ belum terpasang."
+        catat_gagal_opsional "Routing panel (/panel/)" "Jalankan Start Installation / apply-panel-routing.py dari panel ROODYZAIN, lalu cek https://<domain>/panel/ dari HP."
+    fi
+    [ -n "${RZ_PANEL_BLOK_DIR:-}" ] && rm -rf "$RZ_PANEL_BLOK_DIR"
+    unset RZ_PANEL_BLOK_DIR RZ_PANEL_ROUTING_SCRIPT RZ_PANEL_BLOK_ADA
+fi
+
 # ------------------------------------------------------------------
 # 15b. SlowDNS 1FTunnel (opsional, best-effort — binary dibundel repo)
 # ------------------------------------------------------------------
@@ -3733,9 +4149,26 @@ unset RZ_BUNDEL_SRC RZ_BUNDEL_DST
 # Bila bagian bundel tidak ada, installer LEWATI SlowDNS dengan
 # peringatan (exit 0) — instalasi utama tetap jalan.
 if [ -x /usr/bin/install-slowdns-1ftunnel ]; then
-    RZ_SLOWDNS_DOMAIN="$SLOWDNS_DOMAIN" RZ_DNSTT_DOMAIN="$DOMAIN_DNSTT" RZ_DOMAIN="$DOMAIN" \
-        timeout 900 /usr/bin/install-slowdns-1ftunnel --auto \
-        || peringatan "SlowDNS 1FTunnel belum aktif — pasang belakangan lewat menu Features [16] (install-slowdns-1ftunnel)."
+    # Output installer ditangkap (tetap tampil via tee) supaya
+    # baris BELUM AKTIF buffer/conntrack menandai instalasi belum
+    # lengkap di ringkasan akhir — installer exit 0 untuk dua hal
+    # itu, jadi kode keluar saja tidak cukup.
+    RZ_SLOWDNS_LOG="$(mktemp /tmp/rz-slowdns-setup.XXXXXX 2>/dev/null || echo /tmp/rz-slowdns-setup.log)"
+    RZ_SLOWDNS_RC=0
+    RZ_LOCK_HELD=1 RZ_SLOWDNS_DOMAIN="$SLOWDNS_DOMAIN" RZ_DNSTT_DOMAIN="$DOMAIN_DNSTT" RZ_DOMAIN="$DOMAIN" \
+        timeout 900 /usr/bin/install-slowdns-1ftunnel --auto 2>&1 \
+        | tee "$RZ_SLOWDNS_LOG" || RZ_SLOWDNS_RC=$?
+    if [ "$RZ_SLOWDNS_RC" != "0" ]; then
+        peringatan "SlowDNS 1FTunnel belum aktif — pasang belakangan lewat menu Features [16] (install-slowdns-1ftunnel)."
+    fi
+    if grep -qs "BELUM AKTIF buffer" "$RZ_SLOWDNS_LOG"; then
+        catat_gagal_opsional "Buffer UDP SlowDNS" "Cap buffer 416KB belum aktif. Jalankan: tuneslowdns — atau install-slowdns-1ftunnel ulang, lalu cek sysctl net.core.rmem_max (wajib 212992)."
+    fi
+    if grep -qs "BELUM AKTIF conntrack" "$RZ_SLOWDNS_LOG"; then
+        catat_gagal_opsional "Conntrack SlowDNS" "Conntrack 262144 + NOTRACK UDP 53 belum persisten. Jalankan: fix — atau install-slowdns-1ftunnel ulang, cek /etc/sysctl.d/zz-roodyzain-conntrack.conf."
+    fi
+    rm -f "$RZ_SLOWDNS_LOG"
+    unset RZ_SLOWDNS_LOG RZ_SLOWDNS_RC
 else
     peringatan "install-slowdns-1ftunnel tidak ditemukan di /usr/bin — SlowDNS dilewati."
 fi
@@ -3858,7 +4291,11 @@ echo ""
 echo -e "  Sertifikat    : /etc/haproxy/roodyzain.pem (auto-renew via cron jam 01:00)"
 echo -e "  Database akun : /etc/xray/{vmess,vless,trojan,shadowsocks,ssh}/"
 echo ""
-echo -e "  Buka menu admin dengan perintah:  ${HIJAU}menu${RESET}"
+if [ "$RZ_MODE_PANEL_AKTIF" = "1" ]; then
+    echo -e "  Mode panel: buka panel ROODYZAIN di browser (https://${DOMAIN}/panel/), menu terminal tidak dipasang."
+else
+    echo -e "  Buka menu admin dengan perintah:  ${HIJAU}menu${RESET}"
+fi
 echo ""
 echo -e "  Kontak: ${UNGU}t.me/Uudhh_bot${RESET}"
 echo -e "${HIJAU}══════════════════════════════════════════════════════════════${RESET}"

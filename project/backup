@@ -6,7 +6,8 @@
 #   sshd_config(+d), sysctl ROODYZAIN, aturan iptables tersimpan,
 #   SEMUA unit systemd ROODYZAIN (termasuk badvpn-7100..7600),
 #   /etc/default/dropbear+sslh, fail2ban, cron ROODYZAIN, keypair
-#   SlowDNS (/root/slowdns*), config hysteria2/openvpn/udp-custom
+#   SlowDNS (/root/slowdns* termasuk Surya + unit loopback-nya),
+#   sysctl zz-roodyzain-conntrack.conf, config hysteria2/openvpn/udp-custom
 #   (bila ada; yang tidak ada dilewati dengan peringatan). Symlink/
 #   hardlink di-dereference saat backup supaya arsip tidak memuat
 #   link (restore menolak link). File backup mode 600.
@@ -82,7 +83,9 @@ RZ_TG_MAX_FILE_BYTES=51380224
 RZ_RESTORE_ROOT="${RZ_RESTORE_ROOT:-/}"
 # Semua service ROODYZAIN: restore/features restart+enable+verifikasi
 # yang unitnya ada. BadVPN satu skema: badvpn-<port> 7100..7600.
-RZ_ALL_SERVICES="xray haproxy nginx ssh dropbear ws-stunnel sslh slowdns-1ftunnel slowdns-hc-loopback hysteria2 udp-custom openvpn-server@server fail2ban cron badvpn-7100 badvpn-7200 badvpn-7300 badvpn-7400 badvpn-7500 badvpn-7600"
+# Satu sumber dengan rzlib (RZ_ALL_SERVICES di sana menang); fallback
+# di bawah WAJIB sama persis, termasuk slowdns-surya-loopback.
+RZ_ALL_SERVICES="${RZ_ALL_SERVICES:-xray haproxy nginx ssh dropbear ws-stunnel sslh slowdns-1ftunnel slowdns-hc-loopback slowdns-surya-loopback hysteria2 udp-custom openvpn-server@server fail2ban cron badvpn-7100 badvpn-7200 badvpn-7300 badvpn-7400 badvpn-7500 badvpn-7600}"
 
 # validasi_arsip <tar.gz> — 0 bila aman diekstrak: tanpa path
 # absolut/../, symlink, hardlink, setuid/setgid, device, fifo.
@@ -128,11 +131,13 @@ do_backup() {
                /etc/sysctl.d/dnstt.conf
                /etc/sysctl.d/99-roodyzain.conf
                /etc/sysctl.d/zz-roodyzain-udp-buffer.conf
+               /etc/sysctl.d/zz-roodyzain-conntrack.conf
                /etc/iptables/rules.v4 /etc/iptables/rules.v6
                /etc/systemd/system/xray.service
                /etc/systemd/system/ws-stunnel.service
                /etc/systemd/system/slowdns-1ftunnel.service
                /etc/systemd/system/slowdns-hc-loopback.service
+               /etc/systemd/system/slowdns-surya-loopback.service
                /etc/systemd/system/hysteria2.service
                /etc/systemd/system/udp-custom.service
                /etc/systemd/system/badvpn-7100.service
@@ -143,7 +148,7 @@ do_backup() {
                /etc/systemd/system/badvpn-7600.service
                /etc/fail2ban/jail.local
                /etc/cron.d/roodyzain /etc/cron.d/roodyzain-guard
-               /root/slowdns /root/slowdns-1ftunnel
+               /root/slowdns /root/slowdns-1ftunnel /root/slowdns-surya
                /etc/hysteria2 /etc/openvpn /etc/udp-custom)
     fi
     for p in "${paths[@]}"; do

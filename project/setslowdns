@@ -39,11 +39,61 @@ fi
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
 
+# Lock instalasi (audit 26 Des 2026): alat pengubah service/config
+# tidak boleh jalan bersamaan dengan setup.sh/alat sejenis. Lock
+# dipegang selama alat jalan (fd CLOEXEC). Pengecualian:
+# RZ_LOCK_HELD=1 (dipanggil setup.sh) dan holder leluhur (cron).
+RZ_LOCK_SUDAH=0
+_rz_lock_holder_leluhur() {
+    local lock="$1" inode pid ppid hops=0 stat_line
+    inode="$(stat -c %i "$lock" 2>/dev/null)" || return 1
+    [ -n "$inode" ] || return 1
+    pid="$(awk -v ino=":$inode" '$2 == "FLOCK" && $6 ~ (ino "$") { print $5; exit }' /proc/locks 2>/dev/null)"
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$pid" = "$$" ] && return 0
+    ppid="$$"
+    while [ "$ppid" -gt 1 ] && [ "$hops" -lt 32 ]; do
+        stat_line="$(cat "/proc/$ppid/stat" 2>/dev/null)" || return 1
+        stat_line="${stat_line##*) }"
+        # shellcheck disable=SC2086
+        set -- $stat_line
+        ppid="${2:-}"
+        case "$ppid" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$ppid" = "$pid" ] && return 0
+        hops=$((hops + 1))
+    done
+    return 1
+}
+_rz_lock_install() {
+    [ "${RZ_LOCK_SUDAH:-0}" = "1" ] && return 0
+    [ "${RZ_LOCK_HELD:-0}" = "1" ] && { RZ_LOCK_SUDAH=1; return 0; }
+    command -v flock >/dev/null 2>&1 || return 0
+    local _lock="${RZ_INSTALL_LOCK:-/var/lock/roodyzain-install.lock}"
+    [ -e "$_lock" ] || return 0
+    ( exec {RZ_LOCK_FD}>>"$_lock" ) 2>/dev/null || return 0
+    exec {RZ_LOCK_FD}>>"$_lock"
+    if flock -n "$RZ_LOCK_FD"; then
+        RZ_LOCK_SUDAH=1
+        return 0
+    fi
+    if _rz_lock_holder_leluhur "$_lock"; then
+        exec {RZ_LOCK_FD}>&-
+        RZ_LOCK_SUDAH=1
+        return 0
+    fi
+    exec {RZ_LOCK_FD}>&-
+    return 1
+}
+
+
 # Validasi format domain: huruf/angka/strip per label, dipisah titik,
 # minimal 2 label, TLD minimal 2 huruf.
 valid_domain() {
     local d="$1"
-    [[ "$d" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] \
+    # Label maks 63 + total maks 253 (audit 26 Des 2026): dulu label
+    # raksasa lolos, masuk unit, lalu binary gagal start.
+    [ "${#d}" -le 253 ] \
+        && [[ "$d" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]] \
         && [[ "$d" =~ \.[a-z]{2,}$ ]]
 }
 
@@ -58,6 +108,10 @@ fi
 new_domain="${1:-}"
 new_domain="$(echo "$new_domain" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
 
+if ! _rz_lock_install; then
+    echo -e "${RED}Instalasi/alat ROODYZAIN lain sedang berjalan — tunggu selesai, lalu ulangi.${RESET}" >&2
+    exit 1
+fi
 clear
 rz_header "DOMAIN SLOWDNS (HC)"
 if [ -f "$SLOWDNS_1FT_SERVICE" ] && [ -f "$SLOWDNS_HC_SERVICE" ]; then
@@ -119,25 +173,29 @@ if ! sed -i -E "s|(server\.key[[:space:]]+)[^[:space:]]+|\1${new_domain}|" "$SLO
 fi
 
 # Pastikan penggantian benar-benar terjadi di kedua file.
-if ! grep -q -- "-hc-domain $new_domain" "$SLOWDNS_1FT_SERVICE" \
-    || ! grep -q -- "server.key $new_domain" "$SLOWDNS_HC_SERVICE"; then
+if ! grep -qF -- "-hc-domain $new_domain" "$SLOWDNS_1FT_SERVICE" \
+    || ! grep -qF -- "server.key $new_domain" "$SLOWDNS_HC_SERVICE"; then
     echo -e "${RED}Domain baru tidak ditemukan di service setelah diubah. Service dikembalikan.${RESET}"
     restore_services
     exit 1
 fi
 
-timeout 60 systemctl daemon-reload
 restart_ok=1
+if ! timeout 60 systemctl daemon-reload; then
+    echo -e "${RED}systemctl daemon-reload GAGAL — unit baru belum tentu terbaca, service dikembalikan.${RESET}"
+    restore_services
+    exit 1
+fi
 timeout 60 systemctl restart slowdns-1ftunnel slowdns-hc-loopback || restart_ok=0
 sleep 2
 
-if [ "$restart_ok" = "1" ] && systemctl is-active --quiet slowdns-1ftunnel && systemctl is-active --quiet slowdns-hc-loopback; then
+if [ "$restart_ok" = "1" ] && timeout 15 systemctl is-active --quiet slowdns-1ftunnel && timeout 15 systemctl is-active --quiet slowdns-hc-loopback; then
     if ! printf '%s\n' "$new_domain" > "$SLOWDNS_DOMAIN_FILE" 2>/dev/null; then
         echo -e "${RED}Gagal menyimpan $SLOWDNS_DOMAIN_FILE — domain di service sudah berubah, catat manual: $new_domain${RESET}"
         exit 1
     fi
     echo -e "${GREEN}Domain SlowDNS diubah menjadi: $new_domain${RESET}"
-    if ss -uln 2>/dev/null | grep -q ":53 "; then
+    if timeout 15 ss -uln 2>/dev/null | grep -q ":53 "; then
         echo -e "${GREEN}SlowDNS aktif (UDP 53 mendengarkan).${RESET}"
     else
         echo -e "${YELLOW}Service jalan, tapi UDP 53 belum terlihat mendengarkan. Cek 'ss -uln | grep 53'.${RESET}"

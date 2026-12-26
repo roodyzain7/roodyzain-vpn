@@ -60,7 +60,7 @@ restart_all() {
     # ws-stunnel/sslh/slowdns/hysteria2/udp-custom/openvpn/
     # (ws.service lama TIDAK ikut: berebut port 10015 dgn ws-stunnel)
     # fail2ban/cron/badvpn-7100..7600 ikut, diverifikasi aktif.
-    local services="${RZ_ALL_SERVICES:-xray haproxy nginx ssh dropbear ws-stunnel sslh slowdns-1ftunnel slowdns-hc-loopback hysteria2 udp-custom openvpn-server@server fail2ban cron badvpn-7100 badvpn-7200 badvpn-7300 badvpn-7400 badvpn-7500 badvpn-7600}"
+    local services="${RZ_ALL_SERVICES:-xray haproxy nginx ssh dropbear ws-stunnel sslh slowdns-1ftunnel slowdns-hc-loopback slowdns-surya-loopback hysteria2 udp-custom openvpn-server@server fail2ban cron badvpn-7100 badvpn-7200 badvpn-7300 badvpn-7400 badvpn-7500 badvpn-7600}"
     local svc gagal=0
     for svc in $services; do
         timeout 60 systemctl cat "$svc" >/dev/null 2>&1 || continue

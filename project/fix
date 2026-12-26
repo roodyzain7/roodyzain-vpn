@@ -2,7 +2,9 @@
 # ROODYZAIN — fix: periksa dan perbaiki otomatis service yang OFF.
 #
 # Memeriksa service inti (xray, haproxy, nginx, ssh, dropbear,
-# ws-stunnel, hysteria2, openvpn-server@server, badvpn-7100..7600) plus SLOWDNS (binary gabungan, UDP 53) dan UDP HC
+# ws-stunnel, hysteria2, openvpn-server@server, badvpn-7100..7600),
+# sslh + loopback HC/Surya (hanya bila unitnya ada), plus SLOWDNS
+# (binary gabungan, UDP 53) dan UDP HC
 # (udp-custom, hanya bila binary/unitnya ada). Bila semuanya ON, tidak
 # melakukan apa-apa. Bila ada yang OFF, restart HANYA service yang
 # OFF itu lalu cek ulang. Satu-satunya config yang dibuat: config
@@ -55,16 +57,78 @@ case "${1:-}" in
     --auto|auto) AUTO_MODE=1 ;;
 esac
 
-# Mode auto jangan menyalakan haproxy/nginx di tengah penerbitan
-# sertifikat acme standalone (pre-hook sengaja mengosongkan port 80)
-# atau di tengah instalasi — itu menggagalkan validasi CA.
-if [ "$AUTO_MODE" -eq 1 ]; then
-    if command -v flock >/dev/null 2>&1 && ! flock -n /var/lock/roodyzain-install.lock true 2>/dev/null; then
-        exit 0
+
+# Lock instalasi (audit 26 Des 2026): alat yang mengubah service/
+# config tidak boleh jalan bersamaan dengan setup.sh (atau alat
+# sejenis lain) — dulu hanya menu.sh + cron yang mengecek, jadi
+# fix/manage-hostnames/domain2/warp/setnameserver/selfupdate bisa
+# me-restart haproxy/nginx di tengah acme standalone setup.sh dan
+# menggagalkan sertifikat, atau menimpa /usr/bin di tengah langkah
+# salin project. Lock dipegang selama alat ini jalan (fd CLOEXEC,
+# lepas otomatis saat exit) supaya cron/setup berikutnya menunggu/
+# melewati. Pengecualian: RZ_LOCK_HELD=1 (dipanggil setup.sh yang
+# sudah memegang lock) dan holder-nya LELUHUR proses ini (wrapper
+# flock cron: `flock install.lock ... fix --auto` — dulu fix
+# mengecek lock yang dipegang wrapper cron-nya sendiri lalu exit 0
+# diam-diam, jadi fix --auto dari cron TIDAK PERNAH jalan).
+RZ_LOCK_SUDAH=0
+_rz_lock_holder_leluhur() {
+    local lock="$1" inode pid ppid hops=0 stat_line
+    inode="$(stat -c %i "$lock" 2>/dev/null)" || return 1
+    [ -n "$inode" ] || return 1
+    pid="$(awk -v ino=":$inode" '$2 == "FLOCK" && $6 ~ (ino "$") { print $5; exit }' /proc/locks 2>/dev/null)"
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$pid" = "$$" ] && return 0
+    ppid="$$"
+    while [ "$ppid" -gt 1 ] && [ "$hops" -lt 32 ]; do
+        stat_line="$(cat "/proc/$ppid/stat" 2>/dev/null)" || return 1
+        stat_line="${stat_line##*) }"
+        # shellcheck disable=SC2086
+        set -- $stat_line
+        ppid="${2:-}"
+        case "$ppid" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$ppid" = "$pid" ] && return 0
+        hops=$((hops + 1))
+    done
+    return 1
+}
+_rz_lock_install() {
+    [ "${RZ_LOCK_SUDAH:-0}" = "1" ] && return 0
+    [ "${RZ_LOCK_HELD:-0}" = "1" ] && { RZ_LOCK_SUDAH=1; return 0; }
+    command -v flock >/dev/null 2>&1 || return 0
+    local _lock="${RZ_INSTALL_LOCK:-/var/lock/roodyzain-install.lock}"
+    [ -e "$_lock" ] || return 0
+    # Tes buka di subshell dulu: `exec ... 2>/dev/null` di shell ini
+    # akan membelokkan stderr permanen, dan exec yang gagal membuka
+    # file membunuh shell non-interaktif.
+    ( exec {RZ_LOCK_FD}>>"$_lock" ) 2>/dev/null || return 0
+    exec {RZ_LOCK_FD}>>"$_lock"
+    if flock -n "$RZ_LOCK_FD"; then
+        RZ_LOCK_SUDAH=1
+        return 0
     fi
-    if pgrep -f '/root/\.acme\.sh/acme\.sh' >/dev/null 2>&1; then
-        exit 0
+    if _rz_lock_holder_leluhur "$_lock"; then
+        exec {RZ_LOCK_FD}>&-
+        RZ_LOCK_SUDAH=1
+        return 0
     fi
+    exec {RZ_LOCK_FD}>&-
+    return 1
+}
+
+# Jangan menyalakan haproxy/nginx di tengah penerbitan sertifikat
+# acme standalone (pre-hook sengaja mengosongkan port 80) atau di
+# tengah instalasi — itu menggagalkan validasi CA. Mode --check
+# hanya membaca status, boleh jalan kapan pun.
+if [ "$CHECK_ONLY" -eq 0 ]; then
+    if ! _rz_lock_install; then
+        [ "$AUTO_MODE" -eq 1 ] && exit 0
+        echo -e "${RED}Instalasi/alat ROODYZAIN lain sedang berjalan (lock instalasi dipegang) — tunggu selesai (tail -f /var/log/roodyzain-install.log), lalu ulangi fix.${RESET}" >&2
+        exit 1
+    fi
+fi
+if [ "$AUTO_MODE" -eq 1 ] && pgrep -f '/root/\.acme\.sh/acme\.sh' >/dev/null 2>&1; then
+    exit 0
 fi
 
 # State anti-spam mode --auto: daftar service yang masih gagal pada
@@ -80,12 +144,17 @@ SERVICES="xray haproxy nginx ssh dropbear ws-stunnel"
 # matinya tidak senyap (brute-force + cron renew/exp berhenti diam).
 # Khusus badvpn-<port> mode interaktif tetap masuk daftar OFF supaya
 # tawaran install di Tahap 3 jalan; mode --check/--auto dilewati.
-SERVICES_OPSIONAL="hysteria2 openvpn-server@server fail2ban cron badvpn-7100 badvpn-7200 badvpn-7300 badvpn-7400 badvpn-7500 badvpn-7600"
+# sslh + slowdns-hc-loopback + slowdns-surya-loopback ikut di sini
+# (audit silang 26 Des 2026): hanya diperiksa bila unitnya ada,
+# restart bila mati, dan tidak diklaim ON bila mati — dulu sslh/
+# loopback mati senyap dan SLOWDNS tetap dilaporkan ON padahal
+# jalur HC/Surya/SSH-SlowDNS putus di sslh/loopback.
+SERVICES_OPSIONAL="sslh slowdns-hc-loopback slowdns-surya-loopback hysteria2 openvpn-server@server fail2ban cron badvpn-7100 badvpn-7200 badvpn-7300 badvpn-7400 badvpn-7500 badvpn-7600"
 
 # --- Helper status ---
 
 _svc_on() {  # $1=nama service -> 0 bila aktif
-    systemctl is-active --quiet "$1" 2>/dev/null
+    timeout 15 systemctl is-active --quiet "$1" 2>/dev/null
 }
 
 # SLOWDNS (cara sg1) ON bila dnstt-server aktif dan ada yang listen
@@ -97,7 +166,7 @@ _slowdns_on() {
     else
         _svc_on xray || return 1
     fi
-    ss -uln 2>/dev/null | awk 'NR>1 && $4 ~ /:53$/ {f=1} END{exit !f}'
+    timeout 15 ss -uln 2>/dev/null | awk 'NR>1 && $4 ~ /:53$/ {f=1} END{exit !f}'
 }
 
 # SlowDNS belum pernah terpasang (bukan rusak): unit slowdns-1ftunnel
@@ -257,7 +326,7 @@ _slowdns_run_installer() {
     echo "    Menjalankan install-slowdns-1ftunnel ..."
     # Output installer ditangkap ke log (bukan tampil langsung)
     # supaya `clear` di akhir installer tidak menghapus laporan fix.
-    if install-slowdns-1ftunnel --auto >/tmp/rz-slowdns-install.log 2>&1 \
+    if timeout 900 install-slowdns-1ftunnel --auto >/tmp/rz-slowdns-install.log 2>&1 \
         && _slowdns_on; then
         _report_line "SLOWDNS (UDP 53)" "FIXED (ON)" "$GREEN"
         grep -E "Public key|\(Type (NULL|1F)\)" \
@@ -289,7 +358,7 @@ _slowdns_install_from_url() {
 # (Jangan pakai `systemctl list-unit-files <nama>`: polanya glob, jadi
 # "hysteria2" tidak cocok dengan "hysteria2.service".)
 _unit_exists() {
-    systemctl cat "$1" >/dev/null 2>&1
+    timeout 15 systemctl cat "$1" >/dev/null 2>&1
 }
 
 # Tunggu sampai service aktif (maks ~5 detik). 0 bila akhirnya aktif.
@@ -348,10 +417,10 @@ _repair_dropbear_iptables() {
         return 0
     fi
     for port in $ports; do
-        if iptables -C INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null; then
+        if timeout 15 iptables -w 5 -C INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null; then
             continue
         fi
-        if iptables -I INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null; then
+        if timeout 15 iptables -w 5 -I INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null; then
             berubah=1
         else
             gagal=1
@@ -401,7 +470,7 @@ _rz_slowdns_conntrack() {
             > "$sysctl_file" 2>/dev/null && berubah=1
     fi
     if [ "$berubah" -eq 1 ]; then
-        sysctl -p "$sysctl_file" >/dev/null 2>&1 || true
+        timeout 30 sysctl -p "$sysctl_file" >/dev/null 2>&1 || true
         if command -v netfilter-persistent >/dev/null 2>&1; then
             timeout 60 netfilter-persistent save >/dev/null 2>&1 || true
         fi
@@ -461,6 +530,11 @@ _repair_ws_dead_unit() {
     fi
     timeout 60 systemctl stop ws.service >/dev/null 2>&1 || true
     timeout 60 systemctl disable ws.service >/dev/null 2>&1 || true
+    if _svc_on ws.service; then
+        _report_line "ws.service (lama)" "MASIH GAGAL berhenti (masih active, berebut port 10015)" "$RED"
+        FAILED=$((FAILED + 1)); FAILED_LIST="$FAILED_LIST ws.service"
+        return 0
+    fi
     if rm -f "$dir/ws.service" && [ ! -e "$dir/ws.service" ]; then
         timeout 60 systemctl daemon-reload >/dev/null 2>&1 || true
         _report_line "ws.service (lama)" "FIXED (unit mati dihapus)" "$GREEN"
@@ -489,6 +563,11 @@ _repair_zero_uuid() {
     fi
     if _unit_exists xray; then
         timeout 60 systemctl restart xray >/dev/null 2>&1 || true
+        if ! _wait_on xray; then
+            _report_line "UUID nol Xray" "UUID diganti tapi xray TIDAK active sesudah restart" "$RED"
+            FAILED=$((FAILED + 1)); FAILED_LIST="$FAILED_LIST uuid-nol"
+            return 0
+        fi
     fi
     _report_line "UUID nol Xray" "FIXED (diganti UUID acak + restart xray)" "$GREEN"
     FIXED=$((FIXED + 1)); FIXED_LIST="$FIXED_LIST uuid-nol"
@@ -512,6 +591,11 @@ _repair_hysteria_default_pass() {
     chmod 600 "$cfg" 2>/dev/null || true
     if _unit_exists hysteria2; then
         timeout 60 systemctl restart hysteria2 >/dev/null 2>&1 || true
+        if ! _wait_on hysteria2; then
+            _report_line "Password Hysteria2" "password dirotasi tapi hysteria2 TIDAK active sesudah restart" "$RED"
+            FAILED=$((FAILED + 1)); FAILED_LIST="$FAILED_LIST hysteria-pass"
+            return 0
+        fi
     fi
     _report_line "Password Hysteria2" "FIXED (password bawaan dirotasi acak)" "$GREEN"
     FIXED=$((FIXED + 1)); FIXED_LIST="$FIXED_LIST hysteria-pass"
@@ -732,7 +816,7 @@ if [ "$AUTO_MODE" -eq 0 ]; then
     fi
     if [ "$UDPGW_MISSING" -eq 1 ] && type udpgw >/dev/null 2>&1; then
         echo "badvpn-udpgw belum terpasang / masih skema lama — memasang via 'udpgw install'..."
-        if udpgw install; then
+        if timeout 2700 udpgw install; then
             echo -e "${GREEN}badvpn-udpgw terpasang.${RESET}"
         else
             echo -e "${RED}Install badvpn-udpgw GAGAL — lihat /var/log/roodyzain-udpgw-build.log.${RESET}"
@@ -782,13 +866,16 @@ if [ "$SLOWDNS_BAD" -eq 1 ]; then
     else
         if _unit_exists slowdns-1ftunnel; then
             printf '  %-24s : restart slowdns... ' "SLOWDNS (UDP 53)"
-            if timeout 60 systemctl restart slowdns-1ftunnel slowdns-hc-loopback 2>/dev/null && _wait_on slowdns-1ftunnel && _slowdns_on; then
+            _rz_svc_restart=(slowdns-1ftunnel)
+            _unit_exists slowdns-hc-loopback && _rz_svc_restart+=(slowdns-hc-loopback)
+            _unit_exists slowdns-surya-loopback && _rz_svc_restart+=(slowdns-surya-loopback)
+            if timeout 60 systemctl restart "${_rz_svc_restart[@]}" 2>/dev/null && _wait_on slowdns-1ftunnel && _slowdns_on; then
                 echo -e "${GREEN}FIXED (ON)${RESET}"
                 FIXED=$((FIXED + 1))
                 FIXED_LIST="$FIXED_LIST SLOWDNS"
             else
                 echo -e "${RED}MASIH GAGAL${RESET}"
-                echo "    Cek: systemctl status slowdns-1ftunnel slowdns-hc-loopback"
+                echo "    Cek: systemctl status slowdns-1ftunnel slowdns-hc-loopback slowdns-surya-loopback sslh"
                 FAILED=$((FAILED + 1))
                 FAILED_LIST="$FAILED_LIST SLOWDNS"
             fi

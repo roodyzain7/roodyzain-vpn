@@ -36,6 +36,52 @@ if ! type rz_header >/dev/null 2>&1; then
 fi
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+# Lock instalasi (audit 26 Des 2026): alat pengubah service/config
+# tidak boleh jalan bersamaan dengan setup.sh/alat sejenis. Lock
+# dipegang selama alat jalan (fd CLOEXEC). Pengecualian:
+# RZ_LOCK_HELD=1 (dipanggil setup.sh) dan holder leluhur (cron).
+RZ_LOCK_SUDAH=0
+_rz_lock_holder_leluhur() {
+    local lock="$1" inode pid ppid hops=0 stat_line
+    inode="$(stat -c %i "$lock" 2>/dev/null)" || return 1
+    [ -n "$inode" ] || return 1
+    pid="$(awk -v ino=":$inode" '$2 == "FLOCK" && $6 ~ (ino "$") { print $5; exit }' /proc/locks 2>/dev/null)"
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$pid" = "$$" ] && return 0
+    ppid="$$"
+    while [ "$ppid" -gt 1 ] && [ "$hops" -lt 32 ]; do
+        stat_line="$(cat "/proc/$ppid/stat" 2>/dev/null)" || return 1
+        stat_line="${stat_line##*) }"
+        # shellcheck disable=SC2086
+        set -- $stat_line
+        ppid="${2:-}"
+        case "$ppid" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$ppid" = "$pid" ] && return 0
+        hops=$((hops + 1))
+    done
+    return 1
+}
+_rz_lock_install() {
+    [ "${RZ_LOCK_SUDAH:-0}" = "1" ] && return 0
+    [ "${RZ_LOCK_HELD:-0}" = "1" ] && { RZ_LOCK_SUDAH=1; return 0; }
+    command -v flock >/dev/null 2>&1 || return 0
+    local _lock="${RZ_INSTALL_LOCK:-/var/lock/roodyzain-install.lock}"
+    [ -e "$_lock" ] || return 0
+    ( exec {RZ_LOCK_FD}>>"$_lock" ) 2>/dev/null || return 0
+    exec {RZ_LOCK_FD}>>"$_lock"
+    if flock -n "$RZ_LOCK_FD"; then
+        RZ_LOCK_SUDAH=1
+        return 0
+    fi
+    if _rz_lock_holder_leluhur "$_lock"; then
+        exec {RZ_LOCK_FD}>&-
+        RZ_LOCK_SUDAH=1
+        return 0
+    fi
+    exec {RZ_LOCK_FD}>&-
+    return 1
+}
+
 
 UDPGW_BIN="${UDPGW_BIN:-/usr/bin/badvpn-udpgw}"
 # Skema lama (install sebelum satu skema): binary di /usr/sbin +
@@ -58,7 +104,7 @@ have_systemd() {
 # Binary valid bila bisa dieksekusi dan kenal opsi --listen-addr.
 have_bin_file() {  # <path>
     [ -x "$1" ] || return 1
-    "$1" --help 2>&1 | grep -qi "listen-addr" || return 1
+    timeout 15 "$1" --help 2>&1 | grep -qi "listen-addr" || return 1
     return 0
 }
 have_bin() { have_bin_file "$UDPGW_BIN"; }
@@ -115,7 +161,10 @@ write_units() {
             echo "Unit ditulis: $unit"
         fi
     done
-    have_systemd && timeout 60 systemctl daemon-reload >/dev/null 2>&1
+    if have_systemd && ! timeout 60 systemctl daemon-reload >/dev/null 2>&1; then
+        echo -e "${RED}systemctl daemon-reload GAGAL — unit badvpn baru belum tentu terbaca.${RESET}" >&2
+        return 1
+    fi
     return 0
 }
 
@@ -123,7 +172,7 @@ active_ports() {
     local p out=""
     have_systemd || return 0
     for p in $UDPGW_PORTS; do
-        if systemctl is-active --quiet "$(unit_name "$p")" 2>/dev/null; then
+        if timeout 15 systemctl is-active --quiet "$(unit_name "$p")" 2>/dev/null; then
             out="$out $p"
         fi
     done
@@ -150,17 +199,17 @@ cmd_status() {
     fi
     echo "----------------------------------------"
     echo "Hysteria2 (UDP 443):"
-    if have_systemd && systemctl is-active --quiet hysteria2 2>/dev/null; then
+    if have_systemd && timeout 15 systemctl is-active --quiet hysteria2 2>/dev/null; then
         echo -e "  Service hysteria2  : ${GREEN}aktif${RESET}"
     else
         echo "  Service hysteria2  : tidak aktif / tidak ada"
     fi
-    if command -v ss >/dev/null 2>&1 && ss -uln 2>/dev/null | grep -q ':443\b'; then
+    if command -v ss >/dev/null 2>&1 && timeout 15 ss -uln 2>/dev/null | grep -q ':443\b'; then
         echo -e "  UDP 443            : ${GREEN}listen (Hysteria2)${RESET}"
     else
         echo "  UDP 443            : tidak listen"
     fi
-    if have_systemd && systemctl is-active --quiet udp-custom 2>/dev/null; then
+    if have_systemd && timeout 15 systemctl is-active --quiet udp-custom 2>/dev/null; then
         echo -e "  Service udp-custom : ${GREEN}aktif${RESET}"
     else
         echo "  Service udp-custom : tidak aktif / tidak ada"
@@ -180,7 +229,7 @@ ensure_deps() {
     fi
     echo "Memasang dependency build:$missing (log: $UDPGW_LOG)..."
     export DEBIAN_FRONTEND=noninteractive
-    { timeout 300 apt-get update -y; timeout 600 apt-get install -y --no-install-recommends -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" build-essential cmake git ca-certificates; } \
+    { timeout 300 apt-get -o DPkg::Lock::Timeout=180 update -y; timeout 600 apt-get install -y --no-install-recommends -o DPkg::Lock::Timeout=180 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" build-essential cmake git ca-certificates; } \
         >>"$UDPGW_LOG" 2>&1
     for c in cmake make cc; do
         command -v "$c" >/dev/null 2>&1 || {
@@ -208,10 +257,10 @@ fetch_src() {
     if command -v git >/dev/null 2>&1 \
         && timeout 120 git clone --depth 1 https://github.com/ambrop72/badvpn "$UDPGW_SRC" >>"$UDPGW_LOG" 2>&1; then
         echo "Source badvpn (git)."
-    elif curl -4 -fsSL --retry 3 --max-time 180 -o /tmp/badvpn-src.tar.gz \
+    elif curl -4 -fsSL --retry 3 --connect-timeout 15 --max-time 180 --max-filesize 104857600 -o /tmp/badvpn-src.tar.gz \
             "https://codeload.github.com/ambrop72/badvpn/tar.gz/refs/heads/master" >>"$UDPGW_LOG" 2>&1 \
         && mkdir -p "$UDPGW_SRC" \
-        && tar xzf /tmp/badvpn-src.tar.gz -C "$UDPGW_SRC" --strip-components=1 >>"$UDPGW_LOG" 2>&1; then
+        && timeout 120 tar xzf /tmp/badvpn-src.tar.gz -C "$UDPGW_SRC" --strip-components=1 >>"$UDPGW_LOG" 2>&1; then
         echo "Source badvpn (tarball)."
     else
         echo -e "${RED}Gagal mengunduh source badvpn (git & tarball) — lihat $UDPGW_LOG.${RESET}"
@@ -273,10 +322,11 @@ start_ports() {
     fi
     local p fail=0 started=""
     for p in $UDPGW_PORTS; do
-        if timeout 60 systemctl enable --now "$(unit_name "$p")" >/dev/null 2>&1; then
+        if timeout 60 systemctl enable --now "$(unit_name "$p")" >/dev/null 2>&1 \
+            && timeout 15 systemctl is-active --quiet "$(unit_name "$p")" 2>/dev/null; then
             started="$started $p"
         else
-            echo -e "${RED}Port $p gagal dihidupkan.${RESET}"
+            echo -e "${RED}Port $p gagal dihidupkan/tidak active.${RESET}"
             fail=$((fail + 1))
         fi
     done
@@ -286,6 +336,10 @@ start_ports() {
 
 manage_ports() {
     local action="$1" p fail=0
+    if ! _rz_lock_install; then
+        echo -e "${RED}Instalasi/alat ROODYZAIN lain sedang berjalan — tunggu selesai, lalu ulangi.${RESET}" >&2
+        return 1
+    fi
     # start/restart: tulis ulang unit yang hilang sebagian dulu
     # (audit 23 Des 2026: dulu hanya unit 7100 dicek, port lain yang
     # unitnya hilang gagal tanpa jalan pulih selain install ulang).
@@ -317,6 +371,10 @@ manage_ports() {
 
 cmd_install() {
     [ "$(id -u)" = "0" ] || { echo -e "${RED}Install harus dijalankan sebagai root.${RESET}"; return 1; }
+    if ! _rz_lock_install; then
+        echo -e "${RED}Instalasi/alat ROODYZAIN lain sedang berjalan — tunggu selesai, lalu ulangi.${RESET}" >&2
+        return 1
+    fi
     build_bin || return 1
     start_ports
 }

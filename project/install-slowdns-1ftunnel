@@ -126,6 +126,52 @@ if ! type rz_header >/dev/null 2>&1; then
 fi
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
+# Lock instalasi (audit 26 Des 2026): alat pengubah service/config
+# tidak boleh jalan bersamaan dengan setup.sh/alat sejenis. Lock
+# dipegang selama alat jalan (fd CLOEXEC). Pengecualian:
+# RZ_LOCK_HELD=1 (dipanggil setup.sh) dan holder leluhur (cron).
+RZ_LOCK_SUDAH=0
+_rz_lock_holder_leluhur() {
+    local lock="$1" inode pid ppid hops=0 stat_line
+    inode="$(stat -c %i "$lock" 2>/dev/null)" || return 1
+    [ -n "$inode" ] || return 1
+    pid="$(awk -v ino=":$inode" '$2 == "FLOCK" && $6 ~ (ino "$") { print $5; exit }' /proc/locks 2>/dev/null)"
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$pid" = "$$" ] && return 0
+    ppid="$$"
+    while [ "$ppid" -gt 1 ] && [ "$hops" -lt 32 ]; do
+        stat_line="$(cat "/proc/$ppid/stat" 2>/dev/null)" || return 1
+        stat_line="${stat_line##*) }"
+        # shellcheck disable=SC2086
+        set -- $stat_line
+        ppid="${2:-}"
+        case "$ppid" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$ppid" = "$pid" ] && return 0
+        hops=$((hops + 1))
+    done
+    return 1
+}
+_rz_lock_install() {
+    [ "${RZ_LOCK_SUDAH:-0}" = "1" ] && return 0
+    [ "${RZ_LOCK_HELD:-0}" = "1" ] && { RZ_LOCK_SUDAH=1; return 0; }
+    command -v flock >/dev/null 2>&1 || return 0
+    local _lock="${RZ_INSTALL_LOCK:-/var/lock/roodyzain-install.lock}"
+    [ -e "$_lock" ] || return 0
+    ( exec {RZ_LOCK_FD}>>"$_lock" ) 2>/dev/null || return 0
+    exec {RZ_LOCK_FD}>>"$_lock"
+    if flock -n "$RZ_LOCK_FD"; then
+        RZ_LOCK_SUDAH=1
+        return 0
+    fi
+    if _rz_lock_holder_leluhur "$_lock"; then
+        exec {RZ_LOCK_FD}>&-
+        RZ_LOCK_SUDAH=1
+        return 0
+    fi
+    exec {RZ_LOCK_FD}>&-
+    return 1
+}
+
 
 # --- Mode tes (RZ_TEST_MODE=1): lewati apt/systemctl/ss/root-check ---
 # Dipakai untuk menguji logika di /tmp tanpa menyentuh sistem.
@@ -136,6 +182,7 @@ TEST_MODE="${RZ_TEST_MODE:-0}"
 HC_AKTIF=1
 HC_PRESERVED_DIFF=0
 SURYA_AKTIF=0
+SURYA_UNIT_ADA=0
 EXTRA_FORWARD_PORTS=""
 BUFFER_OK=1
 CONNTRACK_PERSIST_OK=1
@@ -187,7 +234,7 @@ _rz_ss_udp53() {
         echo "[TEST] cek ss UDP 53 dilewati"
         return 0
     fi
-    ss -uln 2>/dev/null | grep -q ":53 "
+    timeout 15 ss -uln 2>/dev/null | grep -q ":53 "
 }
 
 # _rz_ss_listen <tcp|udp> <port> — 0 bila ada yang listen di port itu.
@@ -197,16 +244,19 @@ _rz_ss_listen() {
         return 0
     fi
     if [ "$1" = "udp" ]; then
-        ss -uln 2>/dev/null | awk -v p=":$2" 'NR>1 && $4 ~ p"$" {f=1} END{exit !f}'
+        timeout 15 ss -uln 2>/dev/null | awk -v p=":$2" 'NR>1 && $4 ~ p"$" {f=1} END{exit !f}'
     else
-        ss -tln 2>/dev/null | awk -v p=":$2" 'NR>1 && $4 ~ p"$" {f=1} END{exit !f}'
+        timeout 15 ss -tln 2>/dev/null | awk -v p=":$2" 'NR>1 && $4 ~ p"$" {f=1} END{exit !f}'
     fi
 }
 
 # Validasi format domain (sama seperti setslowdns/setnameserver).
 valid_domain() {
     local d="$1"
-    [[ "$d" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] \
+    # Label maks 63 + total maks 253 (audit 26 Des 2026): dulu label
+    # raksasa lolos, masuk unit, lalu binary gagal start.
+    [ "${#d}" -le 253 ] \
+        && [[ "$d" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]] \
         && [[ "$d" =~ \.[a-z]{2,}$ ]]
 }
 
@@ -408,6 +458,13 @@ if [ "$TEST_MODE" != "1" ] && [ "$(id -u)" != "0" ]; then
     echo -e "${RED}Harus dijalankan sebagai root.${RESET}"
     exit 1
 fi
+# Lock instalasi: setup.sh memanggil dengan RZ_LOCK_HELD=1 (sudah
+# memegang lock); panggilan mandiri (Features [16]/fix) tidak boleh
+# balapan dengan instalasi yang sedang jalan.
+if [ "$TEST_MODE" != "1" ] && ! _rz_lock_install; then
+    echo -e "${RED}Instalasi/alat ROODYZAIN lain sedang berjalan — tunggu selesai (tail -f /var/log/roodyzain-install.log), lalu ulangi.${RESET}" >&2
+    exit 1
+fi
 
 # SlowDNS UDP 53: tiap query resolver datang dari port sumber unik,
 # jadi tiap query membuat entri conntrack (timeout stream 120 dtk).
@@ -467,10 +524,10 @@ net.netfilter.nf_conntrack_udp_timeout_stream=30'
     # Terapkan juga bila runtime belum 262144 walau file sudah benar
     # (file sysctl lain bisa menimpa saat boot).
     if [ "$berubah" -eq 1 ] \
-        || [ "$(sysctl -n net.netfilter.nf_conntrack_max 2>/dev/null)" != "262144" ]; then
-        sysctl -p "$sysctl_file" >/dev/null 2>&1 || true
+        || [ "$(timeout 15 sysctl -n net.netfilter.nf_conntrack_max 2>/dev/null)" != "262144" ]; then
+        timeout 30 sysctl -p "$sysctl_file" >/dev/null 2>&1 || true
     fi
-    if [ "$(sysctl -n net.netfilter.nf_conntrack_max 2>/dev/null)" != "262144" ]; then
+    if [ "$(timeout 15 sysctl -n net.netfilter.nf_conntrack_max 2>/dev/null)" != "262144" ]; then
         CONNTRACK_PERSIST_OK=0
         echo -e "${RED}PERINGATAN KERAS: nf_conntrack_max runtime bukan 262144 (ada yang menimpa?) — cek sysctl net.netfilter.nf_conntrack_max.${RESET}"
     fi
@@ -517,13 +574,13 @@ net.core.wmem_default=212992'
         echo -e "${RED}PERINGATAN KERAS: gagal menulis $sysctl_file — cap buffer UDP 416KB TIDAK persisten.${RESET}"
         return 0
     fi
-    if ! sysctl -p "$sysctl_file" >/dev/null 2>&1; then
+    if ! timeout 30 sysctl -p "$sysctl_file" >/dev/null 2>&1; then
         BUFFER_OK=0
         echo -e "${RED}PERINGATAN KERAS: sysctl -p $sysctl_file GAGAL — cap buffer 416KB belum tentu terpakai.${RESET}"
         return 0
     fi
     for k in net.core.rmem_max net.core.wmem_max net.core.rmem_default net.core.wmem_default; do
-        v="$(sysctl -n "$k" 2>/dev/null)"
+        v="$(timeout 15 sysctl -n "$k" 2>/dev/null)"
         if [ "$v" != "212992" ]; then
             BUFFER_OK=0
             echo -e "${RED}PERINGATAN KERAS: $k=$v (wajib 212992 / cap 416KB) — ada file sysctl lain yang menimpa, cek /etc/sysctl.d/.${RESET}"
@@ -611,6 +668,26 @@ fi
 
 X1FT_DOMAIN="$(derive_prefixed x1ft "$DOMAIN")"
 NS1FT_DOMAIN="$(derive_prefixed ns1ft "$DOMAIN")"
+# Keempat nameserver + domain utama wajib BEDA (audit 26 Des 2026):
+# setup.sh sudah mengecek, installer mandiri belum — HC=DNSTT dsb
+# membuat routing binary gabungan ambigu, verifikasi listen tetap
+# lolos dan ringkasan bilang terpasang padahal SlowDNS tidak akan
+# connect benar dari HP.
+for _a in "$HC_DOMAIN" "$DNSTT_DOMAIN" "$X1FT_DOMAIN" "$NS1FT_DOMAIN" "$DOMAIN"; do
+    _n=0
+    for _b in "$HC_DOMAIN" "$DNSTT_DOMAIN" "$X1FT_DOMAIN" "$NS1FT_DOMAIN" "$DOMAIN"; do
+        [ "$_a" = "$_b" ] && _n=$((_n + 1))
+    done
+    if [ "$_n" -gt 1 ]; then
+        echo -e "${RED}Nameserver bentrok: $_a dipakai lebih dari sekali (HC/DNSTT/x1ft/ns1ft/domain utama wajib beda).${RESET}"
+        exit 1
+    fi
+    if ! valid_domain "$_a"; then
+        echo -e "${RED}Nameserver turunan tidak valid: $_a (domain utama terlalu panjang?)${RESET}"
+        exit 1
+    fi
+done
+unset _a _b _n
 
 # ==================================================================
 # LANGKAH 1 — Cek binary + SHA (rakit dari bundel repo bila belum
@@ -1147,6 +1224,21 @@ _rz_systemctl daemon-reload || { echo -e "${RED}GAGAL systemctl daemon-reload.${
 # reboot, verifikasi tetap "sukses").
 _RZ_SVC=(slowdns-1ftunnel.service sslh.service)
 [ "$HC_AKTIF" = "1" ] && _RZ_SVC=(slowdns-1ftunnel.service slowdns-hc-loopback.service sslh.service)
+# Surya: forward 5302 di-preserve DAN unit loopback-nya ada =
+# enable+restart eksplisit juga (audit silang 26 Des 2026; dulu
+# unit Surya mati tidak pernah dihidupkan installer, verifikasi
+# listen 5302 langsung gagal tanpa usaha restart). Binary Surya
+# tetap TIDAK dibundel — unit/binary existing operator yang dipakai.
+if [ "$SURYA_AKTIF" = "1" ]; then
+    if [ -f "$SYSTEMD_DIR/slowdns-surya-loopback.service" ]; then
+        SURYA_UNIT_ADA=1
+    elif [ "$SYSTEMD_DIR" = "/etc/systemd/system" ] \
+        && { [ -f /lib/systemd/system/slowdns-surya-loopback.service ] \
+             || [ -f /usr/lib/systemd/system/slowdns-surya-loopback.service ]; }; then
+        SURYA_UNIT_ADA=1
+    fi
+    [ "$SURYA_UNIT_ADA" = "1" ] && _RZ_SVC+=(slowdns-surya-loopback.service)
+fi
 for _svc in "${_RZ_SVC[@]}"; do
     if ! _rz_systemctl enable "$_svc" >/dev/null 2>&1; then
         echo -e "${RED}GAGAL enable $_svc (tidak akan nyala sesudah reboot).${RESET}"
@@ -1171,6 +1263,9 @@ if ! _rz_systemctl is-active --quiet slowdns-1ftunnel 2>/dev/null; then
 fi
 if [ "$HC_AKTIF" = "1" ] && ! _rz_systemctl is-active --quiet slowdns-hc-loopback 2>/dev/null; then
     GAGAL_VERIFIKASI="${GAGAL_VERIFIKASI}\n  - slowdns-hc-loopback TIDAK AKTIF (cek: systemctl status slowdns-hc-loopback --no-pager)"
+fi
+if [ "$SURYA_UNIT_ADA" = "1" ] && ! _rz_systemctl is-active --quiet slowdns-surya-loopback 2>/dev/null; then
+    GAGAL_VERIFIKASI="${GAGAL_VERIFIKASI}\n  - slowdns-surya-loopback TIDAK AKTIF (cek: systemctl status slowdns-surya-loopback --no-pager)"
 fi
 if ! _rz_systemctl is-active --quiet sslh 2>/dev/null; then
     GAGAL_VERIFIKASI="${GAGAL_VERIFIKASI}\n  - sslh TIDAK AKTIF (cek: systemctl status sslh --no-pager; pastikan paket sslh mendukung --anyprot)"
@@ -1257,8 +1352,10 @@ if [ "$HC_AKTIF" = "1" ]; then
 else
     echo -e "  HC (Type NULL) : ${YELLOW}BELUM AKTIF (binary HC loopback 127.0.0.1:5301 tidak tersedia) — 1FTunnel tetap jalan.${RESET}"
 fi
-if [ "$SURYA_AKTIF" = "1" ]; then
-    echo "  Surya          : forward lama -> 127.0.0.1:5302 di-preserve + terverifikasi listen"
+if [ "$SURYA_AKTIF" = "1" ] && [ "$SURYA_UNIT_ADA" = "1" ]; then
+    echo "  Surya          : forward lama -> 127.0.0.1:5302 di-preserve, unit slowdns-surya-loopback di-enable+restart + terverifikasi listen"
+elif [ "$SURYA_AKTIF" = "1" ]; then
+    echo -e "  Surya          : ${YELLOW}BELUM AKTIF (forward 127.0.0.1:5302 di-preserve tapi unit slowdns-surya-loopback tidak ada — pasang unit+binary Surya manual, binary tidak dibundel).${RESET}"
 else
     echo -e "  Surya          : ${YELLOW}BELUM AKTIF (binary Surya tidak dibundel di repo; fresh install tidak otomatis ada — pasang binary loopback 127.0.0.1:5302 + pasangan forward-nya manual).${RESET}"
 fi
@@ -1273,12 +1370,12 @@ echo "    Public key   : $(cat "$DNSTT_DIR/server.pub" 2>/dev/null || echo "(tid
 if [ "$BUFFER_OK" = "1" ]; then
     echo "  Buffer UDP     : cap 416KB (212992, zz-roodyzain-udp-buffer.conf)"
 else
-    echo -e "  Buffer UDP     : ${RED}PERINGATAN — cap 416KB TIDAK terverifikasi (lihat peringatan di atas).${RESET}"
+    echo -e "  Buffer UDP     : ${RED}BELUM AKTIF buffer — cap 416KB TIDAK terverifikasi (lihat peringatan di atas; instalasi BELUM LENGKAP).${RESET}"
 fi
 if [ "$CONNTRACK_PERSIST_OK" = "1" ]; then
     echo "  Conntrack      : 262144 + NOTRACK UDP 53 persisten"
 else
-    echo -e "  Conntrack      : ${RED}PERINGATAN — conntrack/NOTRACK TIDAK persisten penuh (lihat peringatan di atas; bisa hilang sesudah reboot).${RESET}"
+    echo -e "  Conntrack      : ${RED}BELUM AKTIF conntrack — conntrack/NOTRACK TIDAK persisten penuh (lihat peringatan di atas; bisa hilang sesudah reboot; instalasi BELUM LENGKAP).${RESET}"
 fi
 echo
 echo "  PENTING — pastikan record NS berikut sudah menunjuk ke VPS ini:"
