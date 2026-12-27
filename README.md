@@ -39,6 +39,14 @@ ARISCTUNNEL.
   Domain HC `slow.<domain>`, 1FTunnel `x1ft-<domain>` /
   `ns1ft-<domain>` (buat record NS ke VPS ini); nameserver/pubkey
   tetap saat reinstall, buffer UDP cap 416KB (sysctl 212992).
+  Nameserver custom hasil Edit Nameserver panel (HC/x1ft/ns1ft/
+  DNSTT/Surya) dipertahankan + dinormalkan saat reinstall, bukan
+  diturunkan ulang dari domain; HC/Surya/DNSTT yang rantainya
+  belum lengkap dinyatakan BELUM AKTIF di catatan belum lengkap.
+  Dipanggil panel ROODYZAIN (`RZ_MODE_PANEL=1` +
+  `RZ_PANEL_ROUTING_AKHIR=panel`): routing `/panel/` hanya
+  `--keep-bootstrap`, panel tidak direstart dan bootstrap tidak
+  ditutup dari setup — routing akhir tanggung jawab panel.
   Output akun VLESS (terminal + Telegram) menampilkan seksi
   DNSTT DeemXray (Nameserver, Type DNS CAA, MTU 1200, link
   `dnstt://...qtype=CAA...`) hanya bila rantai lengkap: forward

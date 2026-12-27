@@ -405,6 +405,9 @@ rz_backup_sebelum_timpa() {
     # default Dropbear, jail fail2ban, cron ROODYZAIN.
     for rel in etc/xray/config.json etc/xray/domain etc/xray/domain2 \
                etc/xray/dnstt-domain etc/xray/slowdns-domain \
+               etc/xray/slowdns-x1ft-domain \
+               etc/xray/slowdns-ns1ft-domain \
+               etc/xray/slowdns-surya-domain \
                etc/xray/limitip.db etc/xray/limitip.conf \
                etc/xray/telegram.conf etc/xray/acme-email \
                etc/systemd/resolved.conf \
@@ -1732,13 +1735,177 @@ rz_nama_1ft() {
     printf '%s-%s.%s' "$awalan" "${domain%%.*}" "${domain#*.}"
 }
 
-# rz_cek_ns_akhir <domain> <dnstt> <slowdns> — cek record NS slow/
-# dnstt/x1ft/ns1ft. Cetak nama yang NS-nya belum menunjuk domain
-# utama; return 1 bila ada. Override mock: RZ_NS_FILE ("nama target"
-# per baris). Tanpa dig/host: semua dilaporkan belum terverifikasi.
+# --- Nameserver custom lama (audit panel 27 Des 2026) ---
+# Nameserver efektif tinggal di unit slowdns-1ftunnel (flag
+# -hc-domain/-xray-domain, pasangan -dnstt-domain/-dnstt-forward,
+# positional domain sebelum 127.0.0.1:2222), bukan hanya file
+# /etc/xray/*-domain. Installer SlowDNS menurunkan x1ft/ns1ft dari
+# domain utama, jadi custom lama (Edit Nameserver panel /
+# setnameserver) hilang diam-diam saat reinstall bila setup tidak
+# menangkapnya SEBELUM unit ditimpa lalu memasangnya kembali.
+# Helper di bawah menerima path unit sebagai argumen (mock /tmp).
+
+# rz_svc_flag_file <unit> <flag> — nilai flag ExecStart (bentuk
+# "-flag nilai" maupun "-flag=nilai"), kosong bila tidak ada.
+rz_svc_flag_file() {
+    [ -f "$1" ] || return 0
+    awk -v flag="$2" '/^ExecStart=/ {
+        for (i=1;i<=NF;i++) {
+            if ($i==flag) { print $(i+1); exit }
+            if (index($i, flag "=")==1) {
+                print substr($i, length(flag)+2); exit
+            }
+        }
+    }' "$1" 2>/dev/null
+}
+
+# rz_svc_pair_domain_file <unit> <port> — domain pasangan
+# -dnstt-domain yang forward-nya berakhir :<port> (5353 DNSTT
+# DeemXray, 5302 Surya), kosong bila tidak ada. Pasangan dipilih
+# dari port forward-nya, bukan kemunculan pertama.
+rz_svc_pair_domain_file() {
+    [ -f "$1" ] || return 0
+    awk -v port="$2" '/^ExecStart=/ { dom=""; found=""
+        for (i=1;i<=NF;i++) {
+            tok=$i
+            if (tok=="-dnstt-domain") { dom=$(i+1); i++ }
+            else if (index(tok, "-dnstt-domain=")==1) dom=substr(tok, 15)
+            else if (tok=="-dnstt-forward") {
+                if (dom!="" && $(i+1) ~ (":" port "$")) found=dom
+                dom=""; i++
+            }
+            else if (index(tok, "-dnstt-forward=")==1) {
+                if (dom!="" && substr(tok, 16) ~ (":" port "$")) found=dom
+                dom=""
+            }
+        }
+        print found }' "$1" 2>/dev/null
+}
+
+# rz_svc_ns1ft_file <unit> — domain positional sebelum
+# 127.0.0.1:2222 yang TERAKHIR (installer lama menempel custom
+# ns1ft sebagai pasangan positional ekstra sesudah turunan
+# template; yang terakhir itu custom operatornya).
+rz_svc_ns1ft_file() {
+    [ -f "$1" ] || return 0
+    awk '/^ExecStart=/ { for (i=2;i<=NF;i++)
+        if ($i=="127.0.0.1:2222") d=$(i-1) } END { print d }' \
+        "$1" 2>/dev/null
+}
+
+# rz_nameserver_efektif <lama> <turunan-baru> <turunan-lama> —
+# custom lama dipertahankan; turunan domain baru hanya dipakai
+# bila belum ada nama lama, nama lama tidak valid, atau nama lama
+# memang turunan domain lama yang ditinggalkan (ganti domain).
+rz_nameserver_efektif() {
+    local lama="$1" turunan_baru="$2" turunan_lama="$3"
+    if [ -n "$lama" ] && rz_domain_valid "$lama" \
+        && [ "$lama" != "$turunan_lama" ]; then
+        printf '%s' "$lama"
+    else
+        printf '%s' "$turunan_baru"
+    fi
+}
+
+# rz_pasang_nameserver_efektif <unit> <x1ft> <ns1ft> — pasang
+# x1ft/ns1ft efektif ke unit front SlowDNS sesudah installer
+# SlowDNS jalan (installer menurunkan keduanya dari domain).
+# Positional 127.0.0.1:2222 dinormalkan jadi SATU pasangan
+# <ns1ft> (pasangan turunan basi/duplikat dibuang, positional
+# upstream lain dipertahankan); flag lain (HC/DNSTT/Surya/mtu/
+# bind) tidak disentuh. Cetak "berubah" bila unit ditulis,
+# "sama" bila sudah persis; return nonzero = unit TIDAK ditulis.
+rz_pasang_nameserver_efektif() {
+    command -v python3 >/dev/null 2>&1 || return 1
+    RZ_NS_UNIT="$1" RZ_NS_X1FT="$2" RZ_NS_NS1FT="$3" python3 - <<'PYEOF'
+import os, re, shlex, sys, tempfile
+unit = os.environ["RZ_NS_UNIT"]
+x1ft = os.environ["RZ_NS_X1FT"]; ns1ft = os.environ["RZ_NS_NS1FT"]
+DOM = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
+                 r"(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$")
+if not (DOM.match(x1ft) and DOM.match(ns1ft)) or x1ft == ns1ft:
+    sys.exit(2)
+try:
+    text = open(unit, encoding="utf-8", errors="replace").read()
+except OSError:
+    sys.exit(2)
+m = re.search(r"^ExecStart=(.+)$", text, re.M)
+if not m:
+    sys.exit(2)
+try:
+    toks = shlex.split(m.group(1))
+except ValueError:
+    sys.exit(2)
+if not toks:
+    sys.exit(2)
+flags, pos, i, ada_x1ft = [], [], 1, False
+while i < len(toks):
+    tok = toks[i]
+    if tok.startswith("-") and tok != "-":
+        name, eq, _val = tok.partition("=")
+        if eq:
+            if name == "-xray-domain":
+                tok = name + "=" + x1ft; ada_x1ft = True
+            flags.append(tok); i += 1
+        else:
+            if i + 1 >= len(toks):
+                sys.exit(2)
+            val = x1ft if name == "-xray-domain" else toks[i + 1]
+            if name == "-xray-domain":
+                ada_x1ft = True
+            flags.extend([name, val]); i += 2
+    else:
+        if i + 1 >= len(toks):
+            sys.exit(2)
+        pos.append((tok, toks[i + 1])); i += 2
+if not ada_x1ft:
+    sys.exit(3)
+baru_pos, ada_ssh = [], False
+for dom, upstream in pos:
+    if upstream == "127.0.0.1:2222":
+        if ada_ssh:
+            continue  # turunan basi/duplikat pasangan SSH
+        baru_pos.append((ns1ft, upstream)); ada_ssh = True
+    else:
+        baru_pos.append((dom, upstream))
+if not ada_ssh:
+    baru_pos.append((ns1ft, "127.0.0.1:2222"))
+baru = [toks[0]] + flags + [t for pair in baru_pos for t in pair]
+line = "ExecStart=" + shlex.join(baru)
+new, n = re.subn(r"^ExecStart=.+$", lambda _m: line, text,
+                 count=1, flags=re.M)
+if n != 1:
+    sys.exit(2)
+if new == text:
+    print("sama"); sys.exit(0)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(unit) or ".",
+                           prefix=".rz-ns-")
+try:
+    with os.fdopen(fd, "w") as f:
+        f.write(new)
+    os.chmod(tmp, 0o644); os.replace(tmp, unit)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+print("berubah")
+PYEOF
+}
+
+# rz_cek_ns_akhir <domain> <dnstt> <slowdns> [x1ft] [ns1ft] [surya]
+# — cek record NS nameserver EFEKTIF (custom lama ikut dicek,
+# bukan turunan domain saja). Cetak nama yang NS-nya belum
+# menunjuk domain utama; return 1 bila ada. Override mock:
+# RZ_NS_FILE ("nama target" per baris). Tanpa dig/host: semua
+# dilaporkan belum terverifikasi.
 rz_cek_ns_akhir() {
     local domain="$1" dnstt="$2" slowdns="$3" nama target masalah=0
-    local daftar="${slowdns} ${dnstt} $(rz_nama_1ft x1ft "$domain") $(rz_nama_1ft ns1ft "$domain")"
+    local x1ft="${4:-$(rz_nama_1ft x1ft "$domain")}"
+    local ns1ft="${5:-$(rz_nama_1ft ns1ft "$domain")}"
+    local daftar="${slowdns} ${dnstt} ${x1ft} ${ns1ft}"
+    [ -n "${6:-}" ] && daftar="${daftar} $6"
     for nama in $daftar; do
         target=""
         if [ -n "${RZ_NS_FILE:-}" ]; then
@@ -2087,6 +2254,27 @@ RZ_MODE_PANEL_AKTIF=0
 if rz_mode_panel; then
     RZ_MODE_PANEL_AKTIF=1
 fi
+# Kontrak panel<->setup (audit integrasi 27 Des 2026), eksplisit
+# di kode (bukan hanya komentar): panel memanggil setup dengan
+# RZ_MODE_PANEL=1 + RZ_PANEL_ROUTING_AKHIR=panel. Artinya setup
+# ini HANYA boleh memasang routing panel --keep-bootstrap dan
+# TIDAK boleh merestart roodyzain-panel / menutup bootstrap di
+# tengah Start Installation — routing akhir + restart panel
+# tanggung jawab panel sesudah setup selesai, DB dipulihkan,
+# akun disinkron, NS dicek, marker final ditulis. Nilai
+# RZ_PANEL_ROUTING_AKHIR selain "panel" diabaikan ke "panel"
+# (tidak ada mode routing akhir lain dari setup). Tanpa
+# RZ_MODE_PANEL=1 perilaku terminal seperti sebelumnya:
+# deteksi penanda unit/env panel tetap menentukan mode panel,
+# dan routing panel (bila ada) tetap --keep-bootstrap saja.
+if [ "${RZ_MODE_PANEL:-}" = "1" ]; then
+    RZ_MODE_PANEL_AKTIF=1
+    if [ "${RZ_PANEL_ROUTING_AKHIR:-panel}" != "panel" ]; then
+        peringatan "RZ_PANEL_ROUTING_AKHIR=${RZ_PANEL_ROUTING_AKHIR} tidak dikenal — routing akhir tetap tanggung jawab panel (setup hanya --keep-bootstrap, panel tidak direstart dari sini)."
+    fi
+    RZ_PANEL_ROUTING_AKHIR="panel"
+    export RZ_MODE_PANEL=1 RZ_PANEL_ROUTING_AKHIR
+fi
 
 judul "ROODYZAIN v${ROODYZAIN_VERSI} — Installer Panel VPN"
 if [ "$RZ_MODE_PANEL_AKTIF" = "1" ]; then
@@ -2313,12 +2501,38 @@ fi
 # State domain lama ditangkap SEBELUM ditimpa (audit terminal):
 # file domain baru hanya ditulis sesudah sertifikat sukses, dan
 # slowdns-domain custom lama dipertahankan saat reinstall.
+# Nameserver custom (HC/x1ft/ns1ft/DNSTT/Surya) sumber kebenaran
+# runtime-nya unit slowdns-1ftunnel (Edit Nameserver panel /
+# setnameserver mengubah unit; file state bisa basi) — unit
+# didahulukan, file state jadi cadangan. Ditangkap sekarang,
+# sebelum template/installer SlowDNS menimpa unit itu.
 RZ_DOMAIN_LAMA="$(head -n 1 /etc/xray/domain 2>/dev/null || true)"
 RZ_SLOWDNS_LAMA="$(head -n 1 /etc/xray/slowdns-domain 2>/dev/null || true)"
 RZ_DNSTT_LAMA="$(head -n 1 /etc/xray/dnstt-domain 2>/dev/null || true)"
+RZ_X1FT_LAMA="$(head -n 1 /etc/xray/slowdns-x1ft-domain 2>/dev/null || true)"
+RZ_NS1FT_LAMA="$(head -n 1 /etc/xray/slowdns-ns1ft-domain 2>/dev/null || true)"
+RZ_SURYA_LAMA="$(head -n 1 /etc/xray/slowdns-surya-domain 2>/dev/null || true)"
+RZ_SLOWDNS_UNIT_LAMA="${RZ_SLOWDNS_1FT_SERVICE:-/etc/systemd/system/slowdns-1ftunnel.service}"
+_RZ_NS_UNIT="$(rz_svc_flag_file "$RZ_SLOWDNS_UNIT_LAMA" -hc-domain || true)"
+[ -n "$_RZ_NS_UNIT" ] && RZ_SLOWDNS_LAMA="$_RZ_NS_UNIT"
+_RZ_NS_UNIT="$(rz_svc_flag_file "$RZ_SLOWDNS_UNIT_LAMA" -xray-domain || true)"
+[ -n "$_RZ_NS_UNIT" ] && RZ_X1FT_LAMA="$_RZ_NS_UNIT"
+_RZ_NS_UNIT="$(rz_svc_ns1ft_file "$RZ_SLOWDNS_UNIT_LAMA" || true)"
+case "$_RZ_NS_UNIT" in -*|"") ;; *) RZ_NS1FT_LAMA="$_RZ_NS_UNIT" ;; esac
+_RZ_NS_UNIT="$(rz_svc_pair_domain_file "$RZ_SLOWDNS_UNIT_LAMA" 5353 || true)"
+[ -n "$_RZ_NS_UNIT" ] && RZ_DNSTT_LAMA="$_RZ_NS_UNIT"
+_RZ_NS_UNIT="$(rz_svc_pair_domain_file "$RZ_SLOWDNS_UNIT_LAMA" 5302 || true)"
+[ -n "$_RZ_NS_UNIT" ] && RZ_SURYA_LAMA="$_RZ_NS_UNIT"
+unset _RZ_NS_UNIT
 RZ_DOMAIN_LAMA="$(rz_normalisasi_domain "$RZ_DOMAIN_LAMA")"
 RZ_SLOWDNS_LAMA="$(rz_normalisasi_domain "$RZ_SLOWDNS_LAMA")"
 RZ_DNSTT_LAMA="$(rz_normalisasi_domain "$RZ_DNSTT_LAMA")"
+RZ_X1FT_LAMA="$(rz_normalisasi_domain "$RZ_X1FT_LAMA")"
+RZ_NS1FT_LAMA="$(rz_normalisasi_domain "$RZ_NS1FT_LAMA")"
+RZ_SURYA_LAMA="$(rz_normalisasi_domain "$RZ_SURYA_LAMA")"
+# Surya lama tidak valid = tidak diklaim/dicek (pair-nya sendiri
+# di-preserve installer SlowDNS; setup tidak menulis Surya).
+rz_domain_valid "$RZ_SURYA_LAMA" || RZ_SURYA_LAMA=""
 
 # ------------------------------------------------------------------
 # 3. Minta domain + validasi, lalu domain DNSTT
@@ -2381,11 +2595,15 @@ info "Domain utama: ${DOMAIN}"
 # dnstt-domain, dan EOF di prompt ini membunuh script diam-diam
 # lewat set -e.
 DOMAIN_DNSTT=""
+# Default DNSTT: custom lama dipertahankan (bukan dnstt.<domain>
+# lama> bawaan yang ditinggalkan), selain itu dnstt.<domain>.
+RZ_DNSTT_DEFAULT="$(rz_nameserver_efektif "$RZ_DNSTT_LAMA" \
+    "dnstt.${DOMAIN}" "dnstt.${RZ_DOMAIN_LAMA}")"
 while [ -z "$DOMAIN_DNSTT" ]; do
-    if ! read -rp "Domain DNSTT DeemXray (kosongkan = dnstt.${DOMAIN}): " DOMAIN_DNSTT; then
+    if ! read -rp "Domain DNSTT DeemXray (kosongkan = ${RZ_DNSTT_DEFAULT}): " DOMAIN_DNSTT; then
         gagal "Input dibatalkan (stdin tertutup). Jalankan setup.sh di terminal interaktif."
     fi
-    DOMAIN_DNSTT="$(rz_normalisasi_domain "${DOMAIN_DNSTT:-dnstt.${DOMAIN}}")"
+    DOMAIN_DNSTT="$(rz_normalisasi_domain "${DOMAIN_DNSTT:-$RZ_DNSTT_DEFAULT}")"
     if ! rz_domain_valid "$DOMAIN_DNSTT"; then
         peringatan "Format domain DNSTT tidak valid: '${DOMAIN_DNSTT}'. Coba lagi (contoh: dnstt.${DOMAIN})."
         DOMAIN_DNSTT=""
@@ -2427,27 +2645,52 @@ if [ "$RZ_BG_RUN" = "1" ]; then
     fi
     unset _IP_BG _IP_DOM_BG
 fi
-# Nama turunan wajib valid + tidak bentrok satu sama lain (audit
-# terminal): domain utama valid tapi slow.<domain>/x1ft-<label>
-# bisa lewat 253/63 karakter, dan DOMAIN_DNSTT dari env background
-# bisa sama dengan SlowDNS/x1ft/ns1ft — SlowDNS lalu tidak akan
-# pernah connect walau ringkasan bilang selesai.
-RZ_X1FT_DOMAIN="$(rz_nama_1ft x1ft "$DOMAIN")"
-RZ_NS1FT_DOMAIN="$(rz_nama_1ft ns1ft "$DOMAIN")"
-for _nama_turunan in "$DOMAIN_DNSTT" "$SLOWDNS_DOMAIN" \
-                      "$RZ_X1FT_DOMAIN" "$RZ_NS1FT_DOMAIN"; do
-    rz_domain_valid "$_nama_turunan" \
-        || gagal "Nama turunan '${_nama_turunan}' tidak valid (terlalu panjang?) — pakai domain utama yang lebih pendek, lalu ulangi. Belum ada yang diubah di sistem."
-done
-unset _nama_turunan
-if [ "$DOMAIN_DNSTT" = "$SLOWDNS_DOMAIN" ] \
-    || [ "$DOMAIN_DNSTT" = "$RZ_X1FT_DOMAIN" ] \
-    || [ "$DOMAIN_DNSTT" = "$RZ_NS1FT_DOMAIN" ] \
-    || [ "$SLOWDNS_DOMAIN" = "$RZ_X1FT_DOMAIN" ] \
-    || [ "$SLOWDNS_DOMAIN" = "$RZ_NS1FT_DOMAIN" ]; then
-    gagal "Domain DNSTT (${DOMAIN_DNSTT}) / SlowDNS (${SLOWDNS_DOMAIN}) bentrok dengan nama 1FTunnel (${RZ_X1FT_DOMAIN} / ${RZ_NS1FT_DOMAIN}) — pakai subdomain DNSTT/SlowDNS lain. Belum ada yang diubah di sistem."
+# Nameserver 1FTunnel efektif: custom lama dipertahankan,
+# turunan x1ft-/ns1ft-<domain> hanya untuk fresh / turunan domain
+# lama yang ditinggalkan (audit panel 27 Des 2026: dulu keduanya
+# selalu diturunkan ulang, custom Edit Nameserver hilang diam-
+# diam saat reinstall). Dipasang kembali ke unit sesudah
+# installer SlowDNS di langkah 15b.
+RZ_X1FT_DOMAIN="$(rz_nameserver_efektif "$RZ_X1FT_LAMA" \
+    "$(rz_nama_1ft x1ft "$DOMAIN")" \
+    "$(rz_nama_1ft x1ft "${RZ_DOMAIN_LAMA:-$DOMAIN}")")"
+RZ_NS1FT_DOMAIN="$(rz_nameserver_efektif "$RZ_NS1FT_LAMA" \
+    "$(rz_nama_1ft ns1ft "$DOMAIN")" \
+    "$(rz_nama_1ft ns1ft "${RZ_DOMAIN_LAMA:-$DOMAIN}")")"
+if [ "$RZ_X1FT_DOMAIN" != "$(rz_nama_1ft x1ft "$DOMAIN")" ]; then
+    peringatan "Nameserver 1FTunnel Xray custom lama dipertahankan: ${RZ_X1FT_DOMAIN}."
 fi
-unset RZ_X1FT_DOMAIN RZ_NS1FT_DOMAIN
+if [ "$RZ_NS1FT_DOMAIN" != "$(rz_nama_1ft ns1ft "$DOMAIN")" ]; then
+    peringatan "Nameserver 1FTunnel SSH custom lama dipertahankan: ${RZ_NS1FT_DOMAIN}."
+fi
+info "Nameserver 1FTunnel: Xray ${RZ_X1FT_DOMAIN}, SSH ${RZ_NS1FT_DOMAIN}."
+# Semua nameserver efektif wajib valid + tidak bentrok satu sama
+# lain / domain utama / Surya lama (audit terminal): nama turunan
+# bisa lewat 253/63 karakter, dan DOMAIN_DNSTT dari env
+# background / custom lama bisa sama dengan nameserver lain —
+# SlowDNS lalu tidak akan pernah connect walau ringkasan bilang
+# selesai.
+for _nama_ns in "$DOMAIN_DNSTT" "$SLOWDNS_DOMAIN" \
+                "$RZ_X1FT_DOMAIN" "$RZ_NS1FT_DOMAIN" \
+                ${RZ_SURYA_LAMA:+"$RZ_SURYA_LAMA"}; do
+    rz_domain_valid "$_nama_ns" \
+        || gagal "Nameserver '${_nama_ns}' tidak valid (terlalu panjang?) — pakai domain utama yang lebih pendek / betulkan nameserver lama, lalu ulangi. Belum ada yang diubah di sistem."
+done
+unset _nama_ns
+for _ns_a in "$DOMAIN" "$DOMAIN_DNSTT" "$SLOWDNS_DOMAIN" \
+             "$RZ_X1FT_DOMAIN" "$RZ_NS1FT_DOMAIN" \
+             ${RZ_SURYA_LAMA:+"$RZ_SURYA_LAMA"}; do
+    _ns_n=0
+    for _ns_b in "$DOMAIN" "$DOMAIN_DNSTT" "$SLOWDNS_DOMAIN" \
+                 "$RZ_X1FT_DOMAIN" "$RZ_NS1FT_DOMAIN" \
+                 ${RZ_SURYA_LAMA:+"$RZ_SURYA_LAMA"}; do
+        [ "$_ns_a" = "$_ns_b" ] && _ns_n=$((_ns_n + 1))
+    done
+    if [ "$_ns_n" -gt 1 ]; then
+        gagal "Nameserver bentrok: ${_ns_a} dipakai lebih dari sekali (domain utama/HC/DNSTT/x1ft/ns1ft/Surya wajib beda) — betulkan lewat Edit Nameserver / domain lain, lalu ulangi. Belum ada yang diubah di sistem."
+    fi
+done
+unset _ns_a _ns_b _ns_n
 # Record AAAA (audit terminal): HAProxy bind IPv4; AAAA menunjuk ke
 # tempat lain bikin sebagian client gagal connect walau A benar.
 AAAA_DOMAIN="$(rz_cek_aaaa "$DOMAIN" | head -n 3)"
@@ -2508,6 +2751,9 @@ if [ "$RZ_BG_RUN" = "0" ]; then
                 # cwd screen — anak langsung mati, log kosong.
                 RZ_LOCK_HELD=1 RZ_DOMAIN="$DOMAIN" RZ_DOMAIN_DNSTT="$DOMAIN_DNSTT" RZ_REPO_DIR="$REPO_DIR" \
                     RZ_INSTALL_BADVPN="${RZ_INSTALL_BADVPN:-0}" RZ_ACME_EMAIL="${RZ_ACME_EMAIL:-}" \
+                    RZ_MODE_PANEL="${RZ_MODE_PANEL:-}" RZ_PANEL_ROUTING_AKHIR="${RZ_PANEL_ROUTING_AKHIR:-}" \
+                    RZ_X1FT_DOMAIN="${RZ_X1FT_DOMAIN:-}" RZ_NS1FT_DOMAIN="${RZ_NS1FT_DOMAIN:-}" \
+                    RZ_SURYA_DOMAIN="${RZ_SURYA_DOMAIN:-}" \
                     screen -dmS roodyzain bash "$REPO_DIR/setup.sh" --background-run
                 LAUNCHER="screen"
                 # Verifikasi anak benar-benar hidup: screen exit 0
@@ -2522,6 +2768,9 @@ if [ "$RZ_BG_RUN" = "0" ]; then
             else
                 RZ_LOCK_HELD=1 RZ_DOMAIN="$DOMAIN" RZ_DOMAIN_DNSTT="$DOMAIN_DNSTT" RZ_REPO_DIR="$REPO_DIR" \
                     RZ_INSTALL_BADVPN="${RZ_INSTALL_BADVPN:-0}" RZ_ACME_EMAIL="${RZ_ACME_EMAIL:-}" \
+                    RZ_MODE_PANEL="${RZ_MODE_PANEL:-}" RZ_PANEL_ROUTING_AKHIR="${RZ_PANEL_ROUTING_AKHIR:-}" \
+                    RZ_X1FT_DOMAIN="${RZ_X1FT_DOMAIN:-}" RZ_NS1FT_DOMAIN="${RZ_NS1FT_DOMAIN:-}" \
+                    RZ_SURYA_DOMAIN="${RZ_SURYA_DOMAIN:-}" \
                     setsid nohup bash "$REPO_DIR/setup.sh" --background-run >/dev/null 2>&1 < /dev/null &
                 PID_ANAK=$!
                 LAUNCHER="nohup"
@@ -3013,7 +3262,9 @@ if [ -f /etc/xray/domain ] || [ -f /etc/xray/slowdns-domain ] \
     || [ -f /etc/xray/dnstt-domain ]; then
     RZ_STATE_BACKUP="/root/roodyzain-state-domain-$(date +%Y%m%d-%H%M%S)"
     mkdir -p "$RZ_STATE_BACKUP" && chmod 700 "$RZ_STATE_BACKUP"
-    for _state in domain slowdns-domain dnstt-domain domain2; do
+    for _state in domain slowdns-domain dnstt-domain domain2 \
+                  slowdns-x1ft-domain slowdns-ns1ft-domain \
+                  slowdns-surya-domain; do
         [ -f "/etc/xray/${_state}" ] \
             && cp -aL "/etc/xray/${_state}" "${RZ_STATE_BACKUP}/${_state}"
     done
@@ -3024,6 +3275,8 @@ mkdir -p /etc/xray
 printf '%s\n' "$DOMAIN" > /etc/xray/domain
 printf '%s\n' "$SLOWDNS_DOMAIN" > /etc/xray/slowdns-domain
 printf '%s\n' "$DOMAIN_DNSTT" > /etc/xray/dnstt-domain
+printf '%s\n' "$RZ_X1FT_DOMAIN" > /etc/xray/slowdns-x1ft-domain
+printf '%s\n' "$RZ_NS1FT_DOMAIN" > /etc/xray/slowdns-ns1ft-domain
 chmod 750 /etc/xray
 
 # ------------------------------------------------------------------
@@ -4071,23 +4324,38 @@ else
 fi
 
 # Mode panel: pasang ulang routing /panel/ sesudah HAProxy/Nginx
-# jalan dengan config template baru. apply-panel-routing.py panel
-# yang berwenang bila ada di server; gagal = blok simpanan langkah
-# 9 dipasang sebagai cadangan + reload. Tidak ada script dan tidak
-# ada blok simpanan = routing panel dicatat BELUM LENGKAP, bukan
-# diam-diam hilang (fresh panel: Start Installation panel biasanya
-# memasang routing sesudah setup.sh, catatan ini yang menandainya).
+# jalan dengan config template baru. KRITIS (audit panel 27 Des
+# 2026): apply-panel-routing.py WAJIB --keep-bootstrap dari sini.
+# Mode default script itu menutup bind bootstrap + menjadwalkan
+# restart panel (watchdog) — di tengah Start Installation panel
+# restart itu membunuh thread instalasi panel sebelum SlowDNS,
+# verifikasi akhir, pulihkan DB/sinkron/cek NS, dan marker
+# selesai; marker tertinggal "berjalan". Routing akhir (tutup
+# bootstrap + restart panel paling akhir) tanggung jawab panel
+# sesudah setup.sh selesai. Install terminal di server panel
+# juga tidak menutup bootstrap dari sini: tutup manual lewat
+# Start Installation panel / apply-panel-routing.py tanpa
+# argumen sesudah setup selesai. Jalur terminal tanpa panel
+# tidak masuk blok ini sama sekali.
+# Gagal = blok simpanan langkah 9 dipasang sebagai cadangan.
+# Tidak ada script dan tidak ada blok simpanan = routing panel
+# dicatat belum lengkap, bukan diam-diam hilang.
 if [ "$RZ_MODE_PANEL_AKTIF" = "1" ]; then
     if [ -n "${RZ_PANEL_ROUTING_SCRIPT:-}" ]; then
-        info "Memasang ulang routing panel: $RZ_PANEL_ROUTING_SCRIPT"
-        if timeout 300 python3 "$RZ_PANEL_ROUTING_SCRIPT"; then
+        info "Memasang ulang routing panel (--keep-bootstrap, panel tidak direstart): $RZ_PANEL_ROUTING_SCRIPT"
+        if timeout 300 python3 "$RZ_PANEL_ROUTING_SCRIPT" --keep-bootstrap; then
             if rz_validasi_config_inti /etc/haproxy/haproxy.cfg /etc/nginx/nginx.conf; then
                 # Reload supaya routing aktif di proses berjalan,
-                # bukan hanya di file config (script panel mungkin
-                # sudah reload sendiri; reload kedua tidak berbahaya).
-                timeout 120 systemctl reload nginx >/dev/null 2>&1 || true
-                timeout 120 systemctl reload haproxy >/dev/null 2>&1 || true
-                ok "Routing panel terpasang ulang (apply-panel-routing.py) + config valid + HAProxy/Nginx di-reload."
+                # bukan hanya di file config (script panel sudah
+                # reload + cek rc sendiri; reload kedua dicek juga,
+                # gagalnya tidak diklaim sukses).
+                if timeout 120 systemctl reload nginx >/dev/null 2>&1 \
+                    && timeout 120 systemctl reload haproxy >/dev/null 2>&1; then
+                    ok "Routing panel terpasang ulang (apply-panel-routing.py --keep-bootstrap) + config valid + HAProxy/Nginx di-reload. Bootstrap panel tetap terbuka; panel menutupnya + restart sesudah instalasi selesai."
+                else
+                    peringatan "Routing panel terpasang tapi reload HAProxy/Nginx gagal."
+                    catat_gagal_opsional "Routing panel (/panel/)" "Cek: systemctl status haproxy nginx --no-pager ; haproxy -c -f /etc/haproxy/haproxy.cfg ; nginx -t — lalu jalankan ulang apply-panel-routing.py dari panel."
+                fi
             else
                 peringatan "apply-panel-routing.py jalan tapi config HAProxy/Nginx tidak valid sesudahnya."
                 catat_gagal_opsional "Routing panel (/panel/)" "Cek: haproxy -c -f /etc/haproxy/haproxy.cfg ; nginx -t — lalu jalankan ulang apply-panel-routing.py dari panel."
@@ -4098,13 +4366,16 @@ if [ "$RZ_MODE_PANEL_AKTIF" = "1" ]; then
                 && rz_pasang_blok_panel "$RZ_PANEL_BLOK_DIR" \
                     /etc/haproxy/haproxy.cfg /etc/nginx/conf.d/xray.conf \
                 && rz_validasi_config_inti /etc/haproxy/haproxy.cfg /etc/nginx/nginx.conf; then
-                timeout 120 systemctl restart nginx >/dev/null 2>&1 || true
-                timeout 120 systemctl restart haproxy >/dev/null 2>&1 || true
-                if timeout 15 systemctl is-active --quiet haproxy 2>/dev/null \
+                # Restart HAProxy/Nginx saja (bukan panel), rc dicek:
+                # is-active proses lama tidak membuktikan config
+                # routing baru yang jalan.
+                if timeout 120 systemctl restart nginx >/dev/null 2>&1 \
+                    && timeout 120 systemctl restart haproxy >/dev/null 2>&1 \
+                    && timeout 15 systemctl is-active --quiet haproxy 2>/dev/null \
                     && timeout 15 systemctl is-active --quiet nginx 2>/dev/null; then
-                    ok "Routing panel dipasang dari blok simpanan (panel_backend/location /panel/) + HAProxy/Nginx active."
+                    ok "Routing panel dipasang dari blok simpanan (panel_backend/location /panel/) + HAProxy/Nginx direstart + active. Bootstrap panel tetap terbuka."
                 else
-                    catat_gagal_opsional "Routing panel (/panel/)" "Blok simpanan terpasang tapi HAProxy/Nginx tidak active. Cek: systemctl status haproxy nginx --no-pager"
+                    catat_gagal_opsional "Routing panel (/panel/)" "Blok simpanan terpasang tapi HAProxy/Nginx gagal direstart/tidak active. Cek: systemctl status haproxy nginx --no-pager"
                 fi
             else
                 catat_gagal_opsional "Routing panel (/panel/)" "Jalankan apply-panel-routing.py dari panel ROODYZAIN manual, lalu cek https://<domain>/panel/ dari HP."
@@ -4155,7 +4426,12 @@ if [ -x /usr/bin/install-slowdns-1ftunnel ]; then
     # itu, jadi kode keluar saja tidak cukup.
     RZ_SLOWDNS_LOG="$(mktemp /tmp/rz-slowdns-setup.XXXXXX 2>/dev/null || echo /tmp/rz-slowdns-setup.log)"
     RZ_SLOWDNS_RC=0
+    # RZ_X1FT_DOMAIN/RZ_NS1FT_DOMAIN/RZ_SURYA_DOMAIN: nameserver
+    # efektif untuk installer SlowDNS (kontrak env; installer yang
+    # belum membacanya tetap ditimpa hasil efektif di bawah).
     RZ_LOCK_HELD=1 RZ_SLOWDNS_DOMAIN="$SLOWDNS_DOMAIN" RZ_DNSTT_DOMAIN="$DOMAIN_DNSTT" RZ_DOMAIN="$DOMAIN" \
+        RZ_X1FT_DOMAIN="$RZ_X1FT_DOMAIN" RZ_NS1FT_DOMAIN="$RZ_NS1FT_DOMAIN" \
+        RZ_SURYA_DOMAIN="${RZ_SURYA_LAMA:-}" \
         timeout 900 /usr/bin/install-slowdns-1ftunnel --auto 2>&1 \
         | tee "$RZ_SLOWDNS_LOG" || RZ_SLOWDNS_RC=$?
     if [ "$RZ_SLOWDNS_RC" != "0" ]; then
@@ -4167,8 +4443,59 @@ if [ -x /usr/bin/install-slowdns-1ftunnel ]; then
     if grep -qs "BELUM AKTIF conntrack" "$RZ_SLOWDNS_LOG"; then
         catat_gagal_opsional "Conntrack SlowDNS" "Conntrack 262144 + NOTRACK UDP 53 belum persisten. Jalankan: fix — atau install-slowdns-1ftunnel ulang, cek /etc/sysctl.d/zz-roodyzain-conntrack.conf."
     fi
+    # HC/Surya/DNSTT loopback tidak dibundel penuh: fresh tanpa
+    # binary loopback-nya installer menyatakan BELUM AKTIF —
+    # ringkasan akhir wajib ikut jujur, bukan SELESAI penuh.
+    if grep -qsE "HC.*BELUM AKTIF|BELUM AKTIF.*HC" "$RZ_SLOWDNS_LOG"; then
+        catat_gagal_opsional "SlowDNS HC (loopback 127.0.0.1:5301)" "Binary/unit HC loopback belum aktif di server ini. Pasang binary HC loopback, lalu jalankan install-slowdns-1ftunnel ulang; output HC jangan dipakai sebelum itu."
+    fi
+    if grep -qsE "Surya.*BELUM AKTIF|BELUM AKTIF.*Surya" "$RZ_SLOWDNS_LOG"; then
+        catat_gagal_opsional "SlowDNS Surya (loopback 127.0.0.1:5302)" "Binary Surya tidak dibundel repo; fresh install tidak otomatis ada. Pasang binary+unit loopback Surya manual, lalu jalankan install-slowdns-1ftunnel ulang; output Surya jangan dipakai sebelum itu."
+    fi
+    if grep -qsE "DNSTT.*BELUM AKTIF|BELUM AKTIF.*DNSTT" "$RZ_SLOWDNS_LOG"; then
+        catat_gagal_opsional "DNSTT DeemXray (forward 127.0.0.1:5353)" "Inbound vless-dnstt/forward DNSTT belum aktif. Cek binary Xray mendukung transport dnstt, lalu jalankan install-slowdns-1ftunnel ulang."
+    fi
     rm -f "$RZ_SLOWDNS_LOG"
-    unset RZ_SLOWDNS_LOG RZ_SLOWDNS_RC
+    unset RZ_SLOWDNS_LOG
+    # Nameserver 1FTunnel efektif dipasang kembali ke unit:
+    # installer SlowDNS menurunkan x1ft/ns1ft dari domain utama,
+    # custom lama tidak boleh hilang diam-diam. Hanya bila unit
+    # hasil installer ada; restart hanya bila unit berubah, lalu
+    # diverifikasi active + UDP 53 listen (cek umum di bawah
+    # mengulanginya). Gagal = unit installer dipulihkan +
+    # dicatat belum lengkap, bukan sukses palsu.
+    if [ "$RZ_SLOWDNS_RC" = "0" ] && [ -f "$RZ_SLOWDNS_UNIT_LAMA" ]; then
+        RZ_NS_BAK="${RZ_SLOWDNS_UNIT_LAMA}.bak-setup-nameserver-$(date +%Y%m%d-%H%M%S)"
+        if cp -a "$RZ_SLOWDNS_UNIT_LAMA" "$RZ_NS_BAK" 2>/dev/null \
+            && RZ_NS_HASIL="$(rz_pasang_nameserver_efektif \
+                "$RZ_SLOWDNS_UNIT_LAMA" "$RZ_X1FT_DOMAIN" \
+                "$RZ_NS1FT_DOMAIN")"; then
+            if [ "$RZ_NS_HASIL" = "berubah" ]; then
+                if timeout 60 systemctl daemon-reload >/dev/null 2>&1 \
+                    && timeout 120 systemctl restart slowdns-1ftunnel >/dev/null 2>&1 \
+                    && timeout 15 systemctl is-active --quiet slowdns-1ftunnel 2>/dev/null \
+                    && rz_udp_listen 53; then
+                    ok "Nameserver 1FTunnel efektif terpasang: Xray ${RZ_X1FT_DOMAIN}, SSH ${RZ_NS1FT_DOMAIN} (slowdns-1ftunnel direstart + UDP 53 listen; backup unit ${RZ_NS_BAK})."
+                else
+                    peringatan "Nameserver 1FTunnel efektif gagal diverifikasi sesudah restart — unit hasil installer dipulihkan."
+                    cp -a "$RZ_NS_BAK" "$RZ_SLOWDNS_UNIT_LAMA" 2>/dev/null || true
+                    timeout 60 systemctl daemon-reload >/dev/null 2>&1 || true
+                    timeout 120 systemctl restart slowdns-1ftunnel >/dev/null 2>&1 || true
+                    catat_gagal_opsional "Nameserver 1FTunnel custom" "Xray ${RZ_X1FT_DOMAIN} / SSH ${RZ_NS1FT_DOMAIN} belum terpasang di unit slowdns-1ftunnel. Cek: systemctl status slowdns-1ftunnel --no-pager ; journalctl -u slowdns-1ftunnel -n 50 — betulkan lewat Edit Nameserver, lalu tes connect dari HP."
+                fi
+            else
+                rm -f "$RZ_NS_BAK"
+                ok "Nameserver 1FTunnel efektif sudah terpasang: Xray ${RZ_X1FT_DOMAIN}, SSH ${RZ_NS1FT_DOMAIN}."
+            fi
+        else
+            peringatan "Nameserver 1FTunnel efektif gagal dipasang ke unit slowdns-1ftunnel."
+            catat_gagal_opsional "Nameserver 1FTunnel custom" "Xray ${RZ_X1FT_DOMAIN} / SSH ${RZ_NS1FT_DOMAIN} belum terpasang di unit slowdns-1ftunnel. Cek unit itu manual / betulkan lewat Edit Nameserver, lalu tes connect dari HP."
+        fi
+        unset RZ_NS_BAK RZ_NS_HASIL
+    elif [ "$RZ_SLOWDNS_RC" = "0" ]; then
+        catat_gagal_opsional "Nameserver 1FTunnel custom" "Unit slowdns-1ftunnel tidak ditemukan sesudah installer SlowDNS; Xray ${RZ_X1FT_DOMAIN} / SSH ${RZ_NS1FT_DOMAIN} belum terverifikasi. Pasang SlowDNS lewat Features [16], lalu cek nameserver-nya."
+    fi
+    unset RZ_SLOWDNS_RC
 else
     peringatan "install-slowdns-1ftunnel tidak ditemukan di /usr/bin — SlowDNS dilewati."
 fi
@@ -4222,10 +4549,13 @@ if [ -x /usr/bin/badvpn-udpgw ]; then
         fi
     done
 fi
-# Record NS slow/dnstt/x1ft/ns1ft dicek di akhir jadi catatan
-# (audit terminal): SlowDNS tidak akan connect tanpa NS yang benar,
+# Record NS nameserver efektif (HC/DNSTT/x1ft/ns1ft custom +
+# Surya lama bila ada) dicek di akhir jadi catatan (audit
+# terminal): SlowDNS tidak akan connect tanpa NS yang benar,
 # tapi instalasi inti tetap selesai.
-if ! NS_BELUM="$(rz_cek_ns_akhir "$DOMAIN" "$DOMAIN_DNSTT" "$SLOWDNS_DOMAIN")"; then
+if ! NS_BELUM="$(rz_cek_ns_akhir "$DOMAIN" "$DOMAIN_DNSTT" \
+        "$SLOWDNS_DOMAIN" "$RZ_X1FT_DOMAIN" "$RZ_NS1FT_DOMAIN" \
+        "${RZ_SURYA_LAMA:-}")"; then
     peringatan "Record NS belum menunjuk ke ${DOMAIN}:"
     printf '%s\n' "$NS_BELUM" | sed 's/^/  - /' >&2
     catat_gagal_opsional "Record NS SlowDNS/DNSTT" "Buat record NS untuk nama di atas menunjuk ${DOMAIN} di panel DNS, tunggu propagasi, lalu tes connect SlowDNS dari HP."
@@ -4270,6 +4600,11 @@ echo ""
 echo -e "  Domain        : ${BIRU}${DOMAIN}${RESET}"
 echo -e "  Domain DNSTT  : ${BIRU}${DOMAIN_DNSTT}${RESET}  (buat record NS ke VPS ini)"
 echo -e "  Domain SlowDNS: ${BIRU}${SLOWDNS_DOMAIN}${RESET}  (buat record NS ke VPS ini)"
+echo -e "  1FTunnel Xray : ${BIRU}${RZ_X1FT_DOMAIN}${RESET}  (buat record NS ke VPS ini)"
+echo -e "  1FTunnel SSH  : ${BIRU}${RZ_NS1FT_DOMAIN}${RESET}  (buat record NS ke VPS ini)"
+if [ -n "${RZ_SURYA_LAMA:-}" ]; then
+    echo -e "  Domain Surya  : ${BIRU}${RZ_SURYA_LAMA}${RESET}  (nameserver lama dipertahankan)"
+fi
 echo -e "  Kota / ISP    : $(cat /etc/xray/city 2>/dev/null || echo Tidak diketahui) / $(cat /etc/xray/isp 2>/dev/null || echo Tidak diketahui)"
 if [ -n "${RZ_BACKUP_REINSTALL:-}" ]; then
     echo -e "  Backup lama   : ${RZ_BACKUP_REINSTALL}"
