@@ -33,10 +33,12 @@ ARISCTUNNEL.
 - **UDP Custom** — port 7100/7200/7300/7400/7500/7600 via badvpn-udpgw
 - **SlowDNS** — binary gabungan ROODYZAIN pegang UDP 53: 1FTunnel
   (VLESS/VMess/Trojan/SSH) + DNSTT DeemXray ke 127.0.0.1:5353 +
-  forward HC ke binary HC resmi loopback 127.0.0.1:5301; Surya
-  loopback 127.0.0.1:5302 **tidak dibundel** (fresh belum ada,
-  hanya di-preserve bila forward-nya sudah ada di unit lama).
-  Domain HC `slow.<domain>`, 1FTunnel `x1ft-<domain>` /
+  forward HC ke binary HC resmi loopback 127.0.0.1:5301 + Surya
+  ke binary Surya loopback 127.0.0.1:5302 — **keduanya dibundel**
+  di repo (base64 berpotongan, SHA-256 diverifikasi installer),
+  fresh install langsung lengkap HC + Surya + DNSTT DeemXray.
+  Domain HC `slow.<domain>`, Surya `surya.<domain>`,
+  DNSTT `dnstt.<domain>`, 1FTunnel `x1ft-<domain>` /
   `ns1ft-<domain>` (buat record NS ke VPS ini); nameserver/pubkey
   tetap saat reinstall, buffer UDP cap 416KB (sysctl 212992).
   Nameserver custom hasil Edit Nameserver panel (HC/x1ft/ns1ft/

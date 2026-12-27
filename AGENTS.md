@@ -44,7 +44,14 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   custom; keputusan pemilik 14 Des 2026 — menggantikan keputusan lama
   "tidak dibundel (lisensi NEXUS), operator menyalin sendiri").
   Installer merangkainya bila binary belum ada dan memverifikasi
-  SHA-256 KEDUA binary (dnstt f23b4453..., slowdns 4a455c89...);
+  SHA-256 binary-nya (dnstt f23b4453..., slowdns/HC 4a455c89...).
+  Binary Surya loopback (upload pemilik, SHA f8512d73...) ikut
+  DIBUNDEL 28 Des 2026 atas perintah pemilik ("kan tinggal push")
+  supaya fresh install lengkap HC+Surya+DNSTT: bagian
+  `slowdns-surya.b64.part00-14` + template
+  `slowdns-surya-loopback.service`, domain fresh `surya.<domain>`,
+  binary/keypair/domain lama di-preserve (existing beda SHA tidak
+  ditimpa, pola HC).
   setup.sh Section 15b menyalin template + bagian bundel ke
   /usr/share/roodyzain/slowdns-1ftunnel/ supaya `fix` / Features [16]
   bisa pasang ulang tanpa repo lokal. Template service ada di

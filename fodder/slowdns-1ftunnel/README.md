@@ -15,9 +15,9 @@ memakai installer ini bila SlowDNS belum terpasang.
 HP --UDP 53--> slowdns-roodyzain (binary gabungan kita, pegang UDP 53)
    |- domain HC (slow-...) -----> -hc-forward 127.0.0.1:5301
    |   (binary HC resmi loopback)
-   |- domain surya.* -----------> 127.0.0.1:5302 HANYA bila pasangan
-   |   forward itu sudah ada di unit lama (di-preserve installer);
-   |   binary Surya TIDAK dibundel — fresh TIDAK otomatis ada
+   |- domain surya.* -----------> 127.0.0.1:5302
+   |   (binary Surya loopback DIBUNDEL sejak 28 Des 2026; pasangan/
+   |   domain/keypair lama di-preserve installer saat reinstall)
    |- domain x1ft-<domain> -----> -xray-route -> WS-SlowDNS 10090/10091/10092
    |- domain dnstt.<domain> ----> Xray vless-dnstt 127.0.0.1:5353
    '- domain ns1ft-<domain> ----> sslh 127.0.0.1:2222 (SSH)
@@ -30,14 +30,14 @@ Xray: *-slowdns 10086/10087/10088, slowdns-mux 10089,
       (dnsttSettings.domain disinkronkan installer/setnameserver)
 ```
 
-- Bila binary HC loopback tidak tersedia saat fresh install,
+- Bila binary HC/Surya loopback tidak tersedia saat fresh install,
   1FTunnel (+DNSTT bila inbound-nya ada) tetap dipasang; ringkasan
-  installer menyebut HC dan Surya **BELUM AKTIF** (bukan sukses
-  palsu). Verifikasi akhir hanya mengecek listen 5301/5302 bila
-  jalur itu diklaim aktif, plus front UDP 53 dan sslh `--http`.
-- Binary HC existing yang SHA-nya beda dari bundel **tidak ditimpa**
-  (identitas HC + keypair/pubkey dipertahankan); bundel HC hanya
-  dipasang bila binary belum ada.
+  installer menyebut HC/Surya **BELUM AKTIF** (bukan sukses
+  palsu). Verifikasi akhir mengecek listen 5301/5302 untuk jalur
+  yang diklaim aktif, plus front UDP 53 dan sslh `--http`.
+- Binary HC/Surya existing yang SHA-nya beda dari bundel **tidak
+  ditimpa** (identitas + keypair/pubkey dipertahankan); bundel
+  hanya dipasang bila binary belum ada.
 - Reinstall: unit lama di-backup (`*.bak-install-slowdns.*`),
   pasangan `-dnstt-domain`/`-dnstt-forward` ekstra (termasuk Surya
   5302), `-mtu`, dan bind/listen custom di-merge ke unit baru; flag
@@ -63,11 +63,13 @@ Xray: *-slowdns 10086/10087/10088, slowdns-mux 10089,
   strip `x1ft-<domain>` / `ns1ft-<domain>`).
 - `__RZ_DNSTT_DOMAIN__` — domain DNSTT DeemXray, mis. `dnstt.<domain>`
   (juga disimpan di `/etc/xray/dnstt-domain`).
+- `__RZ_SURYA_DOMAIN__` — domain Surya, mis. `surya.<domain>`
+  (juga disimpan di `/etc/xray/slowdns-surya-domain`).
 
 ## Binary — dibundel di repo sebagai base64 (keputusan pemilik 14 Des 2026)
 
 Mengikuti pola binary Xray custom (`fodder/xray/xray-dnstt.b64.part*`):
-ketiga binary dipecah jadi bagian base64 di folder ini, installer
+keempat binary dipecah jadi bagian base64 di folder ini, installer
 merangkainya bila binary belum ada dan memverifikasi SHA-256 sebelum
 memakai. setup.sh Section 15b menyalin template + bagian bundel ke
 `/usr/share/roodyzain/slowdns-1ftunnel/` supaya `fix` / menu
@@ -84,14 +86,17 @@ Features [16] bisa memasang ulang tanpa repo lokal.
   `/root/slowdns-1ftunnel/slowdns-roodyzain`.
   SHA-256: `88bb6e2d1e6e66f1226d82b94f29cc6c5222d9e97d65fc5a2b00f008f28e4376`
   (GABUNG_SHA256 di install-slowdns-1ftunnel, diverifikasi installer).
+- `slowdns-surya` (Surya loopback):
+  `slowdns-surya.b64.part00`–`part14` -> `/root/slowdns-surya/slowdns`.
+  SHA-256: `f8512d73ede02dab6e5837e7f35fef8c2d8f16943c6b6035f97300e621dd4f92`
+  (SURYA_SHA256 di install-slowdns-1ftunnel, diverifikasi installer;
+  dibundel 28 Des 2026 atas perintah pemilik).
 - Salin manual binary ke path tujuan tetap bisa (cadangan bila
   bagian bundel tidak ada) — SHA-256 front/1FTunnel tetap
-  diverifikasi dan yang tidak cocok ditolak; pengecualian HC:
-  binary HC existing beda SHA dipertahankan apa adanya (tidak
-  ditimpa bundel) supaya identitas HC/pubkey tidak berubah.
-  Binary Surya (loopback 127.0.0.1:5302) tidak dibundel sama
-  sekali. Keypair setengah ada tidak ditimpa installer;
-  server.key mode 600.
+  diverifikasi dan yang tidak cocok ditolak; pengecualian HC/Surya:
+  binary existing beda SHA dipertahankan apa adanya (tidak
+  ditimpa bundel) supaya identitas/pubkey tidak berubah.
+  Keypair setengah ada tidak ditimpa installer; server.key mode 600.
 - Keypair FRESH per VPS (jangan salin private key dari VPS lain):
   `dnstt-server -gen-key -privkey-file server.key -pubkey-file server.pub`
   untuk 1FTunnel, dan cara yang sama untuk slowdns HC (keypair terpisah).
@@ -112,10 +117,11 @@ Features [16] bisa memasang ulang tanpa repo lokal.
 4. Salin kedua service dari folder ini ke
    `/etc/systemd/system/`, ganti placeholder, `daemon-reload`,
    `enable --now` keduanya.
-5. Record DNS: NS `<hc-domain>`, NS `x1ft-<domain>`,
-   NS `ns1ft-<domain>`, NS `<dnstt-domain>` -> `<domain-utama>`.
+5. Record DNS: NS `<hc-domain>`, NS `surya.<domain>`,
+   NS `x1ft-<domain>`, NS `ns1ft-<domain>`, NS `<dnstt-domain>`
+   -> `<domain-utama>`.
 6. `setslowdns` mengganti domain HC; `setnameserver` mengganti
-   keempat nameserver (HC/x1ft/ns1ft/dnstt) + sinkron
+   nameserver (HC/x1ft/ns1ft/dnstt, Surya lewat panel) + sinkron
    dnsttSettings.domain config Xray.
 
 ## Yang sudah selesai

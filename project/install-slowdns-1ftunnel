@@ -12,19 +12,19 @@
 #      |- domain HC (slow-...) -----> -hc-forward 127.0.0.1:5301
 #      |   (binary HC resmi loopback; identitasnya TIDAK ditimpa bundel
 #      |    bila binary existing beda SHA — lihat LANGKAH 1)
-#      |- domain surya.* -----------> 127.0.0.1:5302 HANYA bila pasangan
-#      |   -dnstt-domain/-dnstt-forward itu sudah ada di unit lama dan
-#      |   di-preserve installer; binary Surya TIDAK dibundel di repo,
-#      |   fresh install TIDAK otomatis punya Surya
+#      |- domain surya.* -----------> 127.0.0.1:5302 (binary Surya
+#      |   loopback DIBUNDEL di repo sejak 28 Des 2026, keputusan
+#      |   pemilik "kan tinggal push" — fresh install langsung ada;
+#      |   pasangan/domain/keypair lama di-preserve saat reinstall)
 #      |- domain x1ft-<domain> -----> -xray-route -> WS-SlowDNS 10090/10091/10092 (tanpa PROXY)
 #      |- domain dnstt.<domain> ----> Xray vless-dnstt 127.0.0.1:5353
 #      |   (dnsttSettings.domain disinkronkan; inbound yang hilang
 #      |    di config lama disisipkan bila binary Xray lolos
 #      |    `xray run -test` — Xray resmi = DNSTT BELUM AKTIF)
 #      '- domain ns1ft-<domain> ----> sslh 127.0.0.1:2222 (SSH)
-#   Bila binary HC loopback tidak tersedia di fresh install, 1FTunnel
-#   (+DNSTT bila inbound-nya ada) TETAP dipasang; ringkasan akhir
-#   menyebut HC/Surya BELUM AKTIF (bukan sukses palsu).
+#   Bila binary HC/Surya loopback tidak tersedia di fresh install,
+#   1FTunnel (+DNSTT bila inbound-nya ada) TETAP dipasang; ringkasan
+#   akhir menyebut HC/Surya BELUM AKTIF (bukan sukses palsu).
 #   Buffer UDP wajib cap 416KB (sysctl rmem/wmem max+default=212992,
 #   file zz-roodyzain-udp-buffer.conf) + conntrack 262144 + NOTRACK
 #   UDP 53 dipasang installer ini sendiri (persisten; bila NOTRACK
@@ -94,6 +94,9 @@ DNSTT_DOMAIN_FILE="${RZ_DNSTT_DOMAIN_FILE:-/etc/xray/dnstt-domain}"
 DNSTT_DIR="${RZ_DNSTT_DIR:-/root/slowdns-1ftunnel}"
 HC_BIN="${RZ_HC_BIN:-/root/slowdns/slowdns}"
 HC_DIR="${RZ_HC_DIR:-/root/slowdns}"
+SURYA_BIN="${RZ_SURYA_BIN:-/root/slowdns-surya/slowdns}"
+SURYA_DIR="${RZ_SURYA_DIR:-/root/slowdns-surya}"
+SURYA_DOMAIN_FILE="${RZ_SURYA_DOMAIN_FILE:-/etc/xray/slowdns-surya-domain}"
 SYSTEMD_DIR="${RZ_SYSTEMD_DIR:-/etc/systemd/system}"
 DROPBEAR_DEFAULT="${RZ_DROPBEAR_DEFAULT:-/etc/default/dropbear}"
 SSLH_DEFAULT="${RZ_SSLH_DEFAULT:-/etc/default/sslh}"
@@ -112,6 +115,10 @@ SLOWDNS_SHA256="${RZ_SLOWDNS_SHA256:-4a455c89e219cc7d045beaf425f3870a023056bbe59
 # SHA-256 binary gabungan slowdns-roodyzain (terbukti live noob lama,
 # DNSTT DeemXray connect 21 Des 2026).
 GABUNG_SHA256="${RZ_GABUNG_SHA256:-88bb6e2d1e6e66f1226d82b94f29cc6c5222d9e97d65fc5a2b00f008f28e4376}"
+# SHA-256 binary Surya loopback (upload pemilik FILE_SERVER_SLOWDNS.zip,
+# terbukti live noob/233/sg1/109/182 sejak 25 Des 2026; dibundel
+# 28 Des 2026 atas perintah pemilik supaya fresh install lengkap).
+SURYA_SHA256="${RZ_SURYA_SHA256:-f8512d73ede02dab6e5837e7f35fef8c2d8f16943c6b6035f97300e621dd4f92}"
 
 RZ_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 if [ -f "$RZ_SCRIPT_DIR/rzlib" ]; then
@@ -183,7 +190,8 @@ TEST_MODE="${RZ_TEST_MODE:-0}"
 # dipasang/di-preserve DAN lolos verifikasi listen di LANGKAH 7.
 HC_AKTIF=1
 HC_PRESERVED_DIFF=0
-SURYA_AKTIF=0
+SURYA_AKTIF=1
+SURYA_PRESERVED_DIFF=0
 SURYA_UNIT_ADA=0
 EXTRA_FORWARD_PORTS=""
 BUFFER_OK=1
@@ -602,19 +610,26 @@ DOMAIN="$(norm_domain "${2:-${RZ_DOMAIN:-}}")"
 DNSTT_DOMAIN="$(norm_domain "${RZ_DNSTT_DOMAIN:-}")"
 [ -z "$DNSTT_DOMAIN" ] && DNSTT_DOMAIN="$(norm_domain "$(cat "$DNSTT_DOMAIN_FILE" 2>/dev/null | head -1)")"
 [ -z "$DNSTT_DOMAIN" ] && [ -n "$DOMAIN" ] && DNSTT_DOMAIN="dnstt.$DOMAIN"
+# Domain Surya: env > file > default surya.<domain>. Pasangan lama
+# :5302 di unit front menang di generate unit (nameserver lama
+# tidak berubah diam-diam saat reinstall).
+SURYA_DOMAIN="$(norm_domain "${RZ_SURYA_DOMAIN:-}")"
+[ -z "$SURYA_DOMAIN" ] && SURYA_DOMAIN="$(norm_domain "$(cat "$SURYA_DOMAIN_FILE" 2>/dev/null | head -1)")"
+[ -z "$SURYA_DOMAIN" ] && [ -n "$DOMAIN" ] && SURYA_DOMAIN="surya.$DOMAIN"
 
 if [ "$AUTO" != "1" ]; then
     clear
     rz_header "PASANG SLOWDNS 1FTUNNEL"
     echo "  Binary dnstt-server : $DNSTT_BIN"
     echo "  Binary slowdns Go   : $HC_BIN"
+    echo "  Binary Surya        : $SURYA_BIN"
     echo "  Domain utama saat ini : ${DOMAIN:-"(belum ada)"}"
     echo "  Domain HC saat ini    : ${HC_DOMAIN:-"(belum ada)"}"
     echo
     echo "  Binary dibundel di repo — bila belum ada, installer merangkainya"
     echo "  otomatis dari bagian base64 (SHA-256 diverifikasi). HC existing"
-    echo "  beda SHA dipertahankan; HC tidak tersedia = 1FTunnel tetap jalan,"
-    echo "  HC/Surya dinyatakan BELUM AKTIF di ringkasan (Surya tidak dibundel)."
+    echo "  beda SHA dipertahankan; HC/Surya tidak tersedia = 1FTunnel tetap"
+    echo "  jalan, HC/Surya dinyatakan BELUM AKTIF di ringkasan."
     echo
     if [ -z "$HC_DOMAIN" ]; then
         read -r -p "Domain SlowDNS HC (mis. slow-id.roodyzain.web.id): " HC_DOMAIN
@@ -667,6 +682,10 @@ if ! valid_domain "$DNSTT_DOMAIN"; then
     echo -e "${RED}Domain DNSTT tidak valid: $DNSTT_DOMAIN${RESET}"
     exit 1
 fi
+if ! valid_domain "$SURYA_DOMAIN"; then
+    echo -e "${RED}Domain Surya tidak valid: $SURYA_DOMAIN${RESET}"
+    exit 1
+fi
 
 X1FT_DOMAIN="$(derive_prefixed x1ft "$DOMAIN")"
 NS1FT_DOMAIN="$(derive_prefixed ns1ft "$DOMAIN")"
@@ -675,13 +694,13 @@ NS1FT_DOMAIN="$(derive_prefixed ns1ft "$DOMAIN")"
 # membuat routing binary gabungan ambigu, verifikasi listen tetap
 # lolos dan ringkasan bilang terpasang padahal SlowDNS tidak akan
 # connect benar dari HP.
-for _a in "$HC_DOMAIN" "$DNSTT_DOMAIN" "$X1FT_DOMAIN" "$NS1FT_DOMAIN" "$DOMAIN"; do
+for _a in "$HC_DOMAIN" "$DNSTT_DOMAIN" "$SURYA_DOMAIN" "$X1FT_DOMAIN" "$NS1FT_DOMAIN" "$DOMAIN"; do
     _n=0
-    for _b in "$HC_DOMAIN" "$DNSTT_DOMAIN" "$X1FT_DOMAIN" "$NS1FT_DOMAIN" "$DOMAIN"; do
+    for _b in "$HC_DOMAIN" "$DNSTT_DOMAIN" "$SURYA_DOMAIN" "$X1FT_DOMAIN" "$NS1FT_DOMAIN" "$DOMAIN"; do
         [ "$_a" = "$_b" ] && _n=$((_n + 1))
     done
     if [ "$_n" -gt 1 ]; then
-        echo -e "${RED}Nameserver bentrok: $_a dipakai lebih dari sekali (HC/DNSTT/x1ft/ns1ft/domain utama wajib beda).${RESET}"
+        echo -e "${RED}Nameserver bentrok: $_a dipakai lebih dari sekali (HC/DNSTT/Surya/x1ft/ns1ft/domain utama wajib beda).${RESET}"
         exit 1
     fi
     if ! valid_domain "$_a"; then
@@ -771,6 +790,42 @@ else
     fi
 fi
 
+# Surya loopback: pola sama seperti HC — binary EXISTING tidak
+# pernah ditimpa bundel (identitas/keypair/pubkey dipertahankan),
+# bundel hanya dipasang bila binary belum ada. Tidak tersedia =
+# Surya BELUM AKTIF jujur, 1FTunnel/HC tetap dipasang.
+if [ -e "$SURYA_BIN" ]; then
+    SHA_SURYA="$(sha256sum "$SURYA_BIN" 2>/dev/null | awk '{print $1}')"
+    if [ ! -x "$SURYA_BIN" ]; then
+        chmod 755 "$SURYA_BIN" 2>/dev/null || true
+    fi
+    if [ ! -x "$SURYA_BIN" ]; then
+        SURYA_AKTIF=0
+        echo -e "${YELLOW}Binary Surya existing $SURYA_BIN tidak bisa dieksekusi dan TIDAK ditimpa — Surya BELUM AKTIF, 1FTunnel/HC tetap dipasang. Perbaiki izin/binary itu manual lalu jalankan ulang.${RESET}"
+    elif [ "$SHA_SURYA" != "$SURYA_SHA256" ]; then
+        SURYA_PRESERVED_DIFF=1
+        echo -e "${YELLOW}Binary Surya existing beda SHA dari bundel — DIPERTAHANKAN apa adanya (tidak ditimpa), keypair/pubkey tetap.${RESET}"
+        echo "  SHA existing: ${SHA_SURYA:-"(gagal hitung)"}"
+        echo "  SHA bundel  : $SURYA_SHA256"
+    else
+        echo -e "${GREEN}Binary Surya OK (SHA-256 cocok).${RESET}"
+    fi
+else
+    rakit_binary_bundle slowdns-surya "$SURYA_SHA256" "$SURYA_BIN" || true
+    if [ -x "$SURYA_BIN" ]; then
+        SHA_SURYA="$(sha256sum "$SURYA_BIN" 2>/dev/null | awk '{print $1}')"
+        if [ "$SHA_SURYA" = "$SURYA_SHA256" ]; then
+            echo -e "${GREEN}Binary Surya OK (SHA-256 cocok).${RESET}"
+        else
+            SURYA_AKTIF=0
+            echo -e "${YELLOW}Binary Surya hasil rakitan SHA tidak cocok — Surya BELUM AKTIF, 1FTunnel/HC tetap dipasang.${RESET}"
+        fi
+    else
+        SURYA_AKTIF=0
+        echo -e "${YELLOW}Binary Surya loopback tidak tersedia (bundel slowdns-surya.b64.part* tidak ada/SHA salah) — Surya BELUM AKTIF, 1FTunnel/HC tetap dipasang. Pasang binary Surya ke $SURYA_BIN lalu jalankan ulang untuk mengaktifkan Surya.${RESET}"
+    fi
+fi
+
 if [ ! -x "$GABUNG_BIN" ]; then
     rakit_binary_bundle slowdns-roodyzain "$GABUNG_SHA256" "$GABUNG_BIN" || true
 fi
@@ -822,6 +877,11 @@ if [ "$HC_AKTIF" = "1" ]; then
     buat_keypair "$HC_BIN" "$HC_DIR" "HC loopback" || exit 1
 else
     echo "  Keypair HC dilewati (HC belum aktif) — keypair existing di $HC_DIR tidak disentuh."
+fi
+if [ "$SURYA_AKTIF" = "1" ]; then
+    buat_keypair "$SURYA_BIN" "$SURYA_DIR" "Surya loopback" || exit 1
+else
+    echo "  Keypair Surya dilewati (Surya belum aktif) — keypair existing di $SURYA_DIR tidak disentuh."
 fi
 
 
@@ -1041,7 +1101,7 @@ TPL_DIR="$(cari_template_dir)" || {
     exit 1
 }
 mkdir -p "$SYSTEMD_DIR"
-for _u in slowdns-1ftunnel.service slowdns-hc-loopback.service; do
+for _u in slowdns-1ftunnel.service slowdns-hc-loopback.service slowdns-surya-loopback.service; do
     if [ -f "$SYSTEMD_DIR/$_u" ]; then
         _bak="$SYSTEMD_DIR/${_u}.bak-install-slowdns.$(date +%Y%m%d%H%M%S 2>/dev/null || echo manual)"
         [ -e "$_bak" ] && _bak="${_bak}.$$"
@@ -1057,6 +1117,7 @@ unset _u _bak
 
 _RZ_GEN_OUT="$(RZ_TPL_DIR="$TPL_DIR" RZ_SYSTEMD_DIR_GEN="$SYSTEMD_DIR" \
     RZ_HC_DOMAIN_GEN="$HC_DOMAIN" RZ_DNSTT_DOMAIN_GEN="$DNSTT_DOMAIN" \
+    RZ_SURYA_DOMAIN_GEN="$SURYA_DOMAIN" RZ_SURYA_AKTIF_GEN="$SURYA_AKTIF" \
     RZ_X1FT_DOMAIN_GEN="$X1FT_DOMAIN" RZ_NS1FT_DOMAIN_GEN="$NS1FT_DOMAIN" \
     RZ_HC_AKTIF_GEN="$HC_AKTIF" python3 - <<'PYEOF'
 import os, re, shlex, sys, tempfile
@@ -1064,12 +1125,15 @@ tpl = os.environ["RZ_TPL_DIR"]; sysd = os.environ["RZ_SYSTEMD_DIR_GEN"]
 hc_dom = os.environ["RZ_HC_DOMAIN_GEN"]; dnstt_dom = os.environ["RZ_DNSTT_DOMAIN_GEN"]
 x1ft = os.environ["RZ_X1FT_DOMAIN_GEN"]; ns1ft = os.environ["RZ_NS1FT_DOMAIN_GEN"]
 hc_aktif = os.environ["RZ_HC_AKTIF_GEN"] == "1"
+surya_dom = os.environ["RZ_SURYA_DOMAIN_GEN"]
+surya_aktif = os.environ["RZ_SURYA_AKTIF_GEN"] == "1"
 DOM = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 HOSTPORT = re.compile(r"^([0-9]{1,3}(\.[0-9]{1,3}){3}|[a-z0-9.-]+):([0-9]{1,5})$")
 def fail(msg):
     print("GAGAL PRESERVE UNIT: " + msg, file=sys.stderr); sys.exit(3)
 def subst(text):
     return (text.replace("__RZ_SLOWDNS_DOMAIN__", hc_dom)
+                .replace("__RZ_SURYA_DOMAIN__", surya_dom)
                 .replace("__RZ_DNSTT_DOMAIN__", dnstt_dom)
                 .replace("x1ft.__RZ_DOMAIN__", x1ft)
                 .replace("ns1ft.__RZ_DOMAIN__", ns1ft))
@@ -1139,7 +1203,7 @@ HC_KNOWN = {"-udp", "-privkey-file", "-mtu"}
 front_tpl = subst(open(os.path.join(tpl, "slowdns-1ftunnel.service")).read())
 fb, fflags, fpos = split_flags(parse_exec(front_tpl, "template front"),
                                 FRONT_KNOWN, "template front")
-surya = 0; extra_ports = []; preserved = []
+surya = 0; extra_ports = []; preserved = []; surya_pair_lama = ""
 old_front = os.path.join(sysd, "slowdns-1ftunnel.service")
 if os.path.isfile(old_front):
     ob, oflags, opos = split_flags(
@@ -1162,16 +1226,30 @@ if os.path.isfile(old_front):
         if not DOM.match(d): fail("domain DNSTT lama tidak valid: %r" % d)
         port = check_hostport(fw, "-dnstt-forward lama")
         if d == dnstt_dom:
+            if port != 5353:
+                # Forward custom bukan :5353 = DNSTT mati senyap
+                # (inbound vless-dnstt listen 5353, gerbang panel
+                # wajib pasangan :5353) — paksa template, catat.
+                preserved.append("forward DNSTT lama " + fw +
+                                 " diganti 127.0.0.1:5353")
+                continue
             out, seen = [], False
             for n, v in fflags:
                 if n == "-dnstt-forward" and not seen:
                     out.append([n, fw]); seen = True
                 else: out.append([n, v])
             fflags = out; preserved.append("-dnstt-forward " + fw)
+        elif port == 5353:
+            # Pasangan ekstra :5353 domain beda: dua rute ke
+            # inbound yang sama ambigu — lewati, catat.
+            preserved.append("pasangan DNSTT ekstra " + d +
+                             " -> " + fw + " dilewati (5353 sudah "
+                             "dipakai " + dnstt_dom + ")")
+            continue
         else:
             fflags.append(["-dnstt-domain", d]); fflags.append(["-dnstt-forward", fw])
             extra_ports.append(str(port)); preserved.append(d + " -> " + fw)
-            if port == 5302: surya = 1
+            if port == 5302: surya = 1; surya_pair_lama = d
     if len(opos) % 2: fail("positional ExecStart lama ganjil — unit lama TIDAK ditimpa")
     for i in range(0, len(opos), 2):
         if opos[i] != ns1ft:
@@ -1182,6 +1260,20 @@ if os.path.isfile(old_front):
 if not hc_aktif:
     for name in ("-hc-domain", "-hc-privkey-file", "-hc-upstream", "-hc-forward"):
         fflags = del_flag(fflags, name)
+# Surya fresh: belum ada pasangan :5302 lama -> pasang pasangan
+# surya.<domain> -> 127.0.0.1:5302 sekarang (binary+unit loopback
+# dibundel). Pasangan lama menang apa adanya (nameserver lama
+# tidak berubah); Surya tidak aktif = pasangan lama tetap
+# di-preserve tapi tidak diklaim, pasangan baru tidak dibuat.
+if surya_pair_lama:
+    surya_dom = surya_pair_lama
+elif surya_aktif:
+    if surya_dom in (hc_dom, dnstt_dom, x1ft, ns1ft):
+        fail("domain Surya bentrok dengan nameserver lain: " + surya_dom)
+    fflags.append(["-dnstt-domain", surya_dom])
+    fflags.append(["-dnstt-forward", "127.0.0.1:5302"])
+    extra_ports.append("5302"); surya = 1
+    preserved.append(surya_dom + " -> 127.0.0.1:5302 (fresh)")
 front_new = render(front_tpl, fb, fflags, fpos)
 if "__RZ_" in front_new: fail("placeholder tersisa di unit front")
 
@@ -1205,12 +1297,59 @@ if hc_aktif:
     hc_new = render(hc_tpl, hb, hflags, hpos)
     if "__RZ_" in hc_new: fail("placeholder tersisa di unit HC")
 
+surya_new = None
+if surya_aktif:
+    surya_tpl_path = os.path.join(tpl, "slowdns-surya-loopback.service")
+    if os.path.isfile(surya_tpl_path):
+        surya_tpl = subst(open(surya_tpl_path).read())
+    else:
+        # Template lama (/usr/share sebelum bundel Surya): buat unit
+        # yang sama persis dengan template repo, jangan gagalkan
+        # seluruh SlowDNS hanya karena template belum ikut update.
+        surya_tpl = ("[Unit]\nDescription=SlowDNS Surya (loopback, "
+            "didelegasikan slowdns-roodyzain)\n"
+            "After=network-online.target\nWants=network-online.target\n"
+            "[Service]\nTimeoutStopSec=15\n"
+            "WorkingDirectory=/root/slowdns-surya\n"
+            "ExecStart=/root/slowdns-surya/slowdns -udp 127.0.0.1:5302 "
+            "-privkey-file /root/slowdns-surya/server.key "
+            + surya_dom + " 127.0.0.1:2222\n"
+            "Restart=on-failure\nRestartSec=5s\nLimitNOFILE=1048576\n"
+            "[Install]\nWantedBy=multi-user.target\n")
+    sb, sflags, spos = split_flags(parse_exec(surya_tpl, "template Surya"),
+                                   HC_KNOWN, "template Surya")
+    # Domain di positional template diganti domain efektif (pasangan
+    # lama menang); upstream lama custom di-preserve di bawah.
+    if spos:
+        spos[0] = surya_dom
+    old_surya = os.path.join(sysd, "slowdns-surya-loopback.service")
+    if os.path.isfile(old_surya):
+        _, oflags, opos = split_flags(
+            parse_exec(open(old_surya).read(), "unit Surya lama"),
+            HC_KNOWN, "unit Surya lama")
+        for name in ("-udp", "-mtu"):
+            vals = get(oflags, name)
+            if vals:
+                v = vals[-1]
+                if name == "-mtu" and not v.isdigit(): fail("-mtu Surya lama tidak valid: %r" % v)
+                if name == "-udp": check_hostport(v, "-udp Surya lama")
+                sflags = set_flag(sflags, name, v); preserved.append("Surya " + name + " " + v)
+        if len(opos) >= 2:
+            check_hostport(opos[1], "upstream Surya lama")
+            spos = [surya_dom, opos[1]]
+            preserved.append("Surya upstream " + opos[1])
+    surya_new = render(surya_tpl, sb, sflags, spos)
+    if "__RZ_" in surya_new: fail("placeholder tersisa di unit Surya")
+
 write_atomic(old_front, front_new)
 if hc_new is not None:
     write_atomic(os.path.join(sysd, "slowdns-hc-loopback.service"), hc_new)
+if surya_new is not None:
+    write_atomic(os.path.join(sysd, "slowdns-surya-loopback.service"), surya_new)
 for item in preserved:
     print("  Preserve dari unit lama: " + item)
 print("RZGEN_SURYA_AKTIF=%d" % surya)
+print("RZGEN_SURYA_DOMAIN=%s" % surya_dom)
 print("RZGEN_EXTRA_FORWARD_PORTS=%s" % ",".join(extra_ports))
 PYEOF
 )"
@@ -1221,9 +1360,16 @@ if [ "$_rc_gen" != "0" ]; then
     exit 1
 fi
 echo "$_RZ_GEN_OUT" | grep -v '^RZGEN_' || true
-SURYA_AKTIF="$(printf '%s\n' "$_RZ_GEN_OUT" | sed -n 's/^RZGEN_SURYA_AKTIF=//p' | tail -1)"
+SURYA_PAIR_ADA="$(printf '%s\n' "$_RZ_GEN_OUT" | sed -n 's/^RZGEN_SURYA_AKTIF=//p' | tail -1)"
+SURYA_DOMAIN_EFEKTIF="$(printf '%s\n' "$_RZ_GEN_OUT" | sed -n 's/^RZGEN_SURYA_DOMAIN=//p' | tail -1)"
+[ -n "$SURYA_DOMAIN_EFEKTIF" ] && SURYA_DOMAIN="$SURYA_DOMAIN_EFEKTIF"
+unset SURYA_DOMAIN_EFEKTIF
+# SURYA_AKTIF = binary+keypair siap; klaim akhir wajib pasangan
+# :5302 juga ada. Pasangan lama tanpa binary = belum aktif.
+[ "$SURYA_PAIR_ADA" = "1" ] || SURYA_AKTIF=0
+SURYA_AKTIF_GEN="$SURYA_AKTIF"
 EXTRA_FORWARD_PORTS="$(printf '%s\n' "$_RZ_GEN_OUT" | sed -n 's/^RZGEN_EXTRA_FORWARD_PORTS=//p' | tail -1)"
-case "$SURYA_AKTIF" in 0|1) ;; *) SURYA_AKTIF=0 ;; esac
+case "$SURYA_PAIR_ADA" in 0|1) ;; *) SURYA_PAIR_ADA=0; SURYA_AKTIF=0 ;; esac
 case "$EXTRA_FORWARD_PORTS" in *[!0-9,]*) EXTRA_FORWARD_PORTS="" ;; esac
 unset _RZ_GEN_OUT _rc_gen
 echo "  Service digenerate dari template ($TPL_DIR):"
@@ -1233,9 +1379,9 @@ else
     echo "    HC   : BELUM AKTIF (binary HC loopback tidak tersedia)"
 fi
 if [ "$SURYA_AKTIF" = "1" ]; then
-    echo "    Surya: forward lama -> 127.0.0.1:5302 di-preserve"
+    echo "    Surya: $SURYA_DOMAIN -> 127.0.0.1:5302"
 else
-    echo "    Surya: BELUM AKTIF (tidak dibundel; fresh tidak otomatis ada)"
+    echo "    Surya: BELUM AKTIF (binary Surya loopback tidak tersedia)"
 fi
 echo "    DNSTT: $DNSTT_DOMAIN -> 127.0.0.1:5353"
 echo "    Xray : $X1FT_DOMAIN"
@@ -1264,11 +1410,9 @@ _rz_systemctl daemon-reload || { echo -e "${RED}GAGAL systemctl daemon-reload.${
 # reboot, verifikasi tetap "sukses").
 _RZ_SVC=(slowdns-1ftunnel.service sslh.service)
 [ "$HC_AKTIF" = "1" ] && _RZ_SVC=(slowdns-1ftunnel.service slowdns-hc-loopback.service sslh.service)
-# Surya: forward 5302 di-preserve DAN unit loopback-nya ada =
-# enable+restart eksplisit juga (audit silang 26 Des 2026; dulu
-# unit Surya mati tidak pernah dihidupkan installer, verifikasi
-# listen 5302 langsung gagal tanpa usaha restart). Binary Surya
-# tetap TIDAK dibundel — unit/binary existing operator yang dipakai.
+# Surya: binary dibundel + unit digenerate installer ini =
+# enable+restart eksplisit juga. Unit di /lib (install lama)
+# tetap diakui bila unit hasil generate tidak ada.
 if [ "$SURYA_AKTIF" = "1" ]; then
     if [ -f "$SYSTEMD_DIR/slowdns-surya-loopback.service" ]; then
         SURYA_UNIT_ADA=1
@@ -1378,6 +1522,12 @@ if [ "$DNSTT_AKTIF" = "1" ]; then
         exit 1
     }
 fi
+if [ "$SURYA_AKTIF" = "1" ] && [ "$SURYA_UNIT_ADA" = "1" ]; then
+    printf '%s\n' "$SURYA_DOMAIN" > "$SURYA_DOMAIN_FILE" 2>/dev/null || {
+        echo -e "${RED}GAGAL menyimpan domain Surya ke $SURYA_DOMAIN_FILE — output akun bisa menampilkan nameserver lama.${RESET}"
+        exit 1
+    }
+fi
 
 clear 2>/dev/null || true
 rz_header "SLOWDNS 1FTUNNEL TERPASANG"
@@ -1393,11 +1543,15 @@ else
     echo -e "  HC (Type NULL) : ${YELLOW}BELUM AKTIF (binary HC loopback 127.0.0.1:5301 tidak tersedia) — 1FTunnel tetap jalan.${RESET}"
 fi
 if [ "$SURYA_AKTIF" = "1" ] && [ "$SURYA_UNIT_ADA" = "1" ]; then
-    echo "  Surya          : forward lama -> 127.0.0.1:5302 di-preserve, unit slowdns-surya-loopback di-enable+restart + terverifikasi listen"
+    echo "  Surya          : $SURYA_DOMAIN -> 127.0.0.1:5302 (Type Automatic)"
+    echo "    Public key   : $(cat "$SURYA_DIR/server.pub" 2>/dev/null || echo "(tidak terbaca)")"
+    if [ "$SURYA_PRESERVED_DIFF" = "1" ]; then
+        echo -e "    ${YELLOW}Binary Surya existing beda SHA DIPERTAHANKAN (tidak ditimpa bundel), keypair/pubkey tetap.${RESET}"
+    fi
 elif [ "$SURYA_AKTIF" = "1" ]; then
-    echo -e "  Surya          : ${YELLOW}BELUM AKTIF (forward 127.0.0.1:5302 di-preserve tapi unit slowdns-surya-loopback tidak ada — pasang unit+binary Surya manual, binary tidak dibundel).${RESET}"
+    echo -e "  Surya          : ${YELLOW}BELUM AKTIF (unit slowdns-surya-loopback tidak ada — jalankan ulang install-slowdns-1ftunnel dari repo terbaru).${RESET}"
 else
-    echo -e "  Surya          : ${YELLOW}BELUM AKTIF (binary Surya tidak dibundel di repo; fresh install tidak otomatis ada — pasang binary loopback 127.0.0.1:5302 + pasangan forward-nya manual).${RESET}"
+    echo -e "  Surya          : ${YELLOW}BELUM AKTIF (binary Surya loopback 127.0.0.1:5302 tidak tersedia) — 1FTunnel/HC tetap jalan.${RESET}"
 fi
 if [ "$DNSTT_AKTIF" = "1" ]; then
     echo "  DNSTT DeemXray : $DNSTT_DOMAIN (VLESS, Type CAA, MTU 1200)"
@@ -1420,6 +1574,7 @@ fi
 echo
 echo "  PENTING — pastikan record NS berikut sudah menunjuk ke VPS ini:"
 [ "$HC_AKTIF" = "1" ] && echo "    NS $HC_DOMAIN -> $DOMAIN"
+[ "$SURYA_AKTIF" = "1" ] && [ "$SURYA_UNIT_ADA" = "1" ] && echo "    NS $SURYA_DOMAIN -> $DOMAIN"
 [ "$DNSTT_AKTIF" = "1" ] && echo "    NS $DNSTT_DOMAIN -> $DOMAIN"
 echo "    NS $X1FT_DOMAIN -> $DOMAIN"
 echo "    NS $NS1FT_DOMAIN -> $DOMAIN"

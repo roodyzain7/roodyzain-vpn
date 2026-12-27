@@ -902,6 +902,7 @@ rz_cek_file_repo() {
         "fodder/systemd/xray.service"
         "fodder/slowdns-1ftunnel/slowdns-1ftunnel.service"
         "fodder/slowdns-1ftunnel/slowdns-hc-loopback.service"
+        "fodder/slowdns-1ftunnel/slowdns-surya-loopback.service"
         "project/addhysteria2" "project/addss" "project/addssh"
         "project/addtrojan" "project/addvless" "project/addvmess"
         "project/autokill" "project/backup"
@@ -949,7 +950,8 @@ rz_cek_file_repo() {
     for awalan in "fodder/xray/xray-dnstt.b64.part" \
                   "fodder/slowdns-1ftunnel/dnstt-server.b64.part" \
                   "fodder/slowdns-1ftunnel/slowdns-roodyzain.b64.part" \
-                  "fodder/slowdns-1ftunnel/slowdns.b64.part"; do
+                  "fodder/slowdns-1ftunnel/slowdns.b64.part" \
+                  "fodder/slowdns-1ftunnel/slowdns-surya.b64.part"; do
         jumlah=0
         for berkas in "${repo}/${awalan}"*; do
             [ -f "$berkas" ] && jumlah=$((jumlah + 1))
@@ -2948,6 +2950,16 @@ if [ -n "$RZ_SLOWDNS_LAMA" ] && rz_domain_valid "$RZ_SLOWDNS_LAMA" \
     peringatan "Domain SlowDNS custom lama dipertahankan: ${SLOWDNS_DOMAIN} (bukan slow.${DOMAIN})."
 fi
 info "Domain SlowDNS: ${SLOWDNS_DOMAIN}"
+# Domain Surya efektif: custom lama dipertahankan (bukan
+# surya.<domain-lama> bawaan), selain itu surya.<domain> —
+# binary+unit Surya dibundel bahan sejak 28 Des 2026, fresh
+# install langsung lengkap HC+Surya+DNSTT.
+SURYA_DOMAIN="$(rz_nameserver_efektif "${RZ_SURYA_LAMA:-}" \
+    "surya.${DOMAIN}" "surya.${RZ_DOMAIN_LAMA:-}")"
+if [ "$SURYA_DOMAIN" != "surya.${DOMAIN}" ]; then
+    peringatan "Domain Surya custom lama dipertahankan: ${SURYA_DOMAIN} (bukan surya.${DOMAIN})."
+fi
+info "Domain Surya: ${SURYA_DOMAIN}"
 # Mode background/panel tidak melewati prompt cek A record di atas
 # (audit 26 Des 2026): domain yang belum mengarah ke VPS ini baru
 # ketahuan gagal di langkah sertifikat sesudah apt belasan menit.
@@ -2991,18 +3003,18 @@ info "Nameserver 1FTunnel: Xray ${RZ_X1FT_DOMAIN}, SSH ${RZ_NS1FT_DOMAIN}."
 # selesai.
 for _nama_ns in "$DOMAIN_DNSTT" "$SLOWDNS_DOMAIN" \
                 "$RZ_X1FT_DOMAIN" "$RZ_NS1FT_DOMAIN" \
-                ${RZ_SURYA_LAMA:+"$RZ_SURYA_LAMA"}; do
+                "$SURYA_DOMAIN"; do
     rz_domain_valid "$_nama_ns" \
         || gagal "Nameserver '${_nama_ns}' tidak valid (terlalu panjang?) — pakai domain utama yang lebih pendek / betulkan nameserver lama, lalu ulangi. Belum ada yang diubah di sistem."
 done
 unset _nama_ns
 for _ns_a in "$DOMAIN" "$DOMAIN_DNSTT" "$SLOWDNS_DOMAIN" \
              "$RZ_X1FT_DOMAIN" "$RZ_NS1FT_DOMAIN" \
-             ${RZ_SURYA_LAMA:+"$RZ_SURYA_LAMA"}; do
+             "$SURYA_DOMAIN"; do
     _ns_n=0
     for _ns_b in "$DOMAIN" "$DOMAIN_DNSTT" "$SLOWDNS_DOMAIN" \
                  "$RZ_X1FT_DOMAIN" "$RZ_NS1FT_DOMAIN" \
-                 ${RZ_SURYA_LAMA:+"$RZ_SURYA_LAMA"}; do
+                 "$SURYA_DOMAIN"; do
         [ "$_ns_a" = "$_ns_b" ] && _ns_n=$((_ns_n + 1))
     done
     if [ "$_ns_n" -gt 1 ]; then
@@ -3359,14 +3371,25 @@ elif ls "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* >/dev/null 2>&1; then
     # Tes config lama ATAU template (audit 26 Des 2026): config lama
     # yang rusak/custom tidak boleh menolak binary custom padahal
     # config baru dari template (yang akan dipakai) valid.
-    if cat "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* | base64 -d > "$_XRAY_DNSTT_TMP" 2>/dev/null \
-        && [ "$(sha256sum "$_XRAY_DNSTT_TMP" 2>/dev/null | awk '{print $1}')" = "$RZ_XRAY_CUSTOM_SHA" ] \
-        && chmod 755 "$_XRAY_DNSTT_TMP" \
-        && { timeout 30 "$_XRAY_DNSTT_TMP" run -test -config "$RZ_XRAY_CFG_UJI" >/dev/null 2>&1 \
-             || timeout 30 "$_XRAY_DNSTT_TMP" run -test -config "${REPO_DIR}/fodder/xray/xray.json" >/dev/null 2>&1; } \
-        && cp -a /usr/local/bin/xray /usr/local/bin/xray.official \
-        && install -m 755 "$_XRAY_DNSTT_TMP" /usr/local/bin/xray.new \
-        && mv /usr/local/bin/xray.new /usr/local/bin/xray; then
+    # Sebab gagal dibedakan di log (28 Des 2026): pesan generik
+    # memaksa tebak-tebakan base64/SHA/run-test/install.
+    RZ_XRAY_GAGAL=""
+    if ! cat "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* | base64 -d > "$_XRAY_DNSTT_TMP" 2>/dev/null; then
+        RZ_XRAY_GAGAL="rakit base64 bundel gagal"
+    elif [ "$(sha256sum "$_XRAY_DNSTT_TMP" 2>/dev/null | awk '{print $1}')" != "$RZ_XRAY_CUSTOM_SHA" ]; then
+        RZ_XRAY_GAGAL="SHA-256 bundel tidak cocok (bundel rusak/basi)"
+    elif ! chmod 755 "$_XRAY_DNSTT_TMP"; then
+        RZ_XRAY_GAGAL="chmod binary custom gagal"
+    elif ! timeout 30 "$_XRAY_DNSTT_TMP" run -test -config "$RZ_XRAY_CFG_UJI" >/dev/null 2>&1 \
+        && ! timeout 30 "$_XRAY_DNSTT_TMP" run -test -config "${REPO_DIR}/fodder/xray/xray.json" >/dev/null 2>&1; then
+        RZ_XRAY_GAGAL="xray run -test menolak config lama + template"
+    elif ! cp -a /usr/local/bin/xray /usr/local/bin/xray.official; then
+        RZ_XRAY_GAGAL="backup xray.official gagal"
+    elif ! install -m 755 "$_XRAY_DNSTT_TMP" /usr/local/bin/xray.new \
+        || ! mv /usr/local/bin/xray.new /usr/local/bin/xray; then
+        RZ_XRAY_GAGAL="pasang binary custom ke /usr/local/bin/xray gagal"
+    fi
+    if [ -z "$RZ_XRAY_GAGAL" ]; then
         if timeout 15 /usr/local/bin/xray version >/dev/null 2>&1; then
             RZ_XRAY_CUSTOM_OK=1
             ok "Xray DNSTT terpasang (custom 26.11.9 build 4c63e95, DNSTT DeemXray aktif)."
@@ -3381,11 +3404,11 @@ elif ls "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* >/dev/null 2>&1; then
             catat_gagal_opsional "Binary Xray DNSTT (custom)" "Update script lewat Features [17], lalu jalankan ulang setup.sh supaya binary bundel terpasang."
         fi
     else
-        peringatan "Xray DNSTT gagal dipasang — lanjut pakai Xray resmi, DNSTT DeemXray tidak connect."
+        peringatan "Xray DNSTT gagal dipasang (${RZ_XRAY_GAGAL}) — lanjut pakai Xray resmi, DNSTT DeemXray tidak connect."
         catat_gagal_opsional "Binary Xray DNSTT (custom)" "Update script lewat Features [17], lalu jalankan ulang setup.sh supaya binary bundel terpasang."
     fi
     rm -f "$_XRAY_DNSTT_TMP"
-    unset _XRAY_DNSTT_TMP
+    unset _XRAY_DNSTT_TMP RZ_XRAY_GAGAL
 else
     peringatan "File xray-dnstt.b64.part* tidak ada di repo — lanjut pakai Xray resmi, DNSTT DeemXray tidak connect."
     catat_gagal_opsional "Binary Xray DNSTT (custom)" "Update script lewat Features [17], lalu jalankan ulang setup.sh supaya binary bundel terpasang."
@@ -4767,7 +4790,7 @@ if [ -x /usr/bin/install-slowdns-1ftunnel ]; then
     # belum membacanya tetap ditimpa hasil efektif di bawah).
     RZ_LOCK_HELD=1 RZ_SLOWDNS_DOMAIN="$SLOWDNS_DOMAIN" RZ_DNSTT_DOMAIN="$DOMAIN_DNSTT" RZ_DOMAIN="$DOMAIN" \
         RZ_X1FT_DOMAIN="$RZ_X1FT_DOMAIN" RZ_NS1FT_DOMAIN="$RZ_NS1FT_DOMAIN" \
-        RZ_SURYA_DOMAIN="${RZ_SURYA_LAMA:-}" \
+        RZ_SURYA_DOMAIN="$SURYA_DOMAIN" \
         timeout 900 /usr/bin/install-slowdns-1ftunnel --auto 2>&1 \
         | tee "$RZ_SLOWDNS_LOG" || RZ_SLOWDNS_RC=$?
     if [ "$RZ_SLOWDNS_RC" != "0" ]; then
@@ -4780,14 +4803,14 @@ if [ -x /usr/bin/install-slowdns-1ftunnel ]; then
     if grep -qs "BELUM AKTIF conntrack" "$RZ_SLOWDNS_LOG"; then
         catat_gagal_opsional "Conntrack SlowDNS" "Conntrack 262144 + NOTRACK UDP 53 belum persisten. Jalankan: fix — atau install-slowdns-1ftunnel ulang, cek /etc/sysctl.d/zz-roodyzain-conntrack.conf."
     fi
-    # HC/Surya/DNSTT loopback tidak dibundel penuh: fresh tanpa
-    # binary loopback-nya installer menyatakan BELUM AKTIF —
+    # HC/Surya/DNSTT dibundel penuh: installer menyatakan BELUM
+    # AKTIF hanya bila binary/unit/inbound-nya benar-benar gagal —
     # ringkasan akhir wajib ikut jujur, bukan SELESAI penuh.
     if grep -qsE "HC.*BELUM AKTIF|BELUM AKTIF.*HC" "$RZ_SLOWDNS_LOG"; then
         catat_gagal_opsional "SlowDNS HC (loopback 127.0.0.1:5301)" "Binary/unit HC loopback belum aktif di server ini. Pasang binary HC loopback, lalu jalankan install-slowdns-1ftunnel ulang; output HC jangan dipakai sebelum itu."
     fi
     if grep -qsE "Surya.*BELUM AKTIF|BELUM AKTIF.*Surya" "$RZ_SLOWDNS_LOG"; then
-        catat_gagal_opsional "SlowDNS Surya (loopback 127.0.0.1:5302)" "Binary Surya tidak dibundel repo; fresh install tidak otomatis ada. Pasang binary+unit loopback Surya manual, lalu jalankan install-slowdns-1ftunnel ulang; output Surya jangan dipakai sebelum itu."
+        catat_gagal_opsional "SlowDNS Surya (loopback 127.0.0.1:5302)" "Jalankan install-slowdns-1ftunnel ulang dari repo terbaru (binary Surya dibundel); output Surya jangan dipakai sebelum loopback active + listen 5302."
     fi
     if grep -qsE "DNSTT.*BELUM AKTIF|BELUM AKTIF.*DNSTT" "$RZ_SLOWDNS_LOG"; then
         catat_gagal_opsional "DNSTT DeemXray (forward 127.0.0.1:5353)" "Inbound vless-dnstt/forward DNSTT belum aktif. Cek binary Xray mendukung transport dnstt, lalu jalankan install-slowdns-1ftunnel ulang."
@@ -4899,19 +4922,21 @@ case "${RZ_HC_FORWARD:-}" in
         ;;
 esac
 unset RZ_HC_FORWARD
-if [ -n "${RZ_SURYA_LAMA:-}" ] || [ -n "${RZ_SURYA_PAIR:-}" ]; then
-    if [ -n "$RZ_SURYA_PAIR" ] && rz_domain_valid "$RZ_SURYA_PAIR" \
-        && timeout 15 systemctl is-active --quiet slowdns-surya-loopback 2>/dev/null \
-        && rz_listen_port 5302; then
-        RZ_SURYA_LAMA="$RZ_SURYA_PAIR"
-        mkdir -p /etc/xray
-        printf '%s\n' "$RZ_SURYA_LAMA" > /etc/xray/slowdns-surya-domain
-        ok "Surya terverifikasi: pasangan ${RZ_SURYA_LAMA} -> 127.0.0.1:5302, loopback active + listen 5302, state ditulis."
-    else
-        peringatan "Surya belum aktif (pasangan :5302=${RZ_SURYA_PAIR:-tidak ada}, loopback/listen 5302 belum terbukti) — tidak diklaim di ringkasan/cek NS."
-        catat_gagal_opsional "SlowDNS Surya (loopback 127.0.0.1:5302)" "Binary Surya tidak dibundel repo; fresh install tidak otomatis ada. Pasang binary+unit loopback Surya manual, lalu jalankan install-slowdns-1ftunnel ulang; output Surya jangan dipakai sebelum itu."
-        RZ_SURYA_LAMA=""
-    fi
+# Surya sekarang bagian wajib fresh install (dibundel): pasangan
+# :5302 + loopback active + listen 5302 wajib terbukti, selain itu
+# catatan belum lengkap — bukan lagi opsional diam-diam.
+if [ -n "$RZ_SURYA_PAIR" ] && rz_domain_valid "$RZ_SURYA_PAIR" \
+    && timeout 15 systemctl is-active --quiet slowdns-surya-loopback 2>/dev/null \
+    && rz_listen_port 5302; then
+    RZ_SURYA_LAMA="$RZ_SURYA_PAIR"
+    SURYA_DOMAIN="$RZ_SURYA_PAIR"
+    mkdir -p /etc/xray
+    printf '%s\n' "$RZ_SURYA_LAMA" > /etc/xray/slowdns-surya-domain
+    ok "Surya terverifikasi: pasangan ${RZ_SURYA_LAMA} -> 127.0.0.1:5302, loopback active + listen 5302, state ditulis."
+else
+    peringatan "Surya belum aktif (pasangan :5302=${RZ_SURYA_PAIR:-tidak ada}, loopback/listen 5302 belum terbukti) — tidak diklaim di ringkasan/cek NS."
+    catat_gagal_opsional "SlowDNS Surya (loopback 127.0.0.1:5302)" "Jalankan install-slowdns-1ftunnel ulang dari repo terbaru (binary Surya dibundel, domain ${SURYA_DOMAIN}); output Surya jangan dipakai sebelum loopback active + listen 5302."
+    RZ_SURYA_LAMA=""
 fi
 unset RZ_SURYA_PAIR
 if ! timeout 15 systemctl is-active --quiet hysteria2 2>/dev/null; then
@@ -4951,12 +4976,12 @@ if [ -x /usr/bin/badvpn-udpgw ]; then
     done
 fi
 # Record NS nameserver efektif (HC/DNSTT/x1ft/ns1ft custom +
-# Surya lama bila ada) dicek di akhir jadi catatan (audit
+# Surya) dicek di akhir jadi catatan (audit
 # terminal): SlowDNS tidak akan connect tanpa NS yang benar,
 # tapi instalasi inti tetap selesai.
 if ! NS_BELUM="$(rz_cek_ns_akhir "$DOMAIN" "$DOMAIN_DNSTT" \
         "$SLOWDNS_DOMAIN" "$RZ_X1FT_DOMAIN" "$RZ_NS1FT_DOMAIN" \
-        "${RZ_SURYA_LAMA:-}")"; then
+        "${SURYA_DOMAIN:-}")"; then
     peringatan "Record NS belum menunjuk ke ${DOMAIN}:"
     printf '%s\n' "$NS_BELUM" | sed 's/^/  - /' >&2
     catat_gagal_opsional "Record NS SlowDNS/DNSTT" "Buat record NS untuk nama di atas menunjuk ${DOMAIN} di panel DNS, tunggu propagasi, lalu tes connect SlowDNS dari HP."

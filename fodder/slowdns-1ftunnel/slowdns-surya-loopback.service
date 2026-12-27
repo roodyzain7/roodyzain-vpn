@@ -1,0 +1,13 @@
+[Unit]
+Description=SlowDNS Surya (loopback, didelegasikan slowdns-roodyzain)
+After=network-online.target
+Wants=network-online.target
+[Service]
+TimeoutStopSec=15
+WorkingDirectory=/root/slowdns-surya
+ExecStart=/root/slowdns-surya/slowdns -udp 127.0.0.1:5302 -privkey-file /root/slowdns-surya/server.key __RZ_SURYA_DOMAIN__ 127.0.0.1:2222
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=1048576
+[Install]
+WantedBy=multi-user.target
