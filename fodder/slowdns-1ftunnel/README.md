@@ -82,7 +82,7 @@ Features [16] bisa memasang ulang tanpa repo lokal.
 - `slowdns-roodyzain` (binary gabungan pemegang UDP 53):
   `slowdns-roodyzain.b64.part00`–`part14` ->
   `/root/slowdns-1ftunnel/slowdns-roodyzain`.
-  SHA-256: `7b1ab4d6dbe1dbe1b9b3263b87d141ad0dafea6f0b400f9c158abf245a495ee8`
+  SHA-256: `88bb6e2d1e6e66f1226d82b94f29cc6c5222d9e97d65fc5a2b00f008f28e4376`
   (GABUNG_SHA256 di install-slowdns-1ftunnel, diverifikasi installer).
 - Salin manual binary ke path tujuan tetap bisa (cadangan bila
   bagian bundel tidak ada) — SHA-256 front/1FTunnel tetap
