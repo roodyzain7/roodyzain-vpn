@@ -193,7 +193,7 @@ rz_proto_tags() {
     esac
 }
 
-# rz_gabung_client_lama <config-lama> <config-baru>
+# rz_gabung_client_lama <config-lama> <config-baru> [prefix]
 # FAN-OUT (audit terminal 23 Des 2026): dulu client hanya disalin ke
 # tag yang sama persis di config lama — akun lama yang dulu hanya ada
 # di *-ws (install sebelum ws-proxy/xhttp/ws-slowdns ada) tidak masuk
@@ -204,12 +204,19 @@ rz_proto_tags() {
 # protokolnya. Semua dibangun di memori + divalidasi JSON dulu;
 # config baru hanya ditulis (atomik, mode 600) bila seluruhnya valid.
 # Cetak jumlah client unik yang digabung. Exit 1 (config baru tidak
-# disentuh) bila parse/marker/verifikasi gagal. User terkunci
-# limitip memang tidak ada di config lama, jadi tidak ikut hidup lagi.
+# disentuh) bila parse/marker/verifikasi gagal. Client expired
+# (DB utama), terkunci limitip (lockfile), dan trial kedaluwarsa
+# (epoch .trial.db) DISARING memakai DB+lockfile di bawah prefix
+# (default produksi "") dan jumlah saringannya dilaporkan ke
+# stderr — restore config lama tidak menghidupkan mereka lagi.
+# Client tanpa baris DB tetap digabung (tidak terbukti expired;
+# selisihnya dilaporkan rz_cocok_db_config), kredensial lama yang
+# tidak cocok DB user yang sama disaring.
 rz_gabung_client_lama() {
     command -v python3 >/dev/null 2>&1 || { echo "python3 belum terpasang" >&2; return 127; }
-    RZ_CFG_LAMA="$1" RZ_CFG_BARU="$2" python3 - <<'PYEOF'
-import json, os, re, sys, tempfile
+    RZ_CFG_LAMA="$1" RZ_CFG_BARU="$2" RZ_GABUNG_PREFIX="${3:-}" \
+        python3 - <<'PYEOF'
+import datetime, json, os, re, sys, tempfile, time
 
 marker = "// __RZ_CLIENTS__"
 TAGS = {
@@ -254,8 +261,52 @@ except (OSError, ValueError) as e:
     print("gabung client lama: config tidak bisa di-parse: %s" % e, file=sys.stderr)
     sys.exit(1)
 
-# Client unik per protokol dari config lama (tag lama apa pun).
+# DB + lockfile untuk saringan expired/terkunci/trial.
+prefix = os.environ.get("RZ_GABUNG_PREFIX", "")
+now_epoch = int(os.environ.get("RZ_NOW_EPOCH") or time.time())
+today = os.environ.get("RZ_TODAY") or datetime.date.today().isoformat()
+db_utama, db_trial, user_db = {}, {}, {}
+for proto in TAGS:
+    for nama, tujuan in ((".%s.db" % proto, db_utama),
+                         (".trial.db", db_trial)):
+        try:
+            lines = open("%s/etc/xray/%s/%s" % (prefix, proto, nama)).read().splitlines()
+        except OSError:
+            continue
+        for ln in lines:
+            b = ln.split()
+            if len(b) == 4 and b[0] == "###":
+                tujuan[(proto, b[1], b[3])] = b[2]
+                user_db.setdefault((proto, b[1]), set()).add(b[3])
+
+def alasan_saring(proto, email, cred):
+    lock = "%s/etc/xray/limitip-state/locked/%s" % (prefix, email)
+    if os.path.isfile(lock):
+        return "terkunci limitip"
+    epoch = db_trial.get((proto, email, cred))
+    if epoch is not None:
+        if not epoch.isdigit() or not (1577836800 <= int(epoch) < 4102444800):
+            return "trial tidak terparse"
+        if int(epoch) <= now_epoch:
+            return "trial kedaluwarsa"
+        return ""  # trial masih berlaku: aktif walau tanggal DB lewat
+    exp = db_utama.get((proto, email, cred))
+    if exp is not None:
+        try:
+            datetime.date.fromisoformat(exp)
+        except ValueError:
+            return "exp DB tidak valid"
+        if exp < today:
+            return "expired"
+        return ""
+    if (proto, email) in user_db:
+        return "kredensial tidak cocok DB"
+    return ""
+
+# Client unik per protokol dari config lama (tag lama apa pun),
+# sesudah saringan expired/terkunci/trial kedaluwarsa.
 per_proto = {}
+tersaring = {}
 for ib in lama.get("inbounds", []):
     proto = ib.get("protocol")
     if proto not in TAGS:
@@ -266,7 +317,24 @@ for ib in lama.get("inbounds", []):
         kunci = (c.get("email"), c.get("id") or c.get("password") or "")
         if not kunci[1]:
             continue
+        if kunci in per_proto.get(proto, {}) or \
+                (proto, kunci) in tersaring:
+            continue
+        alasan = alasan_saring(proto, kunci[0], kunci[1])
+        if alasan:
+            tersaring[(proto, kunci)] = alasan
+            continue
         per_proto.setdefault(proto, {})[kunci] = normalisasi(proto, c)
+if tersaring:
+    per_alasan = {}
+    for (proto, (email, _cred)), alasan in sorted(tersaring.items()):
+        per_alasan[alasan] = per_alasan.get(alasan, 0) + 1
+        print("gabung client lama: disaring %s user %s (%s)"
+              % (proto, email, alasan), file=sys.stderr)
+    print("gabung client lama: %d client disaring (%s)"
+          % (len(tersaring),
+             ", ".join("%s %d" % kv for kv in sorted(per_alasan.items()))),
+          file=sys.stderr)
 
 # Tag tujuan yang benar-benar ada di config baru.
 tag_baru = {}
@@ -277,6 +345,8 @@ for ib in baru.get("inbounds", []):
 total = 0
 for proto, clients_map in per_proto.items():
     clients = list(clients_map.values())
+    if not clients:
+        continue
     tujuan = [t for t in TAGS[proto] if t in tag_baru]
     if not tujuan:
         print("gabung client lama: tidak ada inbound %s di config baru" % proto,
@@ -1083,14 +1153,7 @@ RZ_MENU_FILES="menu menussh menuvless menuvmess menutrojan menushadowsocks menuh
 # ini dengan _mode_panel di project/selfupdate. Mode panel berarti:
 # menu terminal + auto-menu TIDAK dikembalikan saat reinstall, dan
 # routing /panel/ dipertahankan/dipasang ulang (lihat langkah 9+15).
-rz_mode_panel() {
-    case "${RZ_MODE_PANEL:-}" in
-        1) return 0 ;;
-        0) return 1 ;;
-    esac
-    case "${RZ_PANEL_MODE:-}" in
-        1) return 0 ;;
-    esac
+rz_penanda_panel_ada() {
     local f
     for f in "${RZ_PANEL_UNIT_FILE:-/etc/systemd/system/roodyzain-panel.service}" \
              /lib/systemd/system/roodyzain-panel.service \
@@ -1105,6 +1168,37 @@ rz_mode_panel() {
         timeout 10 systemctl cat roodyzain-panel >/dev/null 2>&1 && return 0
     fi
     return 1
+}
+
+rz_mode_panel() {
+    case "${RZ_MODE_PANEL:-}" in
+        1) return 0 ;;
+        0) return 1 ;;
+    esac
+    case "${RZ_PANEL_MODE:-}" in
+        1) return 0 ;;
+    esac
+    rz_penanda_panel_ada
+}
+
+# rz_panel_port_efektif — port panel dari env / panel.env
+# (pola apply-panel-routing.py), default 3000.
+rz_panel_port_efektif() {
+    local port="${RZ_PANEL_PORT:-}" f
+    if [ -z "$port" ]; then
+        for f in "${RZ_PANEL_ENV:-/etc/roodyzain-panel/panel.env}" \
+                 /etc/roodyzain-panel/panel.env \
+                 /etc/roodyzain-panel.env; do
+            [ -f "$f" ] || continue
+            port="$(sed -n 's/^[[:space:]]*RZ_PANEL_PORT=//p' "$f" 2>/dev/null | tail -n 1 | tr -d ' \t\r\"\047')"
+            [ -n "$port" ] && break
+        done
+    fi
+    case "${port:-}" in
+        ''|*[!0-9]*) port=3000 ;;
+        *) [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || port=3000 ;;
+    esac
+    printf '%s' "$port"
 }
 
 # rz_file_menu <basename> — 0 bila file menu terminal.
@@ -1213,15 +1307,22 @@ PYEOF
 # rz_pasang_blok_panel <dir> <haproxy.cfg> <nginx-xray.conf>
 # Pasang kembali blok routing panel hasil rz_simpan_blok_panel ke
 # config template baru (idempotent: yang sudah ada dilewati).
-# Return 0 bila routing panel ada di config sesudahnya, 1 bila
-# tidak ada blok tersimpan, 2 gagal menulis.
+# Sukses HANYA bila hasil akhir LENGKAP: acl /panel + use_backend
+# panel_backend yang merujuk acl itu + backend panel_backend
+# server 127.0.0.1:<port panel efektif> + location /panel/ nginx
+# proxy_pass port yang sama. Blok simpanan sebagian / port basi
+# = return 1 TANPA menulis config (routing setengah tidak
+# diklaim terpasang). Return 2 gagal menulis.
 rz_pasang_blok_panel() {
     command -v python3 >/dev/null 2>&1 || return 2
     RZ_PANEL_BLOK_DIR="$1" RZ_PANEL_HA_BARU="$2" \
-    RZ_PANEL_NG_BARU="$3" python3 - <<'PYEOF'
+    RZ_PANEL_NG_BARU="$3" \
+    RZ_PANEL_PORT_EFEKTIF="$(rz_panel_port_efektif)" \
+        python3 - <<'PYEOF'
 import os, re, sys
 blok = os.environ["RZ_PANEL_BLOK_DIR"]
 ha_path, ng_path = os.environ["RZ_PANEL_HA_BARU"], os.environ["RZ_PANEL_NG_BARU"]
+port = os.environ.get("RZ_PANEL_PORT_EFEKTIF") or "3000"
 def baca(path):
     try:
         with open(path) as f: return f.read()
@@ -1235,53 +1336,116 @@ acl = baca(os.path.join(blok, "haproxy-acl.txt")).strip("\n")
 use = baca(os.path.join(blok, "haproxy-use.txt")).strip("\n")
 backend = baca(os.path.join(blok, "haproxy-backend.txt")).strip("\n")
 loc = baca(os.path.join(blok, "nginx-location.txt")).strip("\n")
-if not (acl or use or backend or loc):
+ha, ng = baca(ha_path), baca(ng_path)
+if not ha or not ng:
+    sys.exit(1)
+baru = ha
+if acl:
+    for ln in acl.splitlines():
+        nama = ln.split()[1] if len(ln.split()) > 1 else ""
+        if nama and not re.search(r"^\s*acl\s+%s\b" % re.escape(nama), baru, re.M):
+            garis = list(re.finditer(r"^\s*acl\s+.*$", baru, re.M))
+            if garis:
+                pos = garis[-1].end()
+                baru = baru[:pos] + "\n" + ln + baru[pos:]
+if use and not re.search(r"^\s*use_backend\s+panel_backend\b", baru, re.M):
+    dikenal = set(re.findall(r"^\s*acl\s+(\S+)", baru, re.M))
+    for ln in use.splitlines():
+        rujuk = re.findall(r"\bif\s+(.+)$", ln)
+        nama = [t for t in re.split(r"\s+", rujuk[0]) if t and t != "if"] if rujuk else []
+        nama = [t.lstrip("!") for t in nama if not t.startswith("{")]
+        if "{" in ln:
+            nama = []
+        if nama and not all(t in dikenal for t in nama):
+            continue
+        m = re.search(r"^\s*default_backend\b.*$", baru, re.M)
+        if m:
+            baru = baru[:m.start()] + ln + "\n" + baru[m.start():]
+if backend and not re.search(r"^backend\s+panel_backend\s*$", baru, re.M):
+    baru = baru.rstrip("\n") + "\n\n" + backend + "\n"
+ng_baru = ng
+if loc and not re.search(r"location\s+(?:=\s+|\^~\s+)?/panel/\s*\{", ng_baru):
+    m = re.search(r"^[ \t]*location\s+/\s*\{", ng_baru, re.M)
+    if not m:
+        sys.exit(1)
+    ng_baru = ng_baru[:m.start()] + loc + "\n\n" + ng_baru[m.start():]
+# Verifikasi kelengkapan hasil akhir SEBELUM menulis apa pun.
+ha_nyata = "\n".join(ln for ln in baru.splitlines()
+                     if not ln.lstrip().startswith("#"))
+acl_panel = set(re.findall(
+    r"(?m)^\s*acl\s+(\S+)\s+.*(?:path[^\s]*\s+/panel\b|/panel/)",
+    ha_nyata))
+use_ok = False
+for ln in ha_nyata.splitlines():
+    m = re.match(r"\s*use_backend\s+panel_backend\b(.*)$", ln)
+    if not m:
+        continue
+    rujuk = re.findall(r"\bif\s+(.+)$", m.group(1))
+    nama = [t.lstrip("!") for t in re.split(r"\s+", rujuk[0])
+            if t and t != "if" and not t.startswith("{")] if rujuk else []
+    if "/panel" in m.group(1) or (nama and all(t in acl_panel for t in nama)):
+        use_ok = True
+backend_ok = False
+m = re.search(r"(?m)^backend\s+panel_backend\s*$", ha_nyata)
+if m:
+    rest = ha_nyata[m.end():]
+    akhir = re.search(
+        r"(?m)^(backend|frontend|listen|defaults|global|resolvers|"
+        r"peers|program)\b", rest)
+    seksi = rest[:akhir.start()] if akhir else rest
+    backend_ok = bool(re.search(
+        r"(?m)^\s*server\s+\S+\s+127\.0\.0\.1:%s\b" % port, seksi))
+loc_ok = False
+m = re.search(r"location\s+(?:=\s+|\^~\s+)?/panel/\s*\{", ng_baru)
+if m:
+    i = ng_baru.index("{", m.start()); depth = 0; j = i
+    while j < len(ng_baru):
+        if ng_baru[j] == "{": depth += 1
+        elif ng_baru[j] == "}":
+            depth -= 1
+            if depth == 0: break
+        j += 1
+    if depth == 0:
+        isi = ng_baru[i:j + 1]
+        loc_ok = bool(re.search(
+            r"proxy_pass[ \t]+http://127\.0\.0\.1:%s(?:[ \t;/]|$)"
+            % port, isi))
+if not (acl_panel and use_ok and backend_ok and loc_ok):
+    print("blok routing panel tidak lengkap (acl=%s use_backend=%s "
+          "backend port %s=%s location /panel/=%s) — config tidak "
+          "ditulis" % (bool(acl_panel), use_ok, port, backend_ok,
+                       loc_ok), file=sys.stderr)
     sys.exit(1)
 try:
-    ha = baca(ha_path)
-    if ha and (acl or use or backend):
-        baru = ha
-        # acl panel: sesudah acl terakhir di frontend.
-        if acl:
-            for ln in acl.splitlines():
-                nama = ln.split()[1] if len(ln.split()) > 1 else ""
-                if nama and not re.search(r"^\s*acl\s+%s\b" % re.escape(nama), baru, re.M):
-                    garis = list(re.finditer(r"^\s*acl\s+.*$", baru, re.M))
-                    if garis:
-                        pos = garis[-1].end()
-                        baru = baru[:pos] + "\n" + ln + baru[pos:]
-        # use_backend panel_backend: sebelum default_backend, hanya
-        # bila acl yang dirujuknya dikenal (selain itu config rusak).
-        if use and not re.search(r"^\s*use_backend\s+panel_backend\b", baru, re.M):
-            dikenal = set(re.findall(r"^\s*acl\s+(\S+)", baru, re.M))
-            for ln in use.splitlines():
-                rujuk = re.findall(r"\bif\s+(.+)$", ln)
-                nama = [t for t in re.split(r"\s+", rujuk[0]) if t and t not in ("if",)] if rujuk else []
-                nama = [t.lstrip("!") for t in nama if not t.startswith("{")]
-                if "{" in ln:
-                    nama = []  # kondisi inline { ... }, bukan nama acl
-                if nama and not all(t in dikenal for t in nama):
-                    continue
-                m = re.search(r"^\s*default_backend\b.*$", baru, re.M)
-                if m:
-                    baru = baru[:m.start()] + ln + "\n" + baru[m.start():]
-        if backend and not re.search(r"^backend\s+panel_backend\s*$", baru, re.M):
-            baru = baru.rstrip("\n") + "\n\n" + backend + "\n"
-        if baru != ha:
-            tulis(ha_path, baru)
-    ng = baca(ng_path)
-    if ng and loc and not re.search(r"location\s+(?:=\s+|\^~\s+)?/panel/\s*\{", ng):
-        # Server pertama (18080, pintu default HAProxy): sisipkan
-        # sebelum location / { return 404; } pertamanya.
-        m = re.search(r"^[ \t]*location\s+/\s*\{", ng, re.M)
-        if m:
-            tulis(ng_path, ng[:m.start()] + loc + "\n\n" + ng[m.start():])
-        else:
-            sys.exit(2)
+    if baru != ha:
+        tulis(ha_path, baru)
+    if ng_baru != ng:
+        tulis(ng_path, ng_baru)
 except OSError:
     sys.exit(2)
 sys.exit(0)
 PYEOF
+}
+
+# rz_routing_panel_dari_blok — pasang blok routing panel
+# simpanan (RZ_PANEL_BLOK_DIR/RZ_PANEL_BLOK_ADA) + validasi
+# config + restart HAProxy/Nginx saja (bukan panel) + active.
+# Return 0 hanya bila routing lengkap terpasang dan jalan.
+rz_routing_panel_dari_blok() {
+    [ "${RZ_PANEL_BLOK_ADA:-0}" = "1" ] || return 1
+    rz_pasang_blok_panel "$RZ_PANEL_BLOK_DIR" \
+        /etc/haproxy/haproxy.cfg /etc/nginx/conf.d/xray.conf \
+        || return 1
+    rz_validasi_config_inti /etc/haproxy/haproxy.cfg \
+        /etc/nginx/nginx.conf || return 1
+    timeout 120 systemctl restart nginx >/dev/null 2>&1 || return 1
+    timeout 120 systemctl restart haproxy >/dev/null 2>&1 || return 1
+    timeout 15 systemctl is-active --quiet haproxy 2>/dev/null \
+        || return 1
+    timeout 15 systemctl is-active --quiet nginx 2>/dev/null \
+        || return 1
+    ok "Routing panel dipasang dari blok simpanan lengkap (acl/use_backend/backend port panel/location /panel/) + HAProxy/Nginx direstart + active. Bootstrap panel tetap terbuka."
+    return 0
 }
 
 # rz_hapus_auto_menu <bashrc> — buang blok hook auto-menu ROODYZAIN
@@ -1400,10 +1564,9 @@ PYEOF
 # rz_cek_port_bentrok — cetak "proto/port dipakai proses" untuk port
 # template yang dipegang proses asing. Return: 0 bersih, 1 bentrok,
 # 2 ss tidak tersedia (pemanggil wajib ulang cek sesudah apt).
-# Override mock: RZ_PF_SS_FILE. Proses ROODYZAIN sendiri (termasuk
-# panel.py/roodyzain-panel di mode panel — panel memang jalan terus
-# selama reinstall bahan) + web server yang dimatikan installer +
-# stub resolved diizinkan.
+# Override mock: RZ_PF_SS_FILE. Proses ROODYZAIN sendiri + web
+# server yang dimatikan installer + stub resolved diizinkan;
+# panel tidak dikecualikan bila memegang port template.
 rz_cek_port_bentrok() {
     local ss_out=""
     if [ -n "${RZ_PF_SS_FILE:-}" ]; then
@@ -1435,10 +1598,9 @@ rz_cek_port_bentrok() {
             }
             if (proc ~ /^(haproxy|nginx|xray|dropbear|sshd|openvpn|hysteria|sslh|apache2|lighttpd|caddy|udp-custom|badvpn-udpgw)$/) next
             if (proc ~ /^(slowdns|dnstt|surya|systemd-resolve)/) next
-            # Panel ROODYZAIN sendiri bukan proses asing (audit
-            # silang 26 Des 2026): panel.py tetap jalan selama
-            # reinstall di mode panel.
-            if (proc ~ /^(panel\.py|roodyzain-panel|roodyzain-pane)$/) next
+            # Panel TIDAK dikecualikan: panel yang memegang port
+            # template adalah bentrok nyata yang wajib dilaporkan
+            # (port panel normal 3000 tidak ada di daftar template).
             # ws-stunnel jalan sebagai python3 di 10015 saja.
             if (proc == "python3" && kunci == "tcp/10015") next
             if (proc == "python3") {
@@ -1750,6 +1912,13 @@ rz_nama_1ft() {
 rz_svc_flag_file() {
     [ -f "$1" ] || return 0
     awk -v flag="$2" '/^ExecStart=/ {
+        line=$0
+        while (line ~ /\\$/) {
+            sub(/\\$/, "", line)
+            if ((getline nxt) <= 0) break
+            line=line " " nxt
+        }
+        $0=line
         for (i=1;i<=NF;i++) {
             if ($i==flag) { print $(i+1); exit }
             if (index($i, flag "=")==1) {
@@ -1765,19 +1934,34 @@ rz_svc_flag_file() {
 # dari port forward-nya, bukan kemunculan pertama.
 rz_svc_pair_domain_file() {
     [ -f "$1" ] || return 0
-    awk -v port="$2" '/^ExecStart=/ { dom=""; found=""
+    awk -v port="$2" '/^ExecStart=/ {
+        line=$0
+        while (line ~ /\\$/) {
+            sub(/\\$/, "", line)
+            if ((getline nxt) <= 0) break
+            line=line " " nxt
+        }
+        $0=line
+        dom=""; fwd=""; found=""
         for (i=1;i<=NF;i++) {
             tok=$i
-            if (tok=="-dnstt-domain") { dom=$(i+1); i++ }
-            else if (index(tok, "-dnstt-domain=")==1) dom=substr(tok, 15)
+            if (tok=="-dnstt-domain") {
+                if (fwd ~ (":" port "$")) found=$(i+1)
+                dom=$(i+1); fwd=""; i++
+            }
+            else if (index(tok, "-dnstt-domain=")==1) {
+                if (fwd ~ (":" port "$")) found=substr(tok, 15)
+                dom=substr(tok, 15); fwd=""
+            }
             else if (tok=="-dnstt-forward") {
                 if (dom!="" && $(i+1) ~ (":" port "$")) found=dom
-                dom=""; i++
+                fwd=$(i+1); dom=""; i++
             }
             else if (index(tok, "-dnstt-forward=")==1) {
                 if (dom!="" && substr(tok, 16) ~ (":" port "$")) found=dom
-                dom=""
+                fwd=substr(tok, 16); dom=""
             }
+            else { dom=""; fwd="" }
         }
         print found }' "$1" 2>/dev/null
 }
@@ -1788,9 +1972,29 @@ rz_svc_pair_domain_file() {
 # template; yang terakhir itu custom operatornya).
 rz_svc_ns1ft_file() {
     [ -f "$1" ] || return 0
-    awk '/^ExecStart=/ { for (i=2;i<=NF;i++)
-        if ($i=="127.0.0.1:2222") d=$(i-1) } END { print d }' \
-        "$1" 2>/dev/null
+    # Positional <ns1ft> 127.0.0.1:2222 dikenali tanpa syarat
+    # pasangan DNSTT di depannya; nilai flag domain/upstream yang
+    # kebetulan sebelum 2222 bukan ns1ft. Terakhir yang menang.
+    awk '/^ExecStart=/ {
+        line=$0
+        while (line ~ /\\$/) {
+            sub(/\\$/, "", line)
+            if ((getline nxt) <= 0) break
+            line=line " " nxt
+        }
+        $0=line
+        for (i=2;i<=NF;i++) {
+            if ($i=="127.0.0.1:2222") {
+                sebelum=(i>=3 ? $(i-2) : "")
+                if (sebelum=="-hc-domain" || sebelum=="-xray-domain" \
+                    || sebelum=="-dnstt-domain" \
+                    || sebelum=="-dnstt-forward" \
+                    || sebelum=="-hc-upstream" \
+                    || sebelum=="-hc-forward") continue
+                d=$(i-1)
+            }
+        }
+    } END { print d }' "$1" 2>/dev/null
 }
 
 # rz_nameserver_efektif <lama> <turunan-baru> <turunan-lama> —
@@ -1829,11 +2033,12 @@ try:
     text = open(unit, encoding="utf-8", errors="replace").read()
 except OSError:
     sys.exit(2)
-m = re.search(r"^ExecStart=(.+)$", text, re.M)
+m = re.search(r"^ExecStart=((?:[^\n]*\\\r?\n)*[^\n]*)", text, re.M)
 if not m:
     sys.exit(2)
 try:
-    toks = shlex.split(m.group(1))
+    toks = shlex.split(m.group(1).replace("\\\r\n", " ")
+                       .replace("\\\n", " "))
 except ValueError:
     sys.exit(2)
 if not toks:
@@ -1872,10 +2077,7 @@ if not ada_ssh:
     baru_pos.append((ns1ft, "127.0.0.1:2222"))
 baru = [toks[0]] + flags + [t for pair in baru_pos for t in pair]
 line = "ExecStart=" + shlex.join(baru)
-new, n = re.subn(r"^ExecStart=.+$", lambda _m: line, text,
-                 count=1, flags=re.M)
-if n != 1:
-    sys.exit(2)
+new = text[:m.start()] + line + text[m.end():]
 if new == text:
     print("sama"); sys.exit(0)
 fd, tmp = tempfile.mkstemp(dir=os.path.dirname(unit) or ".",
@@ -1988,6 +2190,50 @@ rz_gabung_pem_atomik() {
     return 1
 }
 
+# rz_cek_pem_domain <pem> <domain> [domain2] — pem wajib belum
+# kedaluwarsa >=1 hari, cocok checkhost domain (+ domain2/SAN
+# bila ada), dan kunci di pem berpasangan dengan sertifikatnya.
+rz_cek_pem_domain() {
+    local pem="$1" domain="$2" domain2="${3:-}" pub_crt pub_key
+    [ -s "$pem" ] || return 1
+    command -v openssl >/dev/null 2>&1 || return 1
+    timeout 15 openssl x509 -in "$pem" -noout -checkend 86400 \
+        >/dev/null 2>&1 || return 1
+    timeout 15 openssl x509 -in "$pem" -noout -checkhost "$domain" \
+        2>/dev/null | grep -q "does match certificate" || return 1
+    if [ -n "$domain2" ]; then
+        timeout 15 openssl x509 -in "$pem" -noout \
+            -checkhost "$domain2" 2>/dev/null \
+            | grep -q "does match certificate" || return 1
+    fi
+    pub_crt="$(timeout 15 openssl x509 -in "$pem" -pubkey -noout 2>/dev/null || true)"
+    pub_key="$(timeout 15 openssl pkey -in "$pem" -pubout 2>/dev/null || true)"
+    [ -n "$pub_crt" ] && [ "$pub_crt" = "$pub_key" ]
+}
+
+# rz_pulihkan_backup_cert <dir-backup> — kembalikan pem/crt/key
+# HAProxy + cer/key Hysteria2 dari backup rz_cert (nama
+# haproxy-*/hysteria2-*). Return 0 bila pem lama pulih.
+rz_pulihkan_backup_cert() {
+    local dir="$1" nama
+    [ -n "$dir" ] && [ -f "${dir}/haproxy-roodyzain.pem" ] || return 1
+    for nama in roodyzain.pem roodyzain.crt roodyzain.key; do
+        if [ -f "${dir}/haproxy-${nama}" ]; then
+            cp -aL "${dir}/haproxy-${nama}" "/etc/haproxy/${nama}" \
+                || return 1
+        fi
+    done
+    for nama in fullchain.cer key.pem; do
+        if [ -f "${dir}/hysteria2-${nama}" ] && [ -d /etc/hysteria2 ]; then
+            cp -aL "${dir}/hysteria2-${nama}" "/etc/hysteria2/${nama}" \
+                || return 1
+        fi
+    done
+    chmod 600 /etc/haproxy/roodyzain.pem /etc/haproxy/roodyzain.key \
+        2>/dev/null || true
+    return 0
+}
+
 # rz_segarkan_cert_hysteria <pem> <dir> — pisah pem terbaru ke
 # fullchain.cer/key.pem Hysteria2 secara atomik. Return 1 bila gagal.
 rz_segarkan_cert_hysteria() {
@@ -2049,6 +2295,28 @@ rz_udp_listen() {
     printf '%s\n' "$ss_out" | awk -v p="$port" '
         $1 == "udp" { n = split($5, b, ":"); if (b[n] == p) ada = 1 }
         END { exit(ada ? 0 : 1) }'
+}
+
+# rz_tcp_listen <port> — sama rz_udp_listen untuk TCP.
+rz_tcp_listen() {
+    local port="$1" ss_out=""
+    if [ -n "${RZ_PF_SS_FILE:-}" ]; then
+        [ -f "$RZ_PF_SS_FILE" ] || return 2
+        ss_out="$(cat "$RZ_PF_SS_FILE" 2>/dev/null || true)"
+    elif command -v ss >/dev/null 2>&1; then
+        ss_out="$(timeout 15 ss -H -tulnp 2>/dev/null || true)"
+    else
+        return 2
+    fi
+    [ -n "$ss_out" ] || return 2
+    printf '%s\n' "$ss_out" | awk -v p="$port" '
+        $1 == "tcp" { n = split($5, b, ":"); if (b[n] == p) ada = 1 }
+        END { exit(ada ? 0 : 1) }'
+}
+
+# rz_listen_port <port> — listener TCP atau UDP apa pun.
+rz_listen_port() {
+    rz_tcp_listen "$1" || rz_udp_listen "$1"
 }
 
 # rz_cocok_db_nonxray <prefix> — akun SSH di DB wajib ada di
@@ -2223,7 +2491,10 @@ if [ "${1:-}" = "--background-run" ]; then
     DOMAIN_DNSTT="${RZ_DOMAIN_DNSTT:-}"
     [ -n "${RZ_REPO_DIR:-}" ] && REPO_DIR="$RZ_REPO_DIR"
     [ -n "$DOMAIN" ] || gagal "Mode background butuh RZ_DOMAIN — jalankan setup.sh biasa lalu pilih install di balik layar."
-    [ -n "$DOMAIN_DNSTT" ] || DOMAIN_DNSTT="dnstt.${DOMAIN}"
+    # Default DNSTT TIDAK ditentukan di sini: nameserver custom
+    # lama di unit slowdns-1ftunnel belum ditangkap. Default
+    # rz_nameserver_efektif dihitung sesudah penangkapan unit
+    # lama di langkah 2b (custom lama dipertahankan).
     # Domain dari env tetap divalidasi (audit 23 Des 2026): panel/
     # pemanggil lain bisa mengoper nilai rusak yang lalu masuk ke
     # sed config, sertifikat, dan file domain tanpa pernah dicek.
@@ -2231,10 +2502,12 @@ if [ "${1:-}" = "--background-run" ]; then
     DOMAIN_DNSTT="$(rz_normalisasi_domain "$DOMAIN_DNSTT")"
     rz_domain_valid "$DOMAIN" \
         || gagal "RZ_DOMAIN tidak valid: '${DOMAIN}'. Jalankan setup.sh biasa lalu isi domain yang benar."
-    rz_domain_valid "$DOMAIN_DNSTT" \
-        || gagal "RZ_DOMAIN_DNSTT tidak valid: '${DOMAIN_DNSTT}' (contoh: dnstt.${DOMAIN})."
-    [ "$DOMAIN_DNSTT" != "$DOMAIN" ] \
-        || gagal "Domain DNSTT tidak boleh sama dengan domain utama (${DOMAIN}) — pakai subdomain, contoh dnstt.${DOMAIN}."
+    if [ -n "$DOMAIN_DNSTT" ]; then
+        rz_domain_valid "$DOMAIN_DNSTT" \
+            || gagal "RZ_DOMAIN_DNSTT tidak valid: '${DOMAIN_DNSTT}' (contoh: dnstt.${DOMAIN})."
+        [ "$DOMAIN_DNSTT" != "$DOMAIN" ] \
+            || gagal "Domain DNSTT tidak boleh sama dengan domain utama (${DOMAIN}) — pakai subdomain, contoh dnstt.${DOMAIN}."
+    fi
     rz_mulai_tee_log "$LOG_INSTALL"
     info "Mode background: log dicatat ke $LOG_INSTALL"
 fi
@@ -2267,6 +2540,11 @@ fi
 # RZ_MODE_PANEL=1 perilaku terminal seperti sebelumnya:
 # deteksi penanda unit/env panel tetap menentukan mode panel,
 # dan routing panel (bila ada) tetap --keep-bootstrap saja.
+RZ_PANEL_PANGGILAN=0
+if [ "${RZ_MODE_PANEL:-}" = "1" ] \
+    && [ "${RZ_PANEL_ROUTING_AKHIR:-}" = "panel" ]; then
+    RZ_PANEL_PANGGILAN=1
+fi
 if [ "${RZ_MODE_PANEL:-}" = "1" ]; then
     RZ_MODE_PANEL_AKTIF=1
     if [ "${RZ_PANEL_ROUTING_AKHIR:-panel}" != "panel" ]; then
@@ -2283,6 +2561,33 @@ fi
 
 if [ "$(id -u)" -ne 0 ]; then
     gagal "Jalankan sebagai root. Coba: sudo -i lalu bash setup.sh"
+fi
+
+# Setup MANUAL di server panel (penanda panel ada, tapi bukan
+# panggilan panel RZ_MODE_PANEL=1+RZ_PANEL_ROUTING_AKHIR=panel):
+# wajib memegang flock pemeliharaan panel non-blocking selama
+# instalasi, supaya JOB/Start Installation panel tidak menimpa
+# pekerjaan ini di tengah jalan (dan sebaliknya). Gagal memegang
+# = berhenti jelas sebelum apa pun diubah. Panggilan panel
+# dikecualikan: panel sendiri sudah memegang lock itu, setup
+# anak mengambilnya lagi = deadlock/gagal palsu. Anak background
+# dari setup manual ini menunggu induk melepas lock (penanda
+# RZ_PANEL_MAINT_LOCK_HELD, pola RZ_LOCK_HELD install-lock).
+if [ "${RZ_PANEL_PANGGILAN:-0}" != "1" ] && rz_penanda_panel_ada; then
+    RZ_PANEL_MAINT_LOCK_FILE="${RZ_PANEL_MAINT_LOCK:-/var/lock/roodyzain-panel-maint.lock}"
+    command -v flock >/dev/null 2>&1 \
+        || gagal "Server panel terdeteksi tapi perintah flock tidak ada — lock pemeliharaan panel tidak bisa dipegang, setup manual dihentikan sebelum apa pun diubah. Pasang util-linux, lalu ulangi."
+    mkdir -p "$(dirname "$RZ_PANEL_MAINT_LOCK_FILE")" 2>/dev/null || true
+    exec 8>>"$RZ_PANEL_MAINT_LOCK_FILE" \
+        || gagal "Lock pemeliharaan panel ${RZ_PANEL_MAINT_LOCK_FILE} tidak bisa dibuka — setup manual dihentikan sebelum apa pun diubah."
+    if [ "${RZ_PANEL_MAINT_LOCK_HELD:-}" = "1" ]; then
+        flock -w 30 8 \
+            || gagal "Pekerjaan pemeliharaan panel sedang berjalan (lock ${RZ_PANEL_MAINT_LOCK_FILE}) — setup manual dihentikan, tunggu panel selesai lalu ulangi."
+    elif ! flock -n 8; then
+        gagal "Pekerjaan pemeliharaan panel sedang berjalan (lock ${RZ_PANEL_MAINT_LOCK_FILE} dipegang panel) — setup manual dihentikan sebelum apa pun diubah. Tunggu JOB/Start Installation panel selesai, lalu ulangi."
+    fi
+    info "Lock pemeliharaan panel dipegang selama setup manual ini (${RZ_PANEL_MAINT_LOCK_FILE})."
+    unset RZ_PANEL_MAINT_LOCK_FILE
 fi
 
 if [ -f /etc/os-release ]; then
@@ -2619,6 +2924,20 @@ info "Domain DNSTT: ${DOMAIN_DNSTT}"
 info "Pastikan record NS ${DOMAIN_DNSTT} dan slow.${DOMAIN} sudah menunjuk ke VPS ini."
 fi
 
+# Domain DNSTT background/panel yang kosong: default efektif
+# SESUDAH nameserver unit lama ditangkap di langkah 2b — custom
+# lama dipertahankan, turunan dnstt.<domain> hanya untuk fresh /
+# turunan domain lama yang ditinggalkan.
+if [ -z "${DOMAIN_DNSTT:-}" ]; then
+    DOMAIN_DNSTT="$(rz_nameserver_efektif "${RZ_DNSTT_LAMA:-}" \
+        "dnstt.${DOMAIN}" "dnstt.${RZ_DOMAIN_LAMA:-}")"
+    rz_domain_valid "$DOMAIN_DNSTT" \
+        || gagal "Domain DNSTT efektif tidak valid: '${DOMAIN_DNSTT}' — betulkan nameserver lama / domain utama, lalu ulangi. Belum ada yang diubah di sistem."
+    [ "$DOMAIN_DNSTT" != "$DOMAIN" ] \
+        || gagal "Domain DNSTT tidak boleh sama dengan domain utama (${DOMAIN}) — pakai subdomain, contoh dnstt.${DOMAIN}."
+    info "Domain DNSTT efektif: ${DOMAIN_DNSTT}"
+fi
+
 # Domain SlowDNS efektif: custom lama dipertahankan (bukan
 # slow.<domain-lama> bawaan), selain itu slow.<domain>.
 SLOWDNS_DOMAIN="slow.${DOMAIN}"
@@ -2752,6 +3071,7 @@ if [ "$RZ_BG_RUN" = "0" ]; then
                 RZ_LOCK_HELD=1 RZ_DOMAIN="$DOMAIN" RZ_DOMAIN_DNSTT="$DOMAIN_DNSTT" RZ_REPO_DIR="$REPO_DIR" \
                     RZ_INSTALL_BADVPN="${RZ_INSTALL_BADVPN:-0}" RZ_ACME_EMAIL="${RZ_ACME_EMAIL:-}" \
                     RZ_MODE_PANEL="${RZ_MODE_PANEL:-}" RZ_PANEL_ROUTING_AKHIR="${RZ_PANEL_ROUTING_AKHIR:-}" \
+                    RZ_PANEL_MAINT_LOCK_HELD=1 RZ_PANEL_MAINT_LOCK="${RZ_PANEL_MAINT_LOCK:-}" \
                     RZ_X1FT_DOMAIN="${RZ_X1FT_DOMAIN:-}" RZ_NS1FT_DOMAIN="${RZ_NS1FT_DOMAIN:-}" \
                     RZ_SURYA_DOMAIN="${RZ_SURYA_DOMAIN:-}" \
                     screen -dmS roodyzain bash "$REPO_DIR/setup.sh" --background-run
@@ -2769,6 +3089,7 @@ if [ "$RZ_BG_RUN" = "0" ]; then
                 RZ_LOCK_HELD=1 RZ_DOMAIN="$DOMAIN" RZ_DOMAIN_DNSTT="$DOMAIN_DNSTT" RZ_REPO_DIR="$REPO_DIR" \
                     RZ_INSTALL_BADVPN="${RZ_INSTALL_BADVPN:-0}" RZ_ACME_EMAIL="${RZ_ACME_EMAIL:-}" \
                     RZ_MODE_PANEL="${RZ_MODE_PANEL:-}" RZ_PANEL_ROUTING_AKHIR="${RZ_PANEL_ROUTING_AKHIR:-}" \
+                    RZ_PANEL_MAINT_LOCK_HELD=1 RZ_PANEL_MAINT_LOCK="${RZ_PANEL_MAINT_LOCK:-}" \
                     RZ_X1FT_DOMAIN="${RZ_X1FT_DOMAIN:-}" RZ_NS1FT_DOMAIN="${RZ_NS1FT_DOMAIN:-}" \
                     RZ_SURYA_DOMAIN="${RZ_SURYA_DOMAIN:-}" \
                     setsid nohup bash "$REPO_DIR/setup.sh" --background-run >/dev/null 2>&1 < /dev/null &
@@ -3173,11 +3494,16 @@ RZ_CERT_TERPASANG=0
 # tidak pernah membaca pem setengah tertulis saat renew), cert
 # Hysteria2 ikut disegarkan + service-nya direstart, semua systemctl
 # ber-timeout.
-RZ_RELOADCMD='tmp=$(mktemp /etc/haproxy/.rz-pem.XXXXXX) && cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" /etc/haproxy/roodyzain.pem; if [ -d /etc/hysteria2 ]; then tc=$(mktemp /etc/hysteria2/.rz-cer.XXXXXX); tk=$(mktemp /etc/hysteria2/.rz-key.XXXXXX); awk -v c="$tc" -v k="$tk" '\''/-----BEGIN CERTIFICATE-----/{f=c} /-----BEGIN .*PRIVATE KEY-----/{f=k} f{print > f}'\'' /etc/haproxy/roodyzain.pem; chmod 644 "$tc"; chmod 600 "$tk"; mv -f "$tc" /etc/hysteria2/fullchain.cer; mv -f "$tk" /etc/hysteria2/key.pem; timeout 120 systemctl restart hysteria2 >/dev/null 2>&1 || true; fi; timeout 120 systemctl reload haproxy || timeout 120 systemctl restart haproxy || true'
+# reloadcmd renew: gabung ke tmp, validasi checkend/
+# checkhost domain (+domain2)/pubkey, BARU mv+reload;
+# gagal = pem lama dipertahankan, tidak di-reload.
+RZ_RELOADCMD='dom=$(head -n 1 /etc/xray/domain 2>/dev/null); [ -n "$dom" ] || dom=__RZ_DOMAIN__; dom2=$(head -n 1 /etc/xray/domain2 2>/dev/null); tmp=$(mktemp /etc/haproxy/.rz-pem.XXXXXX) && cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > "$tmp" && chmod 600 "$tmp" && openssl x509 -in "$tmp" -noout -checkend 86400 >/dev/null 2>&1 && openssl x509 -in "$tmp" -noout -checkhost "$dom" 2>/dev/null | grep -q "does match certificate" && { [ -z "$dom2" ] || openssl x509 -in "$tmp" -noout -checkhost "$dom2" 2>/dev/null | grep -q "does match certificate"; } && [ -n "$(openssl x509 -in "$tmp" -pubkey -noout 2>/dev/null)" ] && [ "$(openssl x509 -in "$tmp" -pubkey -noout 2>/dev/null)" = "$(openssl pkey -in "$tmp" -pubout 2>/dev/null)" ] && mv -f "$tmp" /etc/haproxy/roodyzain.pem && { if [ -d /etc/hysteria2 ]; then tc=$(mktemp /etc/hysteria2/.rz-cer.XXXXXX); tk=$(mktemp /etc/hysteria2/.rz-key.XXXXXX); awk -v c="$tc" -v k="$tk" '\''/-----BEGIN CERTIFICATE-----/{f=c} /-----BEGIN .*PRIVATE KEY-----/{f=k} f{print > f}'\'' /etc/haproxy/roodyzain.pem; chmod 644 "$tc"; chmod 600 "$tk"; mv -f "$tc" /etc/hysteria2/fullchain.cer; mv -f "$tk" /etc/hysteria2/key.pem; timeout 120 systemctl restart hysteria2 >/dev/null 2>&1 || true; fi; timeout 120 systemctl reload haproxy >/dev/null 2>&1 || timeout 120 systemctl restart haproxy >/dev/null 2>&1 || true; } || { rm -f "$tmp"; echo "renew cert: pem baru tidak lolos validasi checkend/checkhost/pubkey - pem lama dipertahankan, HAProxy tidak di-reload" >&2; }'
+RZ_RELOADCMD="${RZ_RELOADCMD/__RZ_DOMAIN__/$DOMAIN}"
 # Backup sertifikat lama SEBELUM install-cert menimpanya (audit
 # terminal): backup utama langkah 8 baru dibuat sesudah langkah
 # ini, jadi tanpa ini pem lama tidak ada salinannya sama sekali
 # bila langkah berikutnya gagal.
+RZ_CERT_BACKUP=""
 if [ -f /etc/haproxy/roodyzain.pem ] || [ -f /etc/haproxy/roodyzain.key ]; then
     RZ_CERT_BACKUP="/root/roodyzain-cert-lama-$(date +%Y%m%d-%H%M%S)"
     if mkdir -p "$RZ_CERT_BACKUP" && chmod 700 "$RZ_CERT_BACKUP"; then
@@ -3191,8 +3517,9 @@ if [ -f /etc/haproxy/roodyzain.pem ] || [ -f /etc/haproxy/roodyzain.key ]; then
         done
         unset _cert
         info "Sertifikat lama di-backup ke ${RZ_CERT_BACKUP}."
+    else
+        RZ_CERT_BACKUP=""
     fi
-    unset RZ_CERT_BACKUP
 fi
 if timeout 120 /root/.acme.sh/acme.sh --install-cert -d "$DOMAIN" --ecc \
     --fullchain-file /etc/haproxy/roodyzain.crt \
@@ -3227,17 +3554,22 @@ fi
 unset RZ_CERT_TERPASANG RZ_RELOADCMD
 [ -s /etc/haproxy/roodyzain.pem ] \
     || gagal "File sertifikat /etc/haproxy/roodyzain.pem kosong/tidak ada."
-# Kunci di .pem wajib cocok dengan sertifikatnya (audit 26 Des
-# 2026): pem lama yang cert-nya valid+cocok domain tapi key-nya
-# pasangan lain dulu lolos LEWATI_TERBIT, HAProxy baru gagal load
-# di restart langkah 15 — instalasi mati di akhir. Cek di sini,
-# sebelum config apa pun ditimpa.
-_RZ_PUB_CRT="$(timeout 15 openssl x509 -in /etc/haproxy/roodyzain.pem -pubkey -noout 2>/dev/null || true)"
-_RZ_PUB_KEY="$(timeout 15 openssl pkey -in /etc/haproxy/roodyzain.pem -pubout 2>/dev/null || true)"
-if [ -z "$_RZ_PUB_CRT" ] || [ "$_RZ_PUB_CRT" != "$_RZ_PUB_KEY" ]; then
-    gagal "Sertifikat /etc/haproxy/roodyzain.pem tidak berpasangan dengan kuncinya (pem rusak/campuran) — HAProxy tidak akan bisa load. Hapus pem lama itu lalu jalankan ulang setup.sh supaya sertifikat diterbitkan bersih."
+# Cek ulang pem SESUDAH digabung: checkend 86400 + checkhost
+# DOMAIN (+ SAN domain2 bila file domain2 ada) + pubkey cert/key
+# berpasangan. Pem lama yang cert-nya valid tapi key-nya pasangan
+# lain / SAN domain2 hilang dulu lolos lalu HAProxy gagal load di
+# akhir. Gagal di sini = backup cert lama dipulihkan, instalasi
+# berhenti jelas sebelum config apa pun ditimpa.
+RZ_DOMAIN2_LAMA="$(rz_normalisasi_domain "$(head -n 1 /etc/xray/domain2 2>/dev/null || true)")"
+if ! rz_cek_pem_domain /etc/haproxy/roodyzain.pem "$DOMAIN" \
+        "$RZ_DOMAIN2_LAMA"; then
+    if [ -n "${RZ_CERT_BACKUP:-}" ] \
+        && rz_pulihkan_backup_cert "$RZ_CERT_BACKUP"; then
+        gagal "Sertifikat hasil gabungan tidak lolos cek (kedaluwarsa <1 hari / tidak cocok ${DOMAIN}${RZ_DOMAIN2_LAMA:+ / SAN ${RZ_DOMAIN2_LAMA}} / kunci tidak berpasangan) — sertifikat lama DIPULIHKAN dari ${RZ_CERT_BACKUP}, instalasi dihentikan. Terbitkan sertifikat yang memuat ${DOMAIN}${RZ_DOMAIN2_LAMA:+ + ${RZ_DOMAIN2_LAMA}}, lalu ulangi."
+    fi
+    gagal "Sertifikat hasil gabungan tidak lolos cek (kedaluwarsa <1 hari / tidak cocok ${DOMAIN}${RZ_DOMAIN2_LAMA:+ / SAN ${RZ_DOMAIN2_LAMA}} / kunci tidak berpasangan) dan tidak ada backup cert lama yang bisa dipulihkan — instalasi dihentikan. Hapus pem rusak itu lalu jalankan ulang setup.sh supaya sertifikat diterbitkan bersih."
 fi
-unset _RZ_PUB_CRT _RZ_PUB_KEY
+unset RZ_DOMAIN2_LAMA RZ_CERT_BACKUP
 chmod 600 /etc/haproxy/roodyzain.pem /etc/haproxy/roodyzain.key 2>/dev/null || true
 ok "Sertifikat tersimpan di /etc/haproxy/roodyzain.pem"
 # Cert domain LAMA: nonaktifkan renew-nya SESUDAH cert baru sukses
@@ -4148,7 +4480,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # dikonfigurasi; backup lokal tetap ada.
 30 3 * * 0 root flock -n /var/lock/roodyzain-install.lock flock -n /var/lock/rz-backup.lock /usr/bin/backup send-telegram >/dev/null 2>&1
 # Perbarui sertifikat acme.sh, gabung ulang .pem, reload HAProxy — tiap hari jam 01:00.
-0 1 * * * root flock -n /var/lock/roodyzain-install.lock bash -c 'timeout 600 /root/.acme.sh/acme.sh --cron --home /root/.acme.sh >/dev/null 2>&1; timeout 120 systemctl start haproxy nginx >/dev/null 2>&1; tmp=$(mktemp /etc/haproxy/.rz-pem.XXXXXX) && cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" /etc/haproxy/roodyzain.pem; if [ -d /etc/hysteria2 ]; then tc=$(mktemp /etc/hysteria2/.rz-cer.XXXXXX); tk=$(mktemp /etc/hysteria2/.rz-key.XXXXXX); awk -v c="$tc" -v k="$tk" '\''/-----BEGIN CERTIFICATE-----/{f=c} /-----BEGIN .*PRIVATE KEY-----/{f=k} f{print > f}'\'' /etc/haproxy/roodyzain.pem; chmod 644 "$tc"; chmod 600 "$tk"; mv -f "$tc" /etc/hysteria2/fullchain.cer; mv -f "$tk" /etc/hysteria2/key.pem; timeout 120 systemctl restart hysteria2 >/dev/null 2>&1 || true; fi; timeout 120 systemctl reload haproxy >/dev/null 2>&1 || true'
+0 1 * * * root flock -n /var/lock/roodyzain-install.lock bash -c 'timeout 600 /root/.acme.sh/acme.sh --cron --home /root/.acme.sh >/dev/null 2>&1; timeout 120 systemctl start haproxy nginx >/dev/null 2>&1; dom=$(head -n 1 /etc/xray/domain 2>/dev/null); [ -n "$dom" ] || dom=""; dom2=$(head -n 1 /etc/xray/domain2 2>/dev/null); tmp=$(mktemp /etc/haproxy/.rz-pem.XXXXXX) && cat /etc/haproxy/roodyzain.crt /etc/haproxy/roodyzain.key > "$tmp" && chmod 600 "$tmp" && openssl x509 -in "$tmp" -noout -checkend 86400 >/dev/null 2>&1 && openssl x509 -in "$tmp" -noout -checkhost "$dom" 2>/dev/null | grep -q "does match certificate" && { [ -z "$dom2" ] || openssl x509 -in "$tmp" -noout -checkhost "$dom2" 2>/dev/null | grep -q "does match certificate"; } && [ -n "$(openssl x509 -in "$tmp" -pubkey -noout 2>/dev/null)" ] && [ "$(openssl x509 -in "$tmp" -pubkey -noout 2>/dev/null)" = "$(openssl pkey -in "$tmp" -pubout 2>/dev/null)" ] && mv -f "$tmp" /etc/haproxy/roodyzain.pem && { if [ -d /etc/hysteria2 ]; then tc=$(mktemp /etc/hysteria2/.rz-cer.XXXXXX); tk=$(mktemp /etc/hysteria2/.rz-key.XXXXXX); awk -v c="$tc" -v k="$tk" '\''/-----BEGIN CERTIFICATE-----/{f=c} /-----BEGIN .*PRIVATE KEY-----/{f=k} f{print > f}'\'' /etc/haproxy/roodyzain.pem; chmod 644 "$tc"; chmod 600 "$tk"; mv -f "$tc" /etc/hysteria2/fullchain.cer; mv -f "$tk" /etc/hysteria2/key.pem; timeout 120 systemctl restart hysteria2 >/dev/null 2>&1 || true; fi; timeout 120 systemctl reload haproxy >/dev/null 2>&1 || timeout 120 systemctl restart haproxy >/dev/null 2>&1 || true; } || { rm -f "$tmp"; echo "renew cert: pem baru tidak lolos validasi checkend/checkhost/pubkey - pem lama dipertahankan, HAProxy tidak di-reload" >&2; }'
 EOF
 chmod 644 /etc/cron.d/.rz-roodyzain.tmp
 mv -f /etc/cron.d/.rz-roodyzain.tmp /etc/cron.d/roodyzain
@@ -4305,6 +4637,13 @@ EOF
     fi
 fi
 if [ -x /usr/bin/badvpn-udpgw ]; then
+    # Skema unit lama badvpn-udpgw@<port> dimatikan+disable dulu:
+    # dua skema memegang port TCP yang sama = restart skema baru
+    # gagal bind / yang lama hidup lagi sesudah reboot.
+    for p in 7100 7200 7300 7400 7500 7600; do
+        timeout 60 systemctl disable --now "badvpn-udpgw@${p}.service" >/dev/null 2>&1 || true
+    done
+    timeout 60 systemctl daemon-reload >/dev/null 2>&1 || true
     for p in 7100 7200 7300 7400 7500 7600; do
         timeout 60 systemctl enable "badvpn-${p}.service" >/dev/null 2>&1 || true
         timeout 120 systemctl restart "badvpn-${p}.service" >/dev/null 2>&1 || { peringatan "badvpn-${p}.service gagal start."; catat_gagal_opsional "BadVPN (badvpn-udpgw)" "Cek: systemctl status badvpn-${p} --no-pager ; journalctl -u badvpn-${p} -n 50"; }
@@ -4341,7 +4680,19 @@ fi
 # Tidak ada script dan tidak ada blok simpanan = routing panel
 # dicatat belum lengkap, bukan diam-diam hilang.
 if [ "$RZ_MODE_PANEL_AKTIF" = "1" ]; then
-    if [ -n "${RZ_PANEL_ROUTING_SCRIPT:-}" ]; then
+    if [ -n "${RZ_PANEL_ROUTING_SCRIPT:-}" ] \
+        && ! grep -q -- '--keep-bootstrap' \
+            "$RZ_PANEL_ROUTING_SCRIPT" 2>/dev/null; then
+        # Script panel lama tanpa --keep-bootstrap TIDAK
+        # dijalankan dari sini: mode defaultnya menutup bootstrap
+        # + merestart panel di tengah instalasi. Pakai blok
+        # routing simpanan + catat script-nya perlu diperbarui.
+        peringatan "apply-panel-routing.py lama tanpa --keep-bootstrap TIDAK dijalankan dari setup (bisa menutup bootstrap/merestart panel di tengah instalasi): $RZ_PANEL_ROUTING_SCRIPT — memakai blok routing panel simpanan."
+        catat_gagal_opsional "apply-panel-routing.py lama" "Perbarui panel ROODYZAIN (apply-panel-routing.py wajib mendukung --keep-bootstrap), lalu jalankan Start Installation / apply-panel-routing.py dari panel."
+        if ! rz_routing_panel_dari_blok; then
+            catat_gagal_opsional "Routing panel (/panel/)" "Blok simpanan tidak lengkap/gagal dipasang. Perbarui panel lalu jalankan apply-panel-routing.py dari panel ROODYZAIN manual, cek https://<domain>/panel/ dari HP."
+        fi
+    elif [ -n "${RZ_PANEL_ROUTING_SCRIPT:-}" ]; then
         info "Memasang ulang routing panel (--keep-bootstrap, panel tidak direstart): $RZ_PANEL_ROUTING_SCRIPT"
         if timeout 300 python3 "$RZ_PANEL_ROUTING_SCRIPT" --keep-bootstrap; then
             if rz_validasi_config_inti /etc/haproxy/haproxy.cfg /etc/nginx/nginx.conf; then
@@ -4362,22 +4713,7 @@ if [ "$RZ_MODE_PANEL_AKTIF" = "1" ]; then
             fi
         else
             peringatan "apply-panel-routing.py GAGAL — mencoba blok routing panel simpanan."
-            if [ "${RZ_PANEL_BLOK_ADA:-0}" = "1" ] \
-                && rz_pasang_blok_panel "$RZ_PANEL_BLOK_DIR" \
-                    /etc/haproxy/haproxy.cfg /etc/nginx/conf.d/xray.conf \
-                && rz_validasi_config_inti /etc/haproxy/haproxy.cfg /etc/nginx/nginx.conf; then
-                # Restart HAProxy/Nginx saja (bukan panel), rc dicek:
-                # is-active proses lama tidak membuktikan config
-                # routing baru yang jalan.
-                if timeout 120 systemctl restart nginx >/dev/null 2>&1 \
-                    && timeout 120 systemctl restart haproxy >/dev/null 2>&1 \
-                    && timeout 15 systemctl is-active --quiet haproxy 2>/dev/null \
-                    && timeout 15 systemctl is-active --quiet nginx 2>/dev/null; then
-                    ok "Routing panel dipasang dari blok simpanan (panel_backend/location /panel/) + HAProxy/Nginx direstart + active. Bootstrap panel tetap terbuka."
-                else
-                    catat_gagal_opsional "Routing panel (/panel/)" "Blok simpanan terpasang tapi HAProxy/Nginx gagal direstart/tidak active. Cek: systemctl status haproxy nginx --no-pager"
-                fi
-            else
+            if ! rz_routing_panel_dari_blok; then
                 catat_gagal_opsional "Routing panel (/panel/)" "Jalankan apply-panel-routing.py dari panel ROODYZAIN manual, lalu cek https://<domain>/panel/ dari HP."
             fi
         fi
@@ -4435,7 +4771,8 @@ if [ -x /usr/bin/install-slowdns-1ftunnel ]; then
         timeout 900 /usr/bin/install-slowdns-1ftunnel --auto 2>&1 \
         | tee "$RZ_SLOWDNS_LOG" || RZ_SLOWDNS_RC=$?
     if [ "$RZ_SLOWDNS_RC" != "0" ]; then
-        peringatan "SlowDNS 1FTunnel belum aktif — pasang belakangan lewat menu Features [16] (install-slowdns-1ftunnel)."
+        peringatan "SlowDNS 1FTunnel belum aktif (installer keluar kode ${RZ_SLOWDNS_RC}) — pasang belakangan lewat menu Features [16] (install-slowdns-1ftunnel)."
+        catat_gagal_opsional "SlowDNS 1FTunnel (installer kode ${RZ_SLOWDNS_RC})" "Pasang belakangan lewat menu Features [16] (install-slowdns-1ftunnel), pastikan record NS ${SLOWDNS_DOMAIN} + ${DOMAIN_DNSTT} menunjuk ke VPS ini, lalu tes connect SlowDNS dari HP."
     fi
     if grep -qs "BELUM AKTIF buffer" "$RZ_SLOWDNS_LOG"; then
         catat_gagal_opsional "Buffer UDP SlowDNS" "Cap buffer 416KB belum aktif. Jalankan: tuneslowdns — atau install-slowdns-1ftunnel ulang, lalu cek sysctl net.core.rmem_max (wajib 212992)."
@@ -4464,7 +4801,11 @@ if [ -x /usr/bin/install-slowdns-1ftunnel ]; then
     # diverifikasi active + UDP 53 listen (cek umum di bawah
     # mengulanginya). Gagal = unit installer dipulihkan +
     # dicatat belum lengkap, bukan sukses palsu.
-    if [ "$RZ_SLOWDNS_RC" = "0" ] && [ -f "$RZ_SLOWDNS_UNIT_LAMA" ]; then
+    # Nameserver efektif dipasang ke unit TANPA syarat rc
+    # installer 0: installer bisa gagal di langkah akhir sesudah
+    # unit tertulis dengan nameserver turunan — custom lama
+    # tetap wajib kembali ke unit itu.
+    if [ -f "$RZ_SLOWDNS_UNIT_LAMA" ]; then
         RZ_NS_BAK="${RZ_SLOWDNS_UNIT_LAMA}.bak-setup-nameserver-$(date +%Y%m%d-%H%M%S)"
         if cp -a "$RZ_SLOWDNS_UNIT_LAMA" "$RZ_NS_BAK" 2>/dev/null \
             && RZ_NS_HASIL="$(rz_pasang_nameserver_efektif \
@@ -4492,7 +4833,7 @@ if [ -x /usr/bin/install-slowdns-1ftunnel ]; then
             catat_gagal_opsional "Nameserver 1FTunnel custom" "Xray ${RZ_X1FT_DOMAIN} / SSH ${RZ_NS1FT_DOMAIN} belum terpasang di unit slowdns-1ftunnel. Cek unit itu manual / betulkan lewat Edit Nameserver, lalu tes connect dari HP."
         fi
         unset RZ_NS_BAK RZ_NS_HASIL
-    elif [ "$RZ_SLOWDNS_RC" = "0" ]; then
+    else
         catat_gagal_opsional "Nameserver 1FTunnel custom" "Unit slowdns-1ftunnel tidak ditemukan sesudah installer SlowDNS; Xray ${RZ_X1FT_DOMAIN} / SSH ${RZ_NS1FT_DOMAIN} belum terverifikasi. Pasang SlowDNS lewat Features [16], lalu cek nameserver-nya."
     fi
     unset RZ_SLOWDNS_RC
@@ -4515,6 +4856,64 @@ if ! timeout 15 systemctl is-active --quiet slowdns-1ftunnel 2>/dev/null; then
 elif ! rz_udp_listen 53; then
     catat_gagal_opsional "SlowDNS 1FTunnel (UDP 53)" "Service active tapi UDP 53 tidak listen/tidak terverifikasi. Cek: ss -ulnp | grep ':53' ; journalctl -u slowdns-1ftunnel -n 50"
 fi
+# Verifikasi akhir sslh + loopback yang diklaim: sslh active
+# saja tidak cukup — config wajib --http 127.0.0.1:80 (WS
+# VMess/Trojan HC/Surya) + --ssh 127.0.0.1:2223, dan 2222/2223
+# wajib listen TCP. HC diklaim dari forward :5301 di unit front;
+# Surya diklaim hanya bila pasangan :5302 + unit loopback active
+# + listen 5302, dan hanya saat itu state Surya ditulis/diklaim
+# di ringkasan + cek NS. Selain itu catatan belum aktif.
+RZ_HC_FORWARD="$(rz_svc_flag_file "$RZ_SLOWDNS_UNIT_LAMA" -hc-forward || true)"
+[ -n "$RZ_HC_FORWARD" ] || RZ_HC_FORWARD="$(rz_svc_flag_file "$RZ_SLOWDNS_UNIT_LAMA" -hc-upstream || true)"
+RZ_SURYA_PAIR="$(rz_svc_pair_domain_file "$RZ_SLOWDNS_UNIT_LAMA" 5302 || true)"
+RZ_SURYA_PAIR="$(rz_normalisasi_domain "$RZ_SURYA_PAIR")"
+if timeout 15 systemctl is-active --quiet slowdns-1ftunnel 2>/dev/null \
+    || [ -f "${RZ_SSLH_DEFAULT:-/etc/default/sslh}" ] \
+    || [ -f /etc/systemd/system/sslh.service ]; then
+    RZ_SSLH_MASALAH=""
+    timeout 15 systemctl is-active --quiet sslh 2>/dev/null \
+        || RZ_SSLH_MASALAH="${RZ_SSLH_MASALAH} sslh tidak active;"
+    RZ_SSLH_CFG="$(cat "${RZ_SSLH_DEFAULT:-/etc/default/sslh}" /etc/systemd/system/sslh.service /lib/systemd/system/sslh.service /usr/lib/systemd/system/sslh.service 2>/dev/null || true)"
+    printf '%s' "$RZ_SSLH_CFG" | grep -qE -- '--http[= ]127\.0\.0\.1:80([^0-9]|$)' \
+        || RZ_SSLH_MASALAH="${RZ_SSLH_MASALAH} config sslh tanpa --http 127.0.0.1:80;"
+    printf '%s' "$RZ_SSLH_CFG" | grep -qE -- '--ssh[= ]127\.0\.0\.1:2223([^0-9]|$)' \
+        || RZ_SSLH_MASALAH="${RZ_SSLH_MASALAH} config sslh tanpa --ssh 127.0.0.1:2223;"
+    rz_tcp_listen 2222 \
+        || RZ_SSLH_MASALAH="${RZ_SSLH_MASALAH} tcp/2222 tidak listen;"
+    rz_tcp_listen 2223 \
+        || RZ_SSLH_MASALAH="${RZ_SSLH_MASALAH} tcp/2223 tidak listen;"
+    if [ -n "$RZ_SSLH_MASALAH" ]; then
+        peringatan "Verifikasi sslh belum lengkap:${RZ_SSLH_MASALAH}"
+        catat_gagal_opsional "SlowDNS sslh (2222/2223)" "Cek: systemctl status sslh dropbear --no-pager ; grep DAEMON_OPTS /etc/default/sslh (wajib --listen 127.0.0.1:2222 --ssh 127.0.0.1:2223 --http 127.0.0.1:80) ; ss -tlnp | grep -E '2222|2223' — betulkan, lalu jalankan install-slowdns-1ftunnel ulang."
+    else
+        ok "sslh terverifikasi: active, --http 127.0.0.1:80 + --ssh 127.0.0.1:2223, tcp/2222+2223 listen."
+    fi
+    unset RZ_SSLH_MASALAH RZ_SSLH_CFG
+fi
+case "${RZ_HC_FORWARD:-}" in
+    *:5301)
+        if ! timeout 15 systemctl is-active --quiet slowdns-hc-loopback 2>/dev/null \
+            || ! rz_listen_port 5301; then
+            catat_gagal_opsional "SlowDNS HC (loopback 127.0.0.1:5301)" "Forward HC :5301 ada di unit front tapi loopback tidak active/tidak listen 5301. Cek: systemctl status slowdns-hc-loopback --no-pager ; ss -ulnp | grep 5301 — output HC jangan dipakai sebelum itu."
+        fi
+        ;;
+esac
+unset RZ_HC_FORWARD
+if [ -n "${RZ_SURYA_LAMA:-}" ] || [ -n "${RZ_SURYA_PAIR:-}" ]; then
+    if [ -n "$RZ_SURYA_PAIR" ] && rz_domain_valid "$RZ_SURYA_PAIR" \
+        && timeout 15 systemctl is-active --quiet slowdns-surya-loopback 2>/dev/null \
+        && rz_listen_port 5302; then
+        RZ_SURYA_LAMA="$RZ_SURYA_PAIR"
+        mkdir -p /etc/xray
+        printf '%s\n' "$RZ_SURYA_LAMA" > /etc/xray/slowdns-surya-domain
+        ok "Surya terverifikasi: pasangan ${RZ_SURYA_LAMA} -> 127.0.0.1:5302, loopback active + listen 5302, state ditulis."
+    else
+        peringatan "Surya belum aktif (pasangan :5302=${RZ_SURYA_PAIR:-tidak ada}, loopback/listen 5302 belum terbukti) — tidak diklaim di ringkasan/cek NS."
+        catat_gagal_opsional "SlowDNS Surya (loopback 127.0.0.1:5302)" "Binary Surya tidak dibundel repo; fresh install tidak otomatis ada. Pasang binary+unit loopback Surya manual, lalu jalankan install-slowdns-1ftunnel ulang; output Surya jangan dipakai sebelum itu."
+        RZ_SURYA_LAMA=""
+    fi
+fi
+unset RZ_SURYA_PAIR
 if ! timeout 15 systemctl is-active --quiet hysteria2 2>/dev/null; then
     catat_gagal_opsional "Hysteria2" "Jalankan ulang setup.sh; cek: systemctl status hysteria2 --no-pager"
 elif ! rz_udp_listen "${RZ_HY_LISTEN:-443}"; then
@@ -4541,11 +4940,13 @@ for svc_ops in cron fail2ban; do
     fi
 done
 unset svc_ops
-# BadVPN terpasang tapi service mati = catatan juga.
+# BadVPN terpasang tapi service mati / TCP tidak listen = catatan.
 if [ -x /usr/bin/badvpn-udpgw ]; then
     for p in 7100 7200 7300 7400 7500 7600; do
         if ! timeout 15 systemctl is-active --quiet "badvpn-${p}" 2>/dev/null; then
             catat_gagal_opsional "BadVPN (badvpn-${p})" "Cek: systemctl status badvpn-${p} --no-pager ; journalctl -u badvpn-${p} -n 50"
+        elif ! rz_tcp_listen "$p"; then
+            catat_gagal_opsional "BadVPN (badvpn-${p})" "Service active tapi tcp/${p} tidak listen/tidak terverifikasi. Cek: ss -tlnp | grep ${p} ; journalctl -u badvpn-${p} -n 50"
         fi
     done
 fi

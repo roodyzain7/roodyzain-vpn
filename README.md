@@ -47,6 +47,15 @@ ARISCTUNNEL.
   `RZ_PANEL_ROUTING_AKHIR=panel`): routing `/panel/` hanya
   `--keep-bootstrap`, panel tidak direstart dan bootstrap tidak
   ditutup dari setup — routing akhir tanggung jawab panel.
+  Setup manual di server panel memegang lock pemeliharaan panel
+  (`/var/lock/roodyzain-panel-maint.lock`, non-blocking) dan
+  berhenti jelas bila panel sedang bekerja. Install ulang
+  menyaring client expired/terkunci limitip/trial kedaluwarsa
+  dari config lama (jumlah saringan dilaporkan), Surya hanya
+  diklaim bila pasangan forward :5302 + loopback active +
+  listen 5302 terverifikasi, dan renew sertifikat memvalidasi
+  pem gabungan (checkend/checkhost/pubkey) sebelum mv+reload —
+  pem lama dipertahankan bila validasi gagal.
   Output akun VLESS (terminal + Telegram) menampilkan seksi
   DNSTT DeemXray (Nameserver, Type DNS CAA, MTU 1200, link
   `dnstt://...qtype=CAA...`) hanya bila rantai lengkap: forward
