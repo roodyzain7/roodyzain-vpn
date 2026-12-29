@@ -17,6 +17,9 @@
 #      |   pemilik "kan tinggal push" — fresh install langsung ada;
 #      |   pasangan/domain/keypair lama di-preserve saat reinstall)
 #      |- domain x1ft-<domain> -----> -xray-route -> WS-SlowDNS 10090/10091/10092 (tanpa PROXY)
+#      |- domain ns-max.<domain> ---> MaxDNS (mode max, keypair
+#      |   max.key/max.pub terpisah) -> upstream 127.0.0.1:443
+#      |   (HAProxy TLS; Shadowsocks WS /ss-ws -> ss-ws 10004)
 #      |- domain dnstt.<domain> ----> Xray vless-dnstt 127.0.0.1:5353
 #      |   (dnsttSettings.domain disinkronkan; inbound yang hilang
 #      |    di config lama disisipkan bila binary Xray lolos
@@ -97,6 +100,7 @@ HC_DIR="${RZ_HC_DIR:-/root/slowdns}"
 SURYA_BIN="${RZ_SURYA_BIN:-/root/slowdns-surya/slowdns}"
 SURYA_DIR="${RZ_SURYA_DIR:-/root/slowdns-surya}"
 SURYA_DOMAIN_FILE="${RZ_SURYA_DOMAIN_FILE:-/etc/xray/slowdns-surya-domain}"
+MAX_DOMAIN_FILE="${RZ_MAX_DOMAIN_FILE:-/etc/xray/slowdns-max-domain}"
 SYSTEMD_DIR="${RZ_SYSTEMD_DIR:-/etc/systemd/system}"
 DROPBEAR_DEFAULT="${RZ_DROPBEAR_DEFAULT:-/etc/default/dropbear}"
 SSLH_DEFAULT="${RZ_SSLH_DEFAULT:-/etc/default/sslh}"
@@ -112,9 +116,10 @@ DNSTT_SHA256="${RZ_DNSTT_SHA256:-f23b4453a07c128f130e3a01ad01bf63b172897ffa72f9d
 # SHA-256 binary slowdns Go (HC loopback) — dicatat 14 Des 2026 saat
 # binary dibundel ke repo (sebelumnya kekurangan terbuka: tidak tercatat).
 SLOWDNS_SHA256="${RZ_SLOWDNS_SHA256:-4a455c89e219cc7d045beaf425f3870a023056bbe593aeb9be55f2f2948f98b7}"
-# SHA-256 binary gabungan slowdns-roodyzain (terbukti live noob lama,
-# DNSTT DeemXray connect 21 Des 2026).
-GABUNG_SHA256="${RZ_GABUNG_SHA256:-88bb6e2d1e6e66f1226d82b94f29cc6c5222d9e97d65fc5a2b00f008f28e4376}"
+# SHA-256 binary gabungan slowdns-roodyzain (mode max MaxDNS +
+# tuning download 1FTunnel; terbukti live noob, MaxDNS Shadowsocks
+# SlowDNS connect 29 Des 2026).
+GABUNG_SHA256="${RZ_GABUNG_SHA256:-34f4a6e8ace7cb46494e23585d5f06e1f488fa0ce4cb97d5fa929b1adfa8d611}"
 # SHA-256 binary Surya loopback (upload pemilik FILE_SERVER_SLOWDNS.zip,
 # terbukti live noob/233/sg1/109/182 sejak 25 Des 2026; dibundel
 # 28 Des 2026 atas perintah pemilik supaya fresh install lengkap).
@@ -272,6 +277,19 @@ valid_domain() {
 
 norm_domain() { echo "$1" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]'; }
 
+# _rz_unit_flag_lama <flag> — nilai flag di ExecStart unit front lama
+# (parse per token, pola rzlib _rz_svc_flag tapi dari $SYSTEMD_DIR
+# supaya mode tes /tmp ikut terbaca). Kosong bila unit/flag absen.
+# Dipakai preserve MaxDNS custom (domain/privkey/upstream) saat
+# reinstall — nameserver/pubkey lama tidak berubah diam-diam.
+_rz_unit_flag_lama() {
+    [ -f "$SYSTEMD_DIR/slowdns-1ftunnel.service" ] || return 0
+    awk -v flag="$1" '/^ExecStart=/ { for (i=1;i<=NF;i++) {
+        if ($i==flag) { print $(i+1); exit }
+        if (index($i, flag "=") == 1) { print substr($i, length(flag) + 2); exit }
+    } }' "$SYSTEMD_DIR/slowdns-1ftunnel.service" 2>/dev/null
+}
+
 # Turunkan domain ber-prefix dari domain utama, logika strip (live 182):
 #   do.roodyzain.web.id + x1ft -> x1ft-do.roodyzain.web.id
 derive_prefixed() {
@@ -373,16 +391,18 @@ rakit_binary_bundle() {
 }
 
 # Buat keypair fresh bila belum ada (JANGAN timpa yang sudah ada —
-# public key lama sudah dipakai klien). $1=binary $2=dir $3=nama.
+# public key lama sudah dipakai klien). $1=binary $2=dir $3=nama
+# [$4=file privkey, bawaan server.key] [$5=file pubkey, bawaan
+# server.pub] — MaxDNS memakai max.key/max.pub di dir yang sama.
 buat_keypair() {
-    local bin="$1" dir="$2" nama="$3"
-    if [ -s "$dir/server.key" ] && [ -s "$dir/server.pub" ]; then
-        chmod 600 "$dir/server.key" 2>/dev/null || true
+    local bin="$1" dir="$2" nama="$3" keyfile="${4:-server.key}" pubfile="${5:-server.pub}"
+    if [ -s "$dir/$keyfile" ] && [ -s "$dir/$pubfile" ]; then
+        chmod 600 "$dir/$keyfile" 2>/dev/null || true
         echo "  Keypair $nama sudah ada, tidak dibuat ulang."
         return 0
     fi
-    if [ -e "$dir/server.key" ] || [ -e "$dir/server.pub" ]; then
-        echo -e "${RED}GAGAL: keypair $nama SETENGAH ada di $dir (server.key/server.pub tidak lengkap).${RESET}"
+    if [ -e "$dir/$keyfile" ] || [ -e "$dir/$pubfile" ]; then
+        echo -e "${RED}GAGAL: keypair $nama SETENGAH ada di $dir ($keyfile/$pubfile tidak lengkap).${RESET}"
         echo "  Tidak ditimpa supaya public key yang sudah dibagikan tidak berubah diam-diam."
         echo "  Periksa/pulihkan pasangan keypair itu manual, atau hapus KEDUANYA"
         echo "  (public key baru harus dibagikan ulang ke klien), lalu jalankan ulang."
@@ -390,20 +410,20 @@ buat_keypair() {
     fi
     echo "  Membuat keypair fresh $nama ..."
     mkdir -p "$dir"
-    if ! (cd "$dir" && timeout 60 "$bin" -gen-key -privkey-file server.key -pubkey-file server.pub >/dev/null 2>&1); then
+    if ! (cd "$dir" && timeout 60 "$bin" -gen-key -privkey-file "$keyfile" -pubkey-file "$pubfile" >/dev/null 2>&1); then
         echo -e "${RED}GAGAL: '$bin -gen-key' tidak berhasil di $dir.${RESET}"
-        echo "  Buat manual: cd $dir && $bin -gen-key -privkey-file server.key -pubkey-file server.pub"
-        echo "  (pastikan server.key + server.pub terbentuk, lalu jalankan"
+        echo "  Buat manual: cd $dir && $bin -gen-key -privkey-file $keyfile -pubkey-file $pubfile"
+        echo "  (pastikan $keyfile + $pubfile terbentuk, lalu jalankan"
         echo "   install-slowdns-1ftunnel lagi — keypair tidak dibuat ulang.)"
         return 1
     fi
-    if [ ! -s "$dir/server.key" ] || [ ! -s "$dir/server.pub" ]; then
-        echo -e "${RED}GAGAL: keypair $nama tidak terbentuk (server.key/server.pub kosong/tidak ada).${RESET}"
+    if [ ! -s "$dir/$keyfile" ] || [ ! -s "$dir/$pubfile" ]; then
+        echo -e "${RED}GAGAL: keypair $nama tidak terbentuk ($keyfile/$pubfile kosong/tidak ada).${RESET}"
         echo "  Periksa cara -gen-key binary ini, lalu jalankan ulang installer."
         return 1
     fi
-    chmod 600 "$dir/server.key" || { echo -e "${RED}GAGAL chmod 600 $dir/server.key.${RESET}"; return 1; }
-    echo -e "  Keypair $nama baru dibuat. ${GREEN}Public key:${RESET} $(cat "$dir/server.pub" 2>/dev/null)"
+    chmod 600 "$dir/$keyfile" || { echo -e "${RED}GAGAL chmod 600 $dir/$keyfile.${RESET}"; return 1; }
+    echo -e "  Keypair $nama baru dibuat. ${GREEN}Public key:${RESET} $(cat "$dir/$pubfile" 2>/dev/null)"
     return 0
 }
 
@@ -654,6 +674,10 @@ if [ "$AUTO" != "1" ]; then
     fi
     echo "  Akan dipasang dengan:"
     echo "    HC      : $HC_DOMAIN"
+    _max_tampil="$(norm_domain "${RZ_MAX_DOMAIN:-$(_rz_unit_flag_lama -max-domain)}")"
+    [ -z "$_max_tampil" ] && _max_tampil="ns-max.$DOMAIN (bawaan)"
+    echo "    MaxDNS  : $_max_tampil"
+    unset _max_tampil
     echo "    Xray    : $(derive_prefixed x1ft "$DOMAIN")"
     echo "    SSH     : $(derive_prefixed ns1ft "$DOMAIN")"
     read -r -p "Lanjut pasang SlowDNS 1FTunnel? [y/N] " _ok
@@ -663,6 +687,24 @@ if [ "$AUTO" != "1" ]; then
     esac
     echo
 fi
+
+# Domain MaxDNS: env RZ_MAX_DOMAIN (setup.sh meneruskan domain
+# efektif pola Surya) > -max-domain unit lama (custom dipertahankan
+# saat reinstall mandiri) > file state > bawaan ns-max.<domain>.
+# Privkey/upstream: env > unit lama > bawaan live noob
+# (/root/slowdns-1ftunnel/max.key + 127.0.0.1:443).
+MAX_DOMAIN="$(norm_domain "${RZ_MAX_DOMAIN:-}")"
+[ -z "$MAX_DOMAIN" ] && MAX_DOMAIN="$(norm_domain "$(_rz_unit_flag_lama -max-domain)")"
+[ -z "$MAX_DOMAIN" ] && MAX_DOMAIN="$(norm_domain "$(cat "$MAX_DOMAIN_FILE" 2>/dev/null | head -1)")"
+[ -z "$MAX_DOMAIN" ] && [ -n "$DOMAIN" ] && MAX_DOMAIN="ns-max.$DOMAIN"
+MAX_PRIVKEY="${RZ_MAX_PRIVKEY_FILE:-$(_rz_unit_flag_lama -max-privkey-file)}"
+[ -z "$MAX_PRIVKEY" ] && MAX_PRIVKEY="$DNSTT_DIR/max.key"
+MAX_UPSTREAM="${RZ_MAX_UPSTREAM:-$(_rz_unit_flag_lama -max-upstream)}"
+[ -z "$MAX_UPSTREAM" ] && MAX_UPSTREAM="127.0.0.1:443"
+case "$MAX_PRIVKEY" in
+    *.key) MAX_PUBKEY="${MAX_PRIVKEY%.key}.pub" ;;
+    *) MAX_PUBKEY="${MAX_PRIVKEY}.pub" ;;
+esac
 
 if [ -z "$HC_DOMAIN" ] || [ -z "$DOMAIN" ]; then
     echo -e "${RED}Domain belum lengkap (HC='$HC_DOMAIN', utama='$DOMAIN').${RESET}"
@@ -686,6 +728,21 @@ if ! valid_domain "$SURYA_DOMAIN"; then
     echo -e "${RED}Domain Surya tidak valid: $SURYA_DOMAIN${RESET}"
     exit 1
 fi
+if ! valid_domain "$MAX_DOMAIN"; then
+    echo -e "${RED}Domain MaxDNS tidak valid: $MAX_DOMAIN${RESET}"
+    exit 1
+fi
+case "$MAX_PRIVKEY" in
+    /*) ;;
+    *) echo -e "${RED}Path privkey MaxDNS harus absolut: $MAX_PRIVKEY${RESET}"; exit 1 ;;
+esac
+case "$MAX_PRIVKEY" in
+    *[[:space:]]*) echo -e "${RED}Path privkey MaxDNS tidak boleh memuat spasi: $MAX_PRIVKEY${RESET}"; exit 1 ;;
+esac
+if ! [[ "$MAX_UPSTREAM" =~ ^[a-z0-9.-]+:[0-9]{1,5}$ ]]; then
+    echo -e "${RED}Upstream MaxDNS tidak valid: $MAX_UPSTREAM (wajib host:port, mis. 127.0.0.1:443)${RESET}"
+    exit 1
+fi
 
 X1FT_DOMAIN="$(derive_prefixed x1ft "$DOMAIN")"
 NS1FT_DOMAIN="$(derive_prefixed ns1ft "$DOMAIN")"
@@ -694,13 +751,13 @@ NS1FT_DOMAIN="$(derive_prefixed ns1ft "$DOMAIN")"
 # membuat routing binary gabungan ambigu, verifikasi listen tetap
 # lolos dan ringkasan bilang terpasang padahal SlowDNS tidak akan
 # connect benar dari HP.
-for _a in "$HC_DOMAIN" "$DNSTT_DOMAIN" "$SURYA_DOMAIN" "$X1FT_DOMAIN" "$NS1FT_DOMAIN" "$DOMAIN"; do
+for _a in "$HC_DOMAIN" "$DNSTT_DOMAIN" "$SURYA_DOMAIN" "$MAX_DOMAIN" "$X1FT_DOMAIN" "$NS1FT_DOMAIN" "$DOMAIN"; do
     _n=0
-    for _b in "$HC_DOMAIN" "$DNSTT_DOMAIN" "$SURYA_DOMAIN" "$X1FT_DOMAIN" "$NS1FT_DOMAIN" "$DOMAIN"; do
+    for _b in "$HC_DOMAIN" "$DNSTT_DOMAIN" "$SURYA_DOMAIN" "$MAX_DOMAIN" "$X1FT_DOMAIN" "$NS1FT_DOMAIN" "$DOMAIN"; do
         [ "$_a" = "$_b" ] && _n=$((_n + 1))
     done
     if [ "$_n" -gt 1 ]; then
-        echo -e "${RED}Nameserver bentrok: $_a dipakai lebih dari sekali (HC/DNSTT/Surya/x1ft/ns1ft/domain utama wajib beda).${RESET}"
+        echo -e "${RED}Nameserver bentrok: $_a dipakai lebih dari sekali (HC/DNSTT/Surya/MaxDNS/x1ft/ns1ft/domain utama wajib beda).${RESET}"
         exit 1
     fi
     if ! valid_domain "$_a"; then
@@ -883,6 +940,11 @@ if [ "$SURYA_AKTIF" = "1" ]; then
 else
     echo "  Keypair Surya dilewati (Surya belum aktif) — keypair existing di $SURYA_DIR tidak disentuh."
 fi
+# MaxDNS: keypair terpisah max.key/max.pub (binary gabungan yang
+# sama, -gen-key). Existing TIDAK ditimpa; setengah ada = berhenti
+# jujur (pola keypair lain) supaya pubkey klien tidak berubah diam-diam.
+buat_keypair "$GABUNG_BIN" "$(dirname "$MAX_PRIVKEY")" "MaxDNS" \
+    "$(basename "$MAX_PRIVKEY")" "$(basename "$MAX_PUBKEY")" || exit 1
 
 
 # Pastikan inbound *-ws-slowdns (WS tanpa PROXY protocol, khusus stream
@@ -1119,6 +1181,8 @@ _RZ_GEN_OUT="$(RZ_TPL_DIR="$TPL_DIR" RZ_SYSTEMD_DIR_GEN="$SYSTEMD_DIR" \
     RZ_HC_DOMAIN_GEN="$HC_DOMAIN" RZ_DNSTT_DOMAIN_GEN="$DNSTT_DOMAIN" \
     RZ_SURYA_DOMAIN_GEN="$SURYA_DOMAIN" RZ_SURYA_AKTIF_GEN="$SURYA_AKTIF" \
     RZ_X1FT_DOMAIN_GEN="$X1FT_DOMAIN" RZ_NS1FT_DOMAIN_GEN="$NS1FT_DOMAIN" \
+    RZ_MAX_DOMAIN_GEN="$MAX_DOMAIN" RZ_MAX_PRIVKEY_GEN="$MAX_PRIVKEY" \
+    RZ_MAX_UPSTREAM_GEN="$MAX_UPSTREAM" \
     RZ_HC_AKTIF_GEN="$HC_AKTIF" python3 - <<'PYEOF'
 import os, re, shlex, sys, tempfile
 tpl = os.environ["RZ_TPL_DIR"]; sysd = os.environ["RZ_SYSTEMD_DIR_GEN"]
@@ -1127,6 +1191,9 @@ x1ft = os.environ["RZ_X1FT_DOMAIN_GEN"]; ns1ft = os.environ["RZ_NS1FT_DOMAIN_GEN
 hc_aktif = os.environ["RZ_HC_AKTIF_GEN"] == "1"
 surya_dom = os.environ["RZ_SURYA_DOMAIN_GEN"]
 surya_aktif = os.environ["RZ_SURYA_AKTIF_GEN"] == "1"
+max_dom = os.environ["RZ_MAX_DOMAIN_GEN"]
+max_privkey = os.environ["RZ_MAX_PRIVKEY_GEN"]
+max_upstream = os.environ["RZ_MAX_UPSTREAM_GEN"]
 DOM = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 HOSTPORT = re.compile(r"^([0-9]{1,3}(\.[0-9]{1,3}){3}|[a-z0-9.-]+):([0-9]{1,5})$")
 def fail(msg):
@@ -1135,6 +1202,7 @@ def subst(text):
     return (text.replace("__RZ_SLOWDNS_DOMAIN__", hc_dom)
                 .replace("__RZ_SURYA_DOMAIN__", surya_dom)
                 .replace("__RZ_DNSTT_DOMAIN__", dnstt_dom)
+                .replace("__RZ_MAX_DOMAIN__", max_dom)
                 .replace("x1ft.__RZ_DOMAIN__", x1ft)
                 .replace("ns1ft.__RZ_DOMAIN__", ns1ft))
 def parse_exec(text, label):
@@ -1197,13 +1265,15 @@ def write_atomic(path, text):
 FRONT_KNOWN = {"-udp", "-privkey-file", "-hc-domain", "-hc-privkey-file",
                "-hc-upstream", "-hc-forward", "-xray-domain",
                "-xray-privkey-file", "-xray-route", "-dnstt-domain",
-               "-dnstt-forward", "-mtu"}
+               "-dnstt-forward", "-mtu", "-max-domain",
+               "-max-privkey-file", "-max-upstream"}
 HC_KNOWN = {"-udp", "-privkey-file", "-mtu"}
 
 front_tpl = subst(open(os.path.join(tpl, "slowdns-1ftunnel.service")).read())
 fb, fflags, fpos = split_flags(parse_exec(front_tpl, "template front"),
                                 FRONT_KNOWN, "template front")
 surya = 0; extra_ports = []; preserved = []; surya_pair_lama = ""
+ss_route_lama = ""
 old_front = os.path.join(sysd, "slowdns-1ftunnel.service")
 if os.path.isfile(old_front):
     ob, oflags, opos = split_flags(
@@ -1257,9 +1327,46 @@ if os.path.isfile(old_front):
             check_hostport(opos[i + 1], "positional upstream lama")
             fpos += [opos[i], opos[i + 1]]
             preserved.append(opos[i] + " -> " + opos[i + 1])
+    for route_val in get(oflags, "-xray-route"):
+        for part in route_val.split(","):
+            if part.startswith("/ss-ws="):
+                ss_route_lama = part[len("/ss-ws="):]
 if not hc_aktif:
     for name in ("-hc-domain", "-hc-privkey-file", "-hc-upstream", "-hc-forward"):
         fflags = del_flag(fflags, name)
+# MaxDNS: pasangan flag wajib masuk unit walau template lama
+# (/usr/share sebelum MaxDNS) belum memuatnya. Nilai efektif dari
+# bash (env setup > unit lama > file > bawaan ns-max.<domain>,
+# privkey/upstream custom lama dipertahankan).
+if not DOM.match(max_dom):
+    fail("domain MaxDNS tidak valid: %r" % max_dom)
+if max_dom in (hc_dom, dnstt_dom, surya_dom, x1ft, ns1ft):
+    fail("domain MaxDNS bentrok dengan nameserver lain: " + max_dom)
+if not max_privkey.startswith("/") or any(c.isspace() for c in max_privkey):
+    fail("path privkey MaxDNS tidak valid: %r" % max_privkey)
+check_hostport(max_upstream, "-max-upstream")
+fflags = set_flag(fflags, "-max-domain", max_dom)
+fflags = set_flag(fflags, "-max-privkey-file", max_privkey)
+fflags = set_flag(fflags, "-max-upstream", max_upstream)
+preserved.append("MaxDNS " + max_dom + " -> " + max_upstream)
+# Route /ss-ws jaga-jaga (live noob): route template/baru yang
+# belum memuatnya ditambahi /ss-ws=127.0.0.1:10004 (inbound ss-ws);
+# target custom lama dipertahankan, route lain tidak diubah.
+_routes = get(fflags, "-xray-route")
+_route_val = _routes[-1] if _routes else (
+    "/vless=127.0.0.1:10090,/vmess=127.0.0.1:10091,"
+    "/trojan=127.0.0.1:10092")
+_parts = [p for p in _route_val.split(",") if p]
+if ss_route_lama:
+    # Target custom lama menang atas bawaan template.
+    check_hostport(ss_route_lama, "route /ss-ws lama")
+    _parts = [p for p in _parts if not p.startswith("/ss-ws=")]
+    _parts.append("/ss-ws=" + ss_route_lama)
+    preserved.append("route /ss-ws=" + ss_route_lama)
+elif not any(p.startswith("/ss-ws=") for p in _parts):
+    _parts.append("/ss-ws=127.0.0.1:10004")
+    preserved.append("route /ss-ws=127.0.0.1:10004")
+fflags = set_flag(fflags, "-xray-route", ",".join(_parts))
 # Surya fresh: belum ada pasangan :5302 lama -> pasang pasangan
 # surya.<domain> -> 127.0.0.1:5302 sekarang (binary+unit loopback
 # dibundel). Pasangan lama menang apa adanya (nameserver lama
@@ -1383,6 +1490,7 @@ if [ "$SURYA_AKTIF" = "1" ]; then
 else
     echo "    Surya: BELUM AKTIF (binary Surya loopback tidak tersedia)"
 fi
+echo "    MaxDNS: $MAX_DOMAIN -> $MAX_UPSTREAM (Shadowsocks /ss-ws)"
 echo "    DNSTT: $DNSTT_DOMAIN -> 127.0.0.1:5353"
 echo "    Xray : $X1FT_DOMAIN"
 echo "    SSH  : $NS1FT_DOMAIN"
@@ -1499,6 +1607,20 @@ for tag in $RZ_TAG_WAJIB; do
     fi
 done
 unset RZ_TAG_WAJIB
+# MaxDNS jujur: pasangan flag di unit hasil generate + route
+# /ss-ws + max.pub 64 hex wajib ada — selain itu jangan klaim
+# MaxDNS terpasang (output akun SS juga digerbang rantai ini).
+for _mf in "-max-domain $MAX_DOMAIN" "-max-privkey-file $MAX_PRIVKEY" \
+           "-max-upstream $MAX_UPSTREAM" "/ss-ws="; do
+    if ! grep -qF -- "$_mf" "$SYSTEMD_DIR/slowdns-1ftunnel.service" 2>/dev/null; then
+        GAGAL_VERIFIKASI="${GAGAL_VERIFIKASI}\n  - MaxDNS: '$_mf' TIDAK ADA di unit slowdns-1ftunnel (cek: grep ExecStart $SYSTEMD_DIR/slowdns-1ftunnel.service)"
+    fi
+done
+unset _mf
+if [ ! -s "$MAX_PUBKEY" ] \
+    || ! grep -Eq '^[0-9a-fA-F]{64}$' "$MAX_PUBKEY" 2>/dev/null; then
+    GAGAL_VERIFIKASI="${GAGAL_VERIFIKASI}\n  - MaxDNS: pubkey $MAX_PUBKEY tidak ada / bukan 64 hex (keypair MaxDNS belum lengkap)"
+fi
 
 if [ -n "$GAGAL_VERIFIKASI" ]; then
     echo -e "${RED}VERIFIKASI SLOWDNS GAGAL:${RESET}"
@@ -1528,6 +1650,11 @@ if [ "$SURYA_AKTIF" = "1" ] && [ "$SURYA_UNIT_ADA" = "1" ]; then
         exit 1
     }
 fi
+mkdir -p "$(dirname "$MAX_DOMAIN_FILE")" 2>/dev/null || true
+printf '%s\n' "$MAX_DOMAIN" > "$MAX_DOMAIN_FILE" 2>/dev/null || {
+    echo -e "${RED}GAGAL menyimpan domain MaxDNS ke $MAX_DOMAIN_FILE — output akun bisa menampilkan nameserver lama.${RESET}"
+    exit 1
+}
 
 clear 2>/dev/null || true
 rz_header "SLOWDNS 1FTUNNEL TERPASANG"
@@ -1558,6 +1685,8 @@ if [ "$DNSTT_AKTIF" = "1" ]; then
 else
     echo -e "  DNSTT DeemXray : ${YELLOW}BELUM AKTIF (inbound vless-dnstt tidak bisa dipasang — binary Xray tidak mendukung transport dnstt)${RESET}"
 fi
+echo "  MaxDNS         : $MAX_DOMAIN -> $MAX_UPSTREAM (Shadowsocks WS /ss-ws, mode max)"
+echo "    Public key   : $(cat "$MAX_PUBKEY" 2>/dev/null || echo "(tidak terbaca)")"
 echo "  Xray (Type 1F) : $X1FT_DOMAIN"
 echo "  SSH  (Type 1F) : $NS1FT_DOMAIN"
 echo "    Public key   : $(cat "$DNSTT_DIR/server.pub" 2>/dev/null || echo "(tidak terbaca)")"
@@ -1576,6 +1705,7 @@ echo "  PENTING — pastikan record NS berikut sudah menunjuk ke VPS ini:"
 [ "$HC_AKTIF" = "1" ] && echo "    NS $HC_DOMAIN -> $DOMAIN"
 [ "$SURYA_AKTIF" = "1" ] && [ "$SURYA_UNIT_ADA" = "1" ] && echo "    NS $SURYA_DOMAIN -> $DOMAIN"
 [ "$DNSTT_AKTIF" = "1" ] && echo "    NS $DNSTT_DOMAIN -> $DOMAIN"
+echo "    NS $MAX_DOMAIN -> $DOMAIN"
 echo "    NS $X1FT_DOMAIN -> $DOMAIN"
 echo "    NS $NS1FT_DOMAIN -> $DOMAIN"
 echo "  Nameserver/pubkey tidak berubah saat reinstall (keypair existing dipertahankan)."

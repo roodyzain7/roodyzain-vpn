@@ -888,3 +888,42 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   tugas): output tampil/hilang sesuai gerbang, sisip inbound +
   idempoten + binary menolak, fix + installer mode tes.
   Belum teruji di VPS/HP — DNSTT connect dari HP tetap penentu.
+- MaxDNS Shadowsocks SlowDNS (29 Des 2026, perintah pemilik "Push"
+  sesudah tes HP MaxDNS SS connect di noob; LOKAL, belum push/live
+  dari repo ini): binary gabungan diganti build maxdns2 (mode max
+  MaxDNS + tuning download 1FTunnel, SHA-256 34f4a6e8...,
+  4.231.320 byte) — bundel `slowdns-roodyzain.b64.part00-14`
+  (potongan base64 400.000, pola sama), GABUNG_SHA256 installer +
+  README fodder diperbarui. Installer: fresh membuat keypair
+  terpisah `max.key`/`max.pub` di /root/slowdns-1ftunnel (binary
+  gabungan -gen-key, existing tidak ditimpa, setengah ada =
+  berhenti jujur), domain bawaan `ns-max.<domain>`, flag
+  `-max-domain`/`-max-privkey-file`/`-max-upstream 127.0.0.1:443`
+  masuk unit (disuntik juga ke template lama /usr/share), route
+  `-xray-route` ditambahi `/ss-ws=127.0.0.1:10004` (target custom
+  lama menang), domain/privkey/upstream custom unit lama
+  di-preserve saat reinstall, verifikasi akhir wajib pasangan
+  flag -max-* + route /ss-ws + max.pub 64 hex, state
+  /etc/xray/slowdns-max-domain. setup.sh pola Surya persis:
+  tangkap -max-domain unit lama/file, domain efektif
+  (custom dipertahankan, turunan lama ditinggalkan), teruskan
+  RZ_MAX_DOMAIN ke installer (+ relaunch background), verifikasi
+  akhir flag+max.pub+service active (gagal = catatan belum
+  lengkap), cek NS akhir ikut ns-max, ringkasan hanya bila
+  terverifikasi. Output SS terminal+Telegram (rzlib
+  rz_show_slowdns/rz_tg_slowdns cabang shadowsocks saja, protokol
+  lain tidak berubah): seksi MAXDNS + link
+  `maxdns://<pubkey64hex>@<domain>:53?domain=ns-max.<domain>&mode=max&resolver=auto&proto=shadowsocks&password=...&method=aes-128-gcm&addr=<domain>&port=443&sni=<domain>&path=%2Fss-ws&net=ws&tls=1#maxss`
+  hanya bila rantai lengkap (flag -max-* di unit + max.pub
+  pasangan privkey 64 hex + akun ss-ws method aes-128-gcm).
+  setnameserver menolak nameserver baru bentrok domain MaxDNS.
+  Record NS `ns-max.<domain>` -> `<domain>` manual di panel DNS.
+  Teruji mock lokal: rakitan bundel SHA persis, installer
+  RZ_TEST_MODE fresh (keypair+flag+route+NS ringkasan) +
+  reinstall preserve custom (domain/privkey/upstream/route,
+  keypair utuh) + template lama disuntik flag + keypair setengah
+  ada berhenti tanpa menimpa, output SS tampil persis format +
+  diam saat method salah/max.pub hilang/unit tanpa flag, cek NS
+  setup melaporkan ns-max absen. BELUM teruji instalasi fresh
+  VPS/panel beneran dari repo ini; connect HP terbukti di noob
+  live sebelum bundel ini (binary sama persis SHA-nya).

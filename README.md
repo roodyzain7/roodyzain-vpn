@@ -32,19 +32,24 @@ ARISCTUNNEL.
   sudah dihapus
 - **UDP Custom** — port 7100/7200/7300/7400/7500/7600 via badvpn-udpgw
 - **SlowDNS** — binary gabungan ROODYZAIN pegang UDP 53: 1FTunnel
-  (VLESS/VMess/Trojan/SSH) + DNSTT DeemXray ke 127.0.0.1:5353 +
+  (VLESS/VMess/Trojan/SSH) + MaxDNS mode max (Shadowsocks WS
+  `/ss-ws`, upstream 127.0.0.1:443, keypair `max.key`/`max.pub`
+  terpisah) + DNSTT DeemXray ke 127.0.0.1:5353 +
   forward HC ke binary HC resmi loopback 127.0.0.1:5301 + Surya
   ke binary Surya loopback 127.0.0.1:5302 — **keduanya dibundel**
   di repo (base64 berpotongan, SHA-256 diverifikasi installer),
-  fresh install langsung lengkap HC + Surya + DNSTT DeemXray.
-  Domain HC `slow.<domain>`, Surya `surya.<domain>`,
-  DNSTT `dnstt.<domain>`, 1FTunnel `x1ft-<domain>` /
-  `ns1ft-<domain>` (buat record NS ke VPS ini); nameserver/pubkey
-  tetap saat reinstall, buffer UDP cap 416KB (sysctl 212992).
+  fresh install langsung lengkap HC + Surya + DNSTT DeemXray +
+  MaxDNS. Domain HC `slow.<domain>`, Surya `surya.<domain>`,
+  DNSTT `dnstt.<domain>`, MaxDNS `ns-max.<domain>`, 1FTunnel
+  `x1ft-<domain>` / `ns1ft-<domain>` (buat record NS semuanya,
+  termasuk NS `ns-max.<domain>` -> `<domain>`, manual di panel
+  DNS); nameserver/pubkey tetap saat reinstall, buffer UDP cap
+  416KB (sysctl 212992).
   Nameserver custom hasil Edit Nameserver panel (HC/x1ft/ns1ft/
-  DNSTT/Surya) dipertahankan + dinormalkan saat reinstall, bukan
-  diturunkan ulang dari domain; HC/Surya/DNSTT yang rantainya
-  belum lengkap dinyatakan BELUM AKTIF di catatan belum lengkap.
+  DNSTT/Surya/MaxDNS) dipertahankan + dinormalkan saat reinstall,
+  bukan diturunkan ulang dari domain; HC/Surya/DNSTT/MaxDNS yang
+  rantainya belum lengkap dinyatakan BELUM AKTIF di catatan
+  belum lengkap.
   Dipanggil panel ROODYZAIN (`RZ_MODE_PANEL=1` +
   `RZ_PANEL_ROUTING_AKHIR=panel`): routing `/panel/` hanya
   `--keep-bootstrap`, panel tidak direstart dan bootstrap tidak
@@ -58,6 +63,12 @@ ARISCTUNNEL.
   listen 5302 terverifikasi, dan renew sertifikat memvalidasi
   pem gabungan (checkend/checkhost/pubkey) sebelum mv+reload —
   pem lama dipertahankan bila validasi gagal.
+  Output akun Shadowsocks (terminal + Telegram) menampilkan
+  seksi MaxDNS + link `maxdns://...mode=max...proto=shadowsocks...`
+  hanya bila rantai lengkap: flag `-max-domain`/
+  `-max-privkey-file`/`-max-upstream` ada di unit, `max.pub`
+  pasangan privkey itu ada (64 hex), dan akun terdaftar di
+  inbound `ss-ws` method `aes-128-gcm`.
   Output akun VLESS (terminal + Telegram) menampilkan seksi
   DNSTT DeemXray (Nameserver, Type DNS CAA, MTU 1200, link
   `dnstt://...qtype=CAA...`) hanya bila rantai lengkap: forward

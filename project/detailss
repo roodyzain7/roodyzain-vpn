@@ -3,7 +3,8 @@
 # Pilih user bernomor dari DB akun (+ trial), lalu cetak ulang blok
 # CEK AKUN lengkap (link WS/gRPC/HTTPUpgrade/XHTTP + SlowDNS) lewat
 # rz_show_account — sama persis seperti output saat akun dibuat.
-# SlowDNS: Shadowsocks tanpa SlowDNS.
+# SlowDNS: Shadowsocks hanya MaxDNS (mode max), tampil bila rantai
+# lengkap (flag -max-* di unit + max.pub + method aes-128-gcm).
 _RZLIB="$(dirname "$0")/rzlib"
 [ -f "$_RZLIB" ] || _RZLIB="/usr/bin/rzlib"
 # shellcheck disable=SC1090

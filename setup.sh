@@ -478,6 +478,7 @@ rz_backup_sebelum_timpa() {
                etc/xray/slowdns-x1ft-domain \
                etc/xray/slowdns-ns1ft-domain \
                etc/xray/slowdns-surya-domain \
+               etc/xray/slowdns-max-domain \
                etc/xray/limitip.db etc/xray/limitip.conf \
                etc/xray/telegram.conf etc/xray/acme-email \
                etc/systemd/resolved.conf \
@@ -2098,7 +2099,7 @@ print("berubah")
 PYEOF
 }
 
-# rz_cek_ns_akhir <domain> <dnstt> <slowdns> [x1ft] [ns1ft] [surya]
+# rz_cek_ns_akhir <domain> <dnstt> <slowdns> [x1ft] [ns1ft] [surya] [max]
 # — cek record NS nameserver EFEKTIF (custom lama ikut dicek,
 # bukan turunan domain saja). Cetak nama yang NS-nya belum
 # menunjuk domain utama; return 1 bila ada. Override mock:
@@ -2110,6 +2111,7 @@ rz_cek_ns_akhir() {
     local ns1ft="${5:-$(rz_nama_1ft ns1ft "$domain")}"
     local daftar="${slowdns} ${dnstt} ${x1ft} ${ns1ft}"
     [ -n "${6:-}" ] && daftar="${daftar} $6"
+    [ -n "${7:-}" ] && daftar="${daftar} $7"
     for nama in $daftar; do
         target=""
         if [ -n "${RZ_NS_FILE:-}" ]; then
@@ -2819,6 +2821,7 @@ RZ_DNSTT_LAMA="$(head -n 1 /etc/xray/dnstt-domain 2>/dev/null || true)"
 RZ_X1FT_LAMA="$(head -n 1 /etc/xray/slowdns-x1ft-domain 2>/dev/null || true)"
 RZ_NS1FT_LAMA="$(head -n 1 /etc/xray/slowdns-ns1ft-domain 2>/dev/null || true)"
 RZ_SURYA_LAMA="$(head -n 1 /etc/xray/slowdns-surya-domain 2>/dev/null || true)"
+RZ_MAX_LAMA="$(head -n 1 /etc/xray/slowdns-max-domain 2>/dev/null || true)"
 RZ_SLOWDNS_UNIT_LAMA="${RZ_SLOWDNS_1FT_SERVICE:-/etc/systemd/system/slowdns-1ftunnel.service}"
 _RZ_NS_UNIT="$(rz_svc_flag_file "$RZ_SLOWDNS_UNIT_LAMA" -hc-domain || true)"
 [ -n "$_RZ_NS_UNIT" ] && RZ_SLOWDNS_LAMA="$_RZ_NS_UNIT"
@@ -2830,6 +2833,8 @@ _RZ_NS_UNIT="$(rz_svc_pair_domain_file "$RZ_SLOWDNS_UNIT_LAMA" 5353 || true)"
 [ -n "$_RZ_NS_UNIT" ] && RZ_DNSTT_LAMA="$_RZ_NS_UNIT"
 _RZ_NS_UNIT="$(rz_svc_pair_domain_file "$RZ_SLOWDNS_UNIT_LAMA" 5302 || true)"
 [ -n "$_RZ_NS_UNIT" ] && RZ_SURYA_LAMA="$_RZ_NS_UNIT"
+_RZ_NS_UNIT="$(rz_svc_flag_file "$RZ_SLOWDNS_UNIT_LAMA" -max-domain || true)"
+[ -n "$_RZ_NS_UNIT" ] && RZ_MAX_LAMA="$_RZ_NS_UNIT"
 unset _RZ_NS_UNIT
 RZ_DOMAIN_LAMA="$(rz_normalisasi_domain "$RZ_DOMAIN_LAMA")"
 RZ_SLOWDNS_LAMA="$(rz_normalisasi_domain "$RZ_SLOWDNS_LAMA")"
@@ -2837,9 +2842,11 @@ RZ_DNSTT_LAMA="$(rz_normalisasi_domain "$RZ_DNSTT_LAMA")"
 RZ_X1FT_LAMA="$(rz_normalisasi_domain "$RZ_X1FT_LAMA")"
 RZ_NS1FT_LAMA="$(rz_normalisasi_domain "$RZ_NS1FT_LAMA")"
 RZ_SURYA_LAMA="$(rz_normalisasi_domain "$RZ_SURYA_LAMA")"
+RZ_MAX_LAMA="$(rz_normalisasi_domain "$RZ_MAX_LAMA")"
 # Surya lama tidak valid = tidak diklaim/dicek (pair-nya sendiri
 # di-preserve installer SlowDNS; setup tidak menulis Surya).
 rz_domain_valid "$RZ_SURYA_LAMA" || RZ_SURYA_LAMA=""
+rz_domain_valid "$RZ_MAX_LAMA" || RZ_MAX_LAMA=""
 
 # ------------------------------------------------------------------
 # 3. Minta domain + validasi, lalu domain DNSTT
@@ -2960,6 +2967,16 @@ if [ "$SURYA_DOMAIN" != "surya.${DOMAIN}" ]; then
     peringatan "Domain Surya custom lama dipertahankan: ${SURYA_DOMAIN} (bukan surya.${DOMAIN})."
 fi
 info "Domain Surya: ${SURYA_DOMAIN}"
+# Domain MaxDNS efektif: custom lama dipertahankan (bukan
+# ns-max.<domain-lama> bawaan), selain itu ns-max.<domain> —
+# diteruskan ke installer SlowDNS pola Surya (RZ_MAX_DOMAIN).
+[ -n "${RZ_MAX_DOMAIN:-}" ] && RZ_MAX_LAMA="$(rz_normalisasi_domain "$RZ_MAX_DOMAIN")"
+MAX_DOMAIN="$(rz_nameserver_efektif "${RZ_MAX_LAMA:-}" \
+    "ns-max.${DOMAIN}" "ns-max.${RZ_DOMAIN_LAMA:-}")"
+if [ "$MAX_DOMAIN" != "ns-max.${DOMAIN}" ]; then
+    peringatan "Domain MaxDNS custom lama dipertahankan: ${MAX_DOMAIN} (bukan ns-max.${DOMAIN})."
+fi
+info "Domain MaxDNS: ${MAX_DOMAIN}"
 # Mode background/panel tidak melewati prompt cek A record di atas
 # (audit 26 Des 2026): domain yang belum mengarah ke VPS ini baru
 # ketahuan gagal di langkah sertifikat sesudah apt belasan menit.
@@ -3003,22 +3020,22 @@ info "Nameserver 1FTunnel: Xray ${RZ_X1FT_DOMAIN}, SSH ${RZ_NS1FT_DOMAIN}."
 # selesai.
 for _nama_ns in "$DOMAIN_DNSTT" "$SLOWDNS_DOMAIN" \
                 "$RZ_X1FT_DOMAIN" "$RZ_NS1FT_DOMAIN" \
-                "$SURYA_DOMAIN"; do
+                "$SURYA_DOMAIN" "$MAX_DOMAIN"; do
     rz_domain_valid "$_nama_ns" \
         || gagal "Nameserver '${_nama_ns}' tidak valid (terlalu panjang?) — pakai domain utama yang lebih pendek / betulkan nameserver lama, lalu ulangi. Belum ada yang diubah di sistem."
 done
 unset _nama_ns
 for _ns_a in "$DOMAIN" "$DOMAIN_DNSTT" "$SLOWDNS_DOMAIN" \
              "$RZ_X1FT_DOMAIN" "$RZ_NS1FT_DOMAIN" \
-             "$SURYA_DOMAIN"; do
+             "$SURYA_DOMAIN" "$MAX_DOMAIN"; do
     _ns_n=0
     for _ns_b in "$DOMAIN" "$DOMAIN_DNSTT" "$SLOWDNS_DOMAIN" \
                  "$RZ_X1FT_DOMAIN" "$RZ_NS1FT_DOMAIN" \
-                 "$SURYA_DOMAIN"; do
+                 "$SURYA_DOMAIN" "$MAX_DOMAIN"; do
         [ "$_ns_a" = "$_ns_b" ] && _ns_n=$((_ns_n + 1))
     done
     if [ "$_ns_n" -gt 1 ]; then
-        gagal "Nameserver bentrok: ${_ns_a} dipakai lebih dari sekali (domain utama/HC/DNSTT/x1ft/ns1ft/Surya wajib beda) — betulkan lewat Edit Nameserver / domain lain, lalu ulangi. Belum ada yang diubah di sistem."
+        gagal "Nameserver bentrok: ${_ns_a} dipakai lebih dari sekali (domain utama/HC/DNSTT/x1ft/ns1ft/Surya/MaxDNS wajib beda) — betulkan lewat Edit Nameserver / domain lain, lalu ulangi. Belum ada yang diubah di sistem."
     fi
 done
 unset _ns_a _ns_b _ns_n
@@ -3085,7 +3102,7 @@ if [ "$RZ_BG_RUN" = "0" ]; then
                     RZ_MODE_PANEL="${RZ_MODE_PANEL:-}" RZ_PANEL_ROUTING_AKHIR="${RZ_PANEL_ROUTING_AKHIR:-}" \
                     RZ_PANEL_MAINT_LOCK_HELD=1 RZ_PANEL_MAINT_LOCK="${RZ_PANEL_MAINT_LOCK:-}" \
                     RZ_X1FT_DOMAIN="${RZ_X1FT_DOMAIN:-}" RZ_NS1FT_DOMAIN="${RZ_NS1FT_DOMAIN:-}" \
-                    RZ_SURYA_DOMAIN="${RZ_SURYA_DOMAIN:-}" \
+                    RZ_SURYA_DOMAIN="${RZ_SURYA_DOMAIN:-}" RZ_MAX_DOMAIN="${MAX_DOMAIN:-}" \
                     screen -dmS roodyzain bash "$REPO_DIR/setup.sh" --background-run
                 LAUNCHER="screen"
                 # Verifikasi anak benar-benar hidup: screen exit 0
@@ -3103,7 +3120,7 @@ if [ "$RZ_BG_RUN" = "0" ]; then
                     RZ_MODE_PANEL="${RZ_MODE_PANEL:-}" RZ_PANEL_ROUTING_AKHIR="${RZ_PANEL_ROUTING_AKHIR:-}" \
                     RZ_PANEL_MAINT_LOCK_HELD=1 RZ_PANEL_MAINT_LOCK="${RZ_PANEL_MAINT_LOCK:-}" \
                     RZ_X1FT_DOMAIN="${RZ_X1FT_DOMAIN:-}" RZ_NS1FT_DOMAIN="${RZ_NS1FT_DOMAIN:-}" \
-                    RZ_SURYA_DOMAIN="${RZ_SURYA_DOMAIN:-}" \
+                    RZ_SURYA_DOMAIN="${RZ_SURYA_DOMAIN:-}" RZ_MAX_DOMAIN="${MAX_DOMAIN:-}" \
                     setsid nohup bash "$REPO_DIR/setup.sh" --background-run >/dev/null 2>&1 < /dev/null &
                 PID_ANAK=$!
                 LAUNCHER="nohup"
@@ -3619,7 +3636,7 @@ if [ -f /etc/xray/domain ] || [ -f /etc/xray/slowdns-domain ] \
     mkdir -p "$RZ_STATE_BACKUP" && chmod 700 "$RZ_STATE_BACKUP"
     for _state in domain slowdns-domain dnstt-domain domain2 \
                   slowdns-x1ft-domain slowdns-ns1ft-domain \
-                  slowdns-surya-domain; do
+                  slowdns-surya-domain slowdns-max-domain; do
         [ -f "/etc/xray/${_state}" ] \
             && cp -aL "/etc/xray/${_state}" "${RZ_STATE_BACKUP}/${_state}"
     done
@@ -4790,7 +4807,7 @@ if [ -x /usr/bin/install-slowdns-1ftunnel ]; then
     # belum membacanya tetap ditimpa hasil efektif di bawah).
     RZ_LOCK_HELD=1 RZ_SLOWDNS_DOMAIN="$SLOWDNS_DOMAIN" RZ_DNSTT_DOMAIN="$DOMAIN_DNSTT" RZ_DOMAIN="$DOMAIN" \
         RZ_X1FT_DOMAIN="$RZ_X1FT_DOMAIN" RZ_NS1FT_DOMAIN="$RZ_NS1FT_DOMAIN" \
-        RZ_SURYA_DOMAIN="$SURYA_DOMAIN" \
+        RZ_SURYA_DOMAIN="$SURYA_DOMAIN" RZ_MAX_DOMAIN="$MAX_DOMAIN" \
         timeout 900 /usr/bin/install-slowdns-1ftunnel --auto 2>&1 \
         | tee "$RZ_SLOWDNS_LOG" || RZ_SLOWDNS_RC=$?
     if [ "$RZ_SLOWDNS_RC" != "0" ]; then
@@ -4939,6 +4956,34 @@ else
     RZ_SURYA_LAMA=""
 fi
 unset RZ_SURYA_PAIR
+# MaxDNS (Shadowsocks SlowDNS mode max): flag -max-domain/
+# -max-privkey-file/-max-upstream di unit front + max.pub
+# pasangan privkey wajib terbukti, selain itu catatan belum
+# lengkap — bukan diklaim di ringkasan/cek NS sebagai aktif.
+RZ_MAX_UNIT="$(rz_svc_flag_file "$RZ_SLOWDNS_UNIT_LAMA" -max-domain || true)"
+RZ_MAX_UNIT="$(rz_normalisasi_domain "$RZ_MAX_UNIT")"
+RZ_MAX_PRIVKEY="$(rz_svc_flag_file "$RZ_SLOWDNS_UNIT_LAMA" -max-privkey-file || true)"
+RZ_MAX_UPSTREAM="$(rz_svc_flag_file "$RZ_SLOWDNS_UNIT_LAMA" -max-upstream || true)"
+case "$RZ_MAX_PRIVKEY" in
+    *.key) RZ_MAX_PUBKEY="${RZ_MAX_PRIVKEY%.key}.pub" ;;
+    "") RZ_MAX_PUBKEY="" ;;
+    *) RZ_MAX_PUBKEY="${RZ_MAX_PRIVKEY}.pub" ;;
+esac
+if [ -n "$RZ_MAX_UNIT" ] && rz_domain_valid "$RZ_MAX_UNIT" \
+    && [ -n "$RZ_MAX_PRIVKEY" ] && [ -n "$RZ_MAX_UPSTREAM" ] \
+    && [ -n "$RZ_MAX_PUBKEY" ] && [ -s "$RZ_MAX_PUBKEY" ] \
+    && timeout 15 systemctl is-active --quiet slowdns-1ftunnel 2>/dev/null; then
+    RZ_MAX_LAMA="$RZ_MAX_UNIT"
+    MAX_DOMAIN="$RZ_MAX_UNIT"
+    mkdir -p /etc/xray
+    printf '%s\n' "$RZ_MAX_LAMA" > /etc/xray/slowdns-max-domain
+    ok "MaxDNS terverifikasi: ${RZ_MAX_LAMA} -> ${RZ_MAX_UPSTREAM}, max.pub ada, state ditulis."
+else
+    peringatan "MaxDNS belum aktif (flag -max-* di unit=${RZ_MAX_UNIT:-tidak ada}, max.pub belum terbukti) — tidak diklaim di ringkasan."
+    catat_gagal_opsional "SlowDNS MaxDNS (Shadowsocks mode max)" "Jalankan install-slowdns-1ftunnel ulang dari repo terbaru (domain ${MAX_DOMAIN}); output MaxDNS jangan dipakai sebelum flag -max-domain/-max-privkey-file/-max-upstream + max.pub terbukti di unit."
+    RZ_MAX_LAMA=""
+fi
+unset RZ_MAX_UNIT RZ_MAX_PRIVKEY RZ_MAX_UPSTREAM RZ_MAX_PUBKEY
 if ! timeout 15 systemctl is-active --quiet hysteria2 2>/dev/null; then
     catat_gagal_opsional "Hysteria2" "Jalankan ulang setup.sh; cek: systemctl status hysteria2 --no-pager"
 elif ! rz_udp_listen "${RZ_HY_LISTEN:-443}"; then
@@ -4981,7 +5026,7 @@ fi
 # tapi instalasi inti tetap selesai.
 if ! NS_BELUM="$(rz_cek_ns_akhir "$DOMAIN" "$DOMAIN_DNSTT" \
         "$SLOWDNS_DOMAIN" "$RZ_X1FT_DOMAIN" "$RZ_NS1FT_DOMAIN" \
-        "${SURYA_DOMAIN:-}")"; then
+        "${SURYA_DOMAIN:-}" "${MAX_DOMAIN:-}")"; then
     peringatan "Record NS belum menunjuk ke ${DOMAIN}:"
     printf '%s\n' "$NS_BELUM" | sed 's/^/  - /' >&2
     catat_gagal_opsional "Record NS SlowDNS/DNSTT" "Buat record NS untuk nama di atas menunjuk ${DOMAIN} di panel DNS, tunggu propagasi, lalu tes connect SlowDNS dari HP."
@@ -5030,6 +5075,9 @@ echo -e "  1FTunnel Xray : ${BIRU}${RZ_X1FT_DOMAIN}${RESET}  (buat record NS ke 
 echo -e "  1FTunnel SSH  : ${BIRU}${RZ_NS1FT_DOMAIN}${RESET}  (buat record NS ke VPS ini)"
 if [ -n "${RZ_SURYA_LAMA:-}" ]; then
     echo -e "  Domain Surya  : ${BIRU}${RZ_SURYA_LAMA}${RESET}  (nameserver lama dipertahankan)"
+fi
+if [ -n "${RZ_MAX_LAMA:-}" ]; then
+    echo -e "  Domain MaxDNS : ${BIRU}${RZ_MAX_LAMA}${RESET}  (buat record NS ke VPS ini; Shadowsocks SlowDNS)"
 fi
 echo -e "  Kota / ISP    : $(cat /etc/xray/city 2>/dev/null || echo Tidak diketahui) / $(cat /etc/xray/isp 2>/dev/null || echo Tidak diketahui)"
 if [ -n "${RZ_BACKUP_REINSTALL:-}" ]; then

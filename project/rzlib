@@ -366,6 +366,82 @@ rz_slowdns_surya_domain() {
     printf '%s' "$d"
 }
 
+# Domain MaxDNS (Shadowsocks SlowDNS mode max), dari -max-domain
+# unit front. Kosong bila belum diatur — TANPA fallback turunan
+# ns-max.<domain> (domain turunan saja bukan bukti rantai jalan).
+rz_slowdns_max_domain() { _rz_svc_flag -max-domain; }
+
+# _rz_ss_client_aes128_ok <password> — 0 bila akun Shadowsocks
+# <password> terdaftar di inbound ss-ws dengan method aes-128-gcm
+# persis (method lain = link MaxDNS tidak akan connect).
+_rz_ss_client_aes128_ok() {
+    [ -n "$1" ] || return 1
+    RZ_SS_PASS="$1" python3 - <<'RZPYEOF'
+import json, os, sys
+cfg = os.environ.get("RZ_XRAY_CONFIG", "/etc/xray/config.json")
+try:
+    text = open(cfg).read()
+except OSError:
+    sys.exit(1)
+stripped = "\n".join(
+    ln for ln in text.replace("// __RZ_CLIENTS__", "").splitlines()
+    if not ln.strip().startswith("//"))
+try:
+    data = json.loads(stripped)
+except ValueError:
+    sys.exit(1)
+for ib in data.get("inbounds", []):
+    if not isinstance(ib, dict) or ib.get("tag") != "ss-ws":
+        continue
+    for cl in (ib.get("settings") or {}).get("clients") or []:
+        if isinstance(cl, dict) and cl.get("password") == os.environ["RZ_SS_PASS"] and cl.get("method") == "aes-128-gcm":
+            sys.exit(0)
+sys.exit(1)
+RZPYEOF
+}
+
+# _rz_urlencode <teks> — persen-encode karakter di luar
+# [A-Za-z0-9._~-] (password SS bawaan alfanumerik, akun lama bisa
+# saja memuat karakter yang merusak query link).
+_rz_urlencode() {
+    local s="$1" i c
+    for ((i = 0; i < ${#s}; i++)); do
+        c="${s:i:1}"
+        case "$c" in
+            [A-Za-z0-9._~-]) printf '%s' "$c" ;;
+            *) printf '%%%02X' "'$c" ;;
+        esac
+    done
+}
+
+# rz_maxdns_ss_link <password> <domain-utama> — gerbang jujur +
+# link MaxDNS Shadowsocks (format terbukti connect live noob
+# 29 Des 2026). Cetak link HANYA bila rantai lengkap: flag
+# -max-domain + -max-privkey-file + -max-upstream ada di unit
+# front, max.pub pasangan privkey itu ada dan 64 hex, domain
+# utama ada, dan akun SS terdaftar di ss-ws method aes-128-gcm.
+# Selain itu diam, return 1 — jangan janjikan jalur mati.
+rz_maxdns_ss_link() {
+    local pass="$1" domain="$2" max_domain privkey pubkey_file pubkey
+    [ -n "$pass" ] && [ -n "$domain" ] || return 1
+    max_domain="$(rz_slowdns_max_domain)"
+    [ -n "$max_domain" ] || return 1
+    privkey="$(_rz_svc_flag -max-privkey-file)"
+    [ -n "$privkey" ] || return 1
+    [ -n "$(_rz_svc_flag -max-upstream)" ] || return 1
+    case "$privkey" in
+        *.key) pubkey_file="${privkey%.key}.pub" ;;
+        *) pubkey_file="${privkey}.pub" ;;
+    esac
+    [ -s "$pubkey_file" ] || return 1
+    pubkey="$(tr -d '[:space:]' < "$pubkey_file" 2>/dev/null)"
+    [[ "$pubkey" =~ ^[0-9a-fA-F]{64}$ ]] || return 1
+    _rz_ss_client_aes128_ok "$pass" || return 1
+    printf 'maxdns://%s@%s:53?domain=%s&mode=max&resolver=auto&proto=shadowsocks&password=%s&method=aes-128-gcm&addr=%s&port=443&sni=%s&path=%%2Fss-ws&net=ws&tls=1#maxss' \
+        "$pubkey" "$domain" "$max_domain" "$(_rz_urlencode "$pass")" \
+        "$domain" "$domain"
+}
+
 # Semua service ROODYZAIN (satu skema BadVPN: badvpn-<port>).
 RZ_ALL_SERVICES="xray haproxy nginx ssh dropbear ws-stunnel sslh slowdns-1ftunnel slowdns-hc-loopback slowdns-surya-loopback hysteria2 udp-custom openvpn-server@server fail2ban cron badvpn-7100 badvpn-7200 badvpn-7300 badvpn-7400 badvpn-7500 badvpn-7600"
 
@@ -1512,6 +1588,20 @@ rz_dnstt_deemxray_link() {
 rz_show_slowdns() {
     local proto="$1" user="$2" cred="$3"
     local tag hc_domain x1ft_domain surya_domain dnstt_domain hc_key ft_key surya_key addr link_addr slowdns_ok=0
+    # Shadowsocks: hanya MaxDNS (mode max), gerbang rantai lengkap
+    # rz_maxdns_ss_link — protokol lain tidak berubah.
+    if [ "$proto" = "shadowsocks" ]; then
+        local max_link max_domain
+        max_link="$(rz_maxdns_ss_link "$cred" "$(rz_domain)")" || return 0
+        [ -n "$max_link" ] || return 0
+        max_domain="$(rz_slowdns_max_domain)"
+        rz_divider
+        rz_section "MAXDNS (SLOWDNS SHADOWSOCKS)"
+        rz_kv "  Nameserver  : " "$max_domain"
+        rz_kv "  Mode        : " "max"
+        rz_kv "  SS MAXDNS   : " "$max_link"
+        return 0
+    fi
     case "$proto" in
         vless) tag="vless-slowdns" ;;
         vmess) tag="vmess-slowdns" ;;
@@ -1683,6 +1773,18 @@ rz_ssh_slowdns_block() {
 rz_tg_slowdns() {
     local proto="$1" user="$2" cred="$3"
     local B="$RZ_TG_BORDER" pname tag hc_domain x1ft_domain surya_domain dnstt_domain hc_key ft_key surya_key addr link_addr slowdns_ok=0
+    # Shadowsocks: hanya MaxDNS, gerbang sama seperti terminal.
+    if [ "$proto" = "shadowsocks" ]; then
+        local max_link max_domain
+        max_link="$(rz_maxdns_ss_link "$cred" "$(rz_domain)")" || return 0
+        [ -n "$max_link" ] || return 0
+        max_domain="$(rz_slowdns_max_domain)"
+        printf '%s\n MAXDNS (SLOWDNS SHADOWSOCKS)\n%s\n' "$B" "$B"
+        printf 'Nameserver : %s\n' "$max_domain"
+        printf 'Mode       : max\n'
+        printf '%s\n SS MAXDNS\n%s\n%s\n' "$B" "$B" "$(rz_tg_code "$max_link")"
+        return 0
+    fi
     case "$proto" in
         vless) tag="vless-slowdns"; pname="VLESS" ;;
         vmess) tag="vmess-slowdns"; pname="VMESS" ;;

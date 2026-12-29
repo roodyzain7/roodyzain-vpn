@@ -139,6 +139,7 @@ cur_hc="$(svc_flag -hc-domain)"
 cur_x1ft="$(svc_flag -xray-domain)"
 cur_dnstt="$(svc_pair_domain 5353)"
 cur_surya="$(svc_pair_domain 5302)"
+cur_max="$(svc_flag -max-domain)"
 cur_ns1ft="$(svc_ns1ft)"
 case "$cur_ns1ft" in -*) cur_ns1ft="" ;; esac
 
@@ -224,6 +225,15 @@ if [ -n "$cur_surya" ]; then
     for _a in "$new_hc" "$new_x1ft" "$new_ns1ft" "$new_dnstt"; do
         if [ "$_a" = "$cur_surya" ]; then
             echo -e "${RED}Nameserver tidak boleh sama dengan domain Surya yang ada: $cur_surya (forward 5302).${RESET}"
+            exit 1
+        fi
+    done
+    unset _a
+fi
+if [ -n "$cur_max" ]; then
+    for _a in "$new_hc" "$new_x1ft" "$new_ns1ft" "$new_dnstt"; do
+        if [ "$_a" = "$cur_max" ]; then
+            echo -e "${RED}Nameserver tidak boleh sama dengan domain MaxDNS yang ada: $cur_max (-max-domain).${RESET}"
             exit 1
         fi
     done
