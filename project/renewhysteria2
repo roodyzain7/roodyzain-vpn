@@ -39,6 +39,13 @@ hy2_db_add() {
     mv "$tmp" "$HY2_DB"
     printf '### %s %s %s\n' "$user" "$exp" "$pass" >> "$HY2_DB"
     chmod 600 "$HY2_DB" 2>/dev/null || true
+    # Renew = reguler: epoch trial lama dibuang.
+    if [ -f "$HY2_TRIAL_DB" ] && grep -qs "^### ${user} " "$HY2_TRIAL_DB"; then
+        tmp="$(mktemp "${HY2_TRIAL_DB}.tmp.XXXXXX")"
+        grep -v "^### ${user} " "$HY2_TRIAL_DB" > "$tmp" 2>/dev/null || true
+        chmod 600 "$tmp" 2>/dev/null || true
+        mv "$tmp" "$HY2_TRIAL_DB"
+    fi
 }
 
 # hy2_db_del <user> — hapus dari DB utama DAN trial.

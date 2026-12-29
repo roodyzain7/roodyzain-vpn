@@ -241,10 +241,15 @@ rz_slowdns_ip() {
 # memuat koma/= dan token berikutnya flag lain). Kosong bila absen.
 _rz_svc_flag() {
     [ -f "$RZ_SLOWDNS_1FT_SERVICE" ] || return 0
-    awk -v flag="$1" '/^ExecStart=/ { for (i=1;i<=NF;i++) {
-        if ($i==flag) { print $(i+1); exit }
-        if (index($i, flag "=") == 1) { print substr($i, length(flag) + 2); exit }
-    } }' "$RZ_SLOWDNS_1FT_SERVICE" 2>/dev/null
+    awk -v flag="$1" '/^ExecStart=/ {
+        line=$0
+        while (line ~ /\\$/) { sub(/\\$/, "", line); if ((getline nxt) <= 0) break; line=line " " nxt }
+        $0=line
+        for (i=1;i<=NF;i++) {
+            if ($i==flag) { print $(i+1); exit }
+            if (index($i, flag "=") == 1) { print substr($i, length(flag) + 2); exit }
+        }
+    }' "$RZ_SLOWDNS_1FT_SERVICE" 2>/dev/null
 }
 
 # _rz_svc_pair_domain <port-forward> — domain pasangan
@@ -254,7 +259,10 @@ _rz_svc_flag() {
 # sebaliknya (audit silang 26 Des 2026).
 _rz_svc_pair_domain() {
     [ -f "$RZ_SLOWDNS_1FT_SERVICE" ] || return 0
-    awk -v port="$1" '/^ExecStart=/ { dom=""; found=""
+    awk -v port="$1" '/^ExecStart=/ {
+        line=$0
+        while (line ~ /\\$/) { sub(/\\$/, "", line); if ((getline nxt) <= 0) break; line=line " " nxt }
+        $0=line; dom=""; found=""
         for (i=1;i<=NF;i++) {
             tok=$i
             if (tok=="-dnstt-domain") { dom=$(i+1); i++ }
@@ -903,6 +911,15 @@ _rz_db_add_inner() {
     mv "$tmp" "$db"
     echo "### $user $exp $id" >> "$db"
     rz_db_aman "$db"
+    # Akun reguler (buat/renew) tidak boleh dibunuh epoch trial
+    # lama user yang sama.
+    local trial; trial="$(rz_trial_file "$proto")"
+    if [ -f "$trial" ] && grep -qs "^### ${user} " "$trial"; then
+        tmp="$(mktemp "${trial}.tmp.XXXXXX")"
+        grep -v "^### ${user} " "$trial" > "$tmp" 2>/dev/null || true
+        chmod 600 "$tmp" 2>/dev/null || true
+        mv "$tmp" "$trial"
+    fi
 }
 
 # rz_trial_add <proto> <user> <epoch> <id>
@@ -984,6 +1001,15 @@ _rz_db_set_exp_inner() {
     chmod 600 "$tmp" 2>/dev/null || true
     awk -v u="$user" -v e="$exp" '$1 == "###" && $2 == u { $3 = e } { print }' "$db" > "$tmp" \
         && mv "$tmp" "$db" || { rm -f "$tmp"; return 1; }
+    # Renew = akun reguler: epoch trial lama wajib dibuang,
+    # kalau tidak exp membunuh akun yang baru diperpanjang.
+    local trial; trial="$(rz_trial_file "$proto")"
+    if [ -f "$trial" ] && grep -qs "^### ${user} " "$trial"; then
+        tmp="$(mktemp "${trial}.tmp.XXXXXX")"
+        chmod 600 "$tmp" 2>/dev/null || true
+        awk -v u="$user" '!($1 == "###" && $2 == u) { print }' "$trial" > "$tmp" \
+            && mv "$tmp" "$trial" || { rm -f "$tmp"; return 1; }
+    fi
 }
 
 # rz_user_exists <proto> <user> — return 0 bila ada di DB utama atau trial.

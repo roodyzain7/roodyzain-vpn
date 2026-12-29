@@ -101,6 +101,8 @@ SURYA_BIN="${RZ_SURYA_BIN:-/root/slowdns-surya/slowdns}"
 SURYA_DIR="${RZ_SURYA_DIR:-/root/slowdns-surya}"
 SURYA_DOMAIN_FILE="${RZ_SURYA_DOMAIN_FILE:-/etc/xray/slowdns-surya-domain}"
 MAX_DOMAIN_FILE="${RZ_MAX_DOMAIN_FILE:-/etc/xray/slowdns-max-domain}"
+X1FT_DOMAIN_FILE="${RZ_X1FT_DOMAIN_FILE:-/etc/xray/slowdns-x1ft-domain}"
+NS1FT_DOMAIN_FILE="${RZ_NS1FT_DOMAIN_FILE:-/etc/xray/slowdns-ns1ft-domain}"
 SYSTEMD_DIR="${RZ_SYSTEMD_DIR:-/etc/systemd/system}"
 DROPBEAR_DEFAULT="${RZ_DROPBEAR_DEFAULT:-/etc/default/dropbear}"
 SSLH_DEFAULT="${RZ_SSLH_DEFAULT:-/etc/default/sslh}"
@@ -284,10 +286,41 @@ norm_domain() { echo "$1" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]'; }
 # reinstall — nameserver/pubkey lama tidak berubah diam-diam.
 _rz_unit_flag_lama() {
     [ -f "$SYSTEMD_DIR/slowdns-1ftunnel.service" ] || return 0
-    awk -v flag="$1" '/^ExecStart=/ { for (i=1;i<=NF;i++) {
-        if ($i==flag) { print $(i+1); exit }
-        if (index($i, flag "=") == 1) { print substr($i, length(flag) + 2); exit }
-    } }' "$SYSTEMD_DIR/slowdns-1ftunnel.service" 2>/dev/null
+    awk -v flag="$1" '/^ExecStart=/ {
+        line=$0
+        while (line ~ /\\$/) {
+            sub(/\\$/, "", line)
+            if ((getline nxt) <= 0) break
+            line=line " " nxt
+        }
+        $0=line
+        for (i=1;i<=NF;i++) {
+            if ($i==flag) { print $(i+1); exit }
+            if (index($i, flag "=") == 1) { print substr($i, length(flag) + 2); exit }
+        }
+    }' "$SYSTEMD_DIR/slowdns-1ftunnel.service" 2>/dev/null
+}
+
+# _rz_unit_ns1ft_lama — positional ns1ft terakhir sebelum
+# 127.0.0.1:2222 di ExecStart (bukan nilai flag).
+_rz_unit_ns1ft_lama() {
+    [ -f "$SYSTEMD_DIR/slowdns-1ftunnel.service" ] || return 0
+    awk '/^ExecStart=/ {
+        line=$0
+        while (line ~ /\\$/) {
+            sub(/\\$/, "", line)
+            if ((getline nxt) <= 0) break
+            line=line " " nxt
+        }
+        $0=line; hasil=""
+        for (i=2;i<=NF;i++) {
+            if ($i == "127.0.0.1:2222" && $(i-1) !~ /^-/ \
+                && $(i-2) !~ /^-(hc-domain|xray-domain|dnstt-domain|dnstt-forward|hc-upstream|hc-forward)$/) {
+                hasil=$(i-1)
+            }
+        }
+        print hasil
+    }' "$SYSTEMD_DIR/slowdns-1ftunnel.service" 2>/dev/null
 }
 
 # Turunkan domain ber-prefix dari domain utama, logika strip (live 182):
@@ -744,8 +777,28 @@ if ! [[ "$MAX_UPSTREAM" =~ ^[a-z0-9.-]+:[0-9]{1,5}$ ]]; then
     exit 1
 fi
 
-X1FT_DOMAIN="$(derive_prefixed x1ft "$DOMAIN")"
-NS1FT_DOMAIN="$(derive_prefixed ns1ft "$DOMAIN")"
+# x1ft/ns1ft efektif: env setup.sh > unit lama > file state >
+# turunan. Custom Edit Nameserver tidak boleh hilang saat
+# installer mandiri; turunan domain lama yang ditinggalkan
+# (ganti domain utama) tidak dipertahankan.
+_rz_1ft_efektif() { # <prefix> <env> <unit> <file>
+    local _turunan _lama _domain_lama
+    _turunan="$(derive_prefixed "$1" "$DOMAIN")"
+    _lama="$(norm_domain "$2")"
+    [ -z "$_lama" ] && _lama="$(norm_domain "$3")"
+    [ -z "$_lama" ] && _lama="$(norm_domain "$(head -n 1 "$4" 2>/dev/null)")"
+    _domain_lama="$(norm_domain "$(head -n 1 "$XRAY_DOMAIN_FILE" 2>/dev/null)")"
+    if [ -n "$_lama" ] && valid_domain "$_lama" \
+        && { [ -z "$_domain_lama" ] \
+             || [ "$_lama" != "$(derive_prefixed "$1" "$_domain_lama")" ] \
+             || [ "$_domain_lama" = "$DOMAIN" ]; }; then
+        printf '%s' "$_lama"
+    else
+        printf '%s' "$_turunan"
+    fi
+}
+X1FT_DOMAIN="$(_rz_1ft_efektif x1ft "${RZ_X1FT_DOMAIN:-}" "$(_rz_unit_flag_lama -xray-domain)" "$X1FT_DOMAIN_FILE")"
+NS1FT_DOMAIN="$(_rz_1ft_efektif ns1ft "${RZ_NS1FT_DOMAIN:-}" "$(_rz_unit_ns1ft_lama)" "$NS1FT_DOMAIN_FILE")"
 # Keempat nameserver + domain utama wajib BEDA (audit 26 Des 2026):
 # setup.sh sudah mengecek, installer mandiri belum — HC=DNSTT dsb
 # membuat routing binary gabungan ambigu, verifikasi listen tetap
@@ -1650,6 +1703,13 @@ if [ "$SURYA_AKTIF" = "1" ] && [ "$SURYA_UNIT_ADA" = "1" ]; then
         exit 1
     }
 fi
+for _f1ft in "$X1FT_DOMAIN_FILE:$X1FT_DOMAIN" "$NS1FT_DOMAIN_FILE:$NS1FT_DOMAIN"; do
+    printf '%s\n' "${_f1ft#*:}" > "${_f1ft%%:*}" 2>/dev/null || {
+        echo -e "${RED}GAGAL menyimpan nameserver 1FTunnel ke ${_f1ft%%:*} — output akun bisa menampilkan nameserver lama.${RESET}"
+        exit 1
+    }
+done
+unset _f1ft
 mkdir -p "$(dirname "$MAX_DOMAIN_FILE")" 2>/dev/null || true
 printf '%s\n' "$MAX_DOMAIN" > "$MAX_DOMAIN_FILE" 2>/dev/null || {
     echo -e "${RED}GAGAL menyimpan domain MaxDNS ke $MAX_DOMAIN_FILE — output akun bisa menampilkan nameserver lama.${RESET}"

@@ -2801,7 +2801,13 @@ unset SELISIH_NONXRAY
 # reinstall tanpa akun Xray tampil SELESAI penuh padahal domain2/
 # WARP mati. Catat selalu bila tandanya ada.
 if [ -s /etc/xray/domain2 ]; then
-    catat_gagal_opsional "Domain kedua belum aktif lagi" "Pasang ulang domain kedua lewat Features [19] sesudah instalasi (file /etc/xray/domain2 dipertahankan)."
+    _RZ_D2="$(rz_normalisasi_domain "$(head -n 1 /etc/xray/domain2 2>/dev/null || true)")"
+    # Cert lama yang SAN-nya sudah memuat domain2 = domain kedua
+    # memang aktif (HAProxy tanpa SNI), jangan catat basi.
+    if [ -z "$_RZ_D2" ] || ! openssl x509 -in /etc/haproxy/roodyzain.pem -noout -checkhost "$_RZ_D2" 2>/dev/null | grep -q "does match certificate"; then
+        catat_gagal_opsional "Domain kedua belum aktif lagi" "Pasang ulang domain kedua lewat Features [19] sesudah instalasi (file /etc/xray/domain2 dipertahankan)."
+    fi
+    unset _RZ_D2
 fi
 if [ -f /etc/xray/config.json ] && grep -qi 'warp' /etc/xray/config.json 2>/dev/null; then
     catat_gagal_opsional "WARP belum aktif lagi" "Pasang ulang WARP lewat Features [18] sesudah instalasi bila masih dipakai."
@@ -3489,6 +3495,15 @@ unset _web
 timeout 120 systemctl stop haproxy nginx 2>/dev/null || true
 
 LEWATI_TERBIT=false
+# Domain2 yang dipertahankan wajib ikut SAN cert yang diterbitkan:
+# dulu cert diterbitkan hanya domain utama, lalu cek SAN domain2
+# di bawah gagal + backup dipulihkan + setup diulang = loop
+# selamanya. Domain2 valid != domain utama -> -d keduanya.
+RZ_DOMAIN2_CERT="$(rz_normalisasi_domain "$(head -n 1 /etc/xray/domain2 2>/dev/null || true)")"
+rz_domain_valid "$RZ_DOMAIN2_CERT" || RZ_DOMAIN2_CERT=""
+[ "$RZ_DOMAIN2_CERT" = "$DOMAIN" ] && RZ_DOMAIN2_CERT=""
+RZ_CERT_ARGS=(-d "$DOMAIN")
+[ -n "$RZ_DOMAIN2_CERT" ] && RZ_CERT_ARGS+=(-d "$RZ_DOMAIN2_CERT")
 if [ -f /etc/haproxy/roodyzain.pem ]; then
     # Sertifikat lama masih berlaku >= 1 hari: jangan terbitkan ulang.
     # (acme.sh --issue mengembalikan kode 1 dalam kondisi ini, dan itu
@@ -3499,7 +3514,9 @@ if [ -f /etc/haproxy/roodyzain.pem ]; then
     # -checkhost selalu exit 0 walau tidak cocok -> parse outputnya.
     if openssl x509 -in /etc/haproxy/roodyzain.pem -noout -checkend 86400 2>/dev/null \
         && openssl x509 -in /etc/haproxy/roodyzain.pem -noout \
-            -checkhost "$DOMAIN" 2>/dev/null | grep -q "does match certificate"; then
+            -checkhost "$DOMAIN" 2>/dev/null | grep -q "does match certificate" \
+        && { [ -z "$RZ_DOMAIN2_CERT" ] || openssl x509 -in /etc/haproxy/roodyzain.pem -noout \
+            -checkhost "$RZ_DOMAIN2_CERT" 2>/dev/null | grep -q "does match certificate"; }; then
         LEWATI_TERBIT=true
         info "Sertifikat lama masih berlaku untuk ${DOMAIN} — penerbitan dilewati."
     fi
@@ -3509,7 +3526,7 @@ if [ "$LEWATI_TERBIT" = false ]; then
     info "Menerbitkan sertifikat (mode standalone, ECC)..."
     # timeout membunuh acme.sh bisa melewatkan post-hook — nyalakan lagi
     # HAProxy+Nginx sebelum gagal agar TLS pembeli tidak tertinggal mati.
-    if ! timeout 300 /root/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --server letsencrypt --force --pre-hook "timeout 120 systemctl stop haproxy nginx" --post-hook "timeout 120 systemctl start haproxy nginx"; then
+    if ! timeout 300 /root/.acme.sh/acme.sh --issue "${RZ_CERT_ARGS[@]}" --standalone --keylength ec-256 --server letsencrypt --force --pre-hook "timeout 120 systemctl stop haproxy nginx" --post-hook "timeout 120 systemctl start haproxy nginx"; then
         # Cadangan ZeroSSL otomatis (23 Des 2026): Let's Encrypt kena
         # rate limit 5 sertifikat/domain sama/7 hari bikin instalasi
         # panel noob gagal total padahal DNS/port benar. Pola sama
@@ -3525,7 +3542,7 @@ if [ "$LEWATI_TERBIT" = false ]; then
         printf '%s\n' "$ACME_EMAIL" > /etc/xray/acme-email
         chmod 600 /etc/xray/acme-email
         timeout 120 /root/.acme.sh/acme.sh --register-account -m "$ACME_EMAIL" --server zerossl >/dev/null 2>&1 || true
-        timeout 300 /root/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --server zerossl --force --pre-hook "timeout 120 systemctl stop haproxy nginx" --post-hook "timeout 120 systemctl start haproxy nginx" \
+        timeout 300 /root/.acme.sh/acme.sh --issue "${RZ_CERT_ARGS[@]}" --standalone --keylength ec-256 --server zerossl --force --pre-hook "timeout 120 systemctl stop haproxy nginx" --post-hook "timeout 120 systemctl start haproxy nginx" \
             || { timeout 120 systemctl start haproxy nginx 2>/dev/null || true; gagal "Gagal menerbitkan sertifikat untuk ${DOMAIN} (Let's Encrypt dan ZeroSSL sama-sama gagal). Periksa: (1) domain sudah mengarah ke IP VPS ini, (2) port 80 tidak dipakai service lain, (3) firewall VPS membuka port 80."; }
         ok "Sertifikat diterbitkan lewat ZeroSSL (cadangan)."
     fi
@@ -3580,7 +3597,9 @@ else
         && openssl x509 -in /etc/haproxy/roodyzain.pem -noout \
             -checkend 86400 >/dev/null 2>&1 \
         && openssl x509 -in /etc/haproxy/roodyzain.pem -noout \
-            -checkhost "$DOMAIN" 2>/dev/null | grep -q "does match certificate"; then
+            -checkhost "$DOMAIN" 2>/dev/null | grep -q "does match certificate" \
+        && { [ -z "$RZ_DOMAIN2_CERT" ] || openssl x509 -in /etc/haproxy/roodyzain.pem -noout \
+            -checkhost "$RZ_DOMAIN2_CERT" 2>/dev/null | grep -q "does match certificate"; }; then
         peringatan "acme.sh tidak mengenal sertifikat lama — pem lama tetap dipakai, renew otomatis belum tentu jalan."
         catat_gagal_opsional "Renew otomatis sertifikat" "Jalankan ulang setup.sh sesudah sertifikat lama kedaluwarsa, atau terbitkan ulang lewat menu ganti domain."
     else
@@ -4942,6 +4961,10 @@ case "${RZ_HC_FORWARD:-}" in
             catat_gagal_opsional "SlowDNS HC (loopback 127.0.0.1:5301)" "Forward HC :5301 ada di unit front tapi loopback tidak active/tidak listen 5301. Cek: systemctl status slowdns-hc-loopback --no-pager ; ss -ulnp | grep 5301 — output HC jangan dipakai sebelum itu."
         fi
         ;;
+    *)
+        # Forward HC absen/salah port dulu lolos tanpa catatan.
+        catat_gagal_opsional "SlowDNS HC (loopback 127.0.0.1:5301)" "Forward HC di unit front tidak menunjuk 127.0.0.1:5301 (terbaca: ${RZ_HC_FORWARD:-tidak ada}). Jalankan install-slowdns-1ftunnel ulang; output HC jangan dipakai sebelum itu."
+        ;;
 esac
 unset RZ_HC_FORWARD
 # Surya sekarang bagian wajib fresh install (dibundel): pasangan
@@ -5025,6 +5048,25 @@ if [ -x /usr/bin/badvpn-udpgw ]; then
         fi
     done
 fi
+# DNSTT wajib listen UDP 5353 eksplisit (bukan hanya grep log
+# installer): inbound hilang = catatan, bukan sukses palsu.
+if [ "${RZ_XRAY_CUSTOM_OK:-1}" = "1" ] && ! rz_udp_listen 5353; then
+    catat_gagal_opsional "DNSTT DeemXray (forward 127.0.0.1:5353)" "UDP 5353 tidak listen/tidak terverifikasi. Cek inbound vless-dnstt + binary Xray mendukung transport dnstt, lalu jalankan install-slowdns-1ftunnel ulang."
+fi
+# Service opsional/loopback active tapi tidak enabled = mati
+# sesudah reboot, ringkasan tidak boleh lengkap.
+for _svc_en in slowdns-1ftunnel slowdns-hc-loopback slowdns-surya-loopback sslh hysteria2 udp-custom cron fail2ban; do
+    if [ -f "/etc/systemd/system/${_svc_en}.service" ] \
+        || [ -f "/lib/systemd/system/${_svc_en}.service" ] \
+        || [ -f "/usr/lib/systemd/system/${_svc_en}.service" ]; then
+        _en="$(timeout 15 systemctl is-enabled "$_svc_en" 2>/dev/null || true)"
+        case "$_en" in
+            enabled|enabled-runtime|static|indirect|generated|alias) ;;
+            *) catat_gagal_opsional "${_svc_en} tidak enabled" "Service ${_svc_en} active sekarang tapi is-enabled=${_en:-tidak dikenal} (mati sesudah reboot). Jalankan: systemctl enable ${_svc_en} — lalu cek lagi." ;;
+        esac
+    fi
+done
+unset _svc_en _en
 # Record NS nameserver efektif (HC/DNSTT/x1ft/ns1ft custom +
 # Surya) dicek di akhir jadi catatan (audit
 # terminal): SlowDNS tidak akan connect tanpa NS yang benar,
