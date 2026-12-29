@@ -8,7 +8,10 @@
 # 5353 ada di unit: inbound vless-dnstt hilang/domain tidak sama
 # = OFF, disisipkan/disinkronkan permanen bila binary Xray lolos
 # `xray run -test`), dan UDP HC
-# (udp-custom, hanya bila binary/unitnya ada). Bila semuanya ON, tidak
+# (udp-custom, hanya bila binary/unitnya ada), dan MaxDNS
+# Shadowsocks (hanya bila flag -max-domain ada di unit front:
+# flag -max-* lengkap + max.pub 64 hex wajib, selain itu OFF).
+# Bila semuanya ON, tidak
 # melakukan apa-apa. Bila ada yang OFF, restart HANYA service yang
 # OFF itu lalu cek ulang. Satu-satunya config yang dibuat: config
 # bawaan udp-custom bila hilang (tanpa itu service restart loop
@@ -697,6 +700,52 @@ _repair_dnstt_deemxray() {
 
 # --- Mode --auto: notifikasi Telegram anti-spam ---
 # Kirim SATU notifikasi bila ada perubahan dibanding kejadian terakhir
+
+# MaxDNS Shadowsocks mati senyap: flag -max-domain ada di unit
+# front tapi rantai putus (flag -max-privkey-file/-max-upstream
+# hilang, max.pub hilang/bukan 64 hex, atau front tidak ON).
+# Server tanpa -max-domain tidak dilaporkan OFF (instalasi lama).
+_maxdns_chain_ok() {
+    local privkey pubkey_file pubkey
+    type _rz_svc_flag >/dev/null 2>&1 || return 1
+    [ -n "$(_rz_svc_flag -max-domain)" ] || return 1
+    privkey="$(_rz_svc_flag -max-privkey-file)"
+    [ -n "$privkey" ] || return 1
+    [ -n "$(_rz_svc_flag -max-upstream)" ] || return 1
+    case "$privkey" in
+        *.key) pubkey_file="${privkey%.key}.pub" ;;
+        *) pubkey_file="${privkey}.pub" ;;
+    esac
+    [ -s "$pubkey_file" ] || return 1
+    pubkey="$(tr -d '[:space:]' < "$pubkey_file" 2>/dev/null)"
+    [[ "$pubkey" =~ ^[0-9a-fA-F]{64}$ ]]
+}
+
+# Perbaikan MaxDNS: jalankan installer SlowDNS (preserve domain/
+# keypair custom, buat keypair bila hilang, tulis flag -max-*),
+# lalu verifikasi rantai + front ON. Mode --auto tidak memasang
+# apa pun diam-diam dari cron: cukup laporkan gagal + notifikasi.
+_repair_maxdns() {
+    [ "${MAXDNS_BAD:-0}" -eq 1 ] || return 0
+    if _maxdns_chain_ok && _slowdns_on; then
+        _report_line "MaxDNS Shadowsocks" "FIXED (ON)" "$GREEN"
+        FIXED=$((FIXED + 1)); FIXED_LIST="$FIXED_LIST maxdns"
+        return 0
+    fi
+    if [ "${AUTO_MODE:-0}" -eq 1 ]; then
+        _report_line "MaxDNS Shadowsocks" "MASIH GAGAL (rantai -max-*/max.pub putus — jalankan fix interaktif / install-slowdns-1ftunnel)" "$RED"
+        FAILED=$((FAILED + 1)); FAILED_LIST="$FAILED_LIST maxdns"
+        return 0
+    fi
+    if _slowdns_run_installer && _maxdns_chain_ok && _slowdns_on; then
+        _report_line "MaxDNS Shadowsocks" "FIXED (ON)" "$GREEN"
+        FIXED=$((FIXED + 1)); FIXED_LIST="$FIXED_LIST maxdns"
+    else
+        _report_line "MaxDNS Shadowsocks" "MASIH GAGAL (installer SlowDNS belum memulihkan rantai -max-*/max.pub)" "$RED"
+        FAILED=$((FAILED + 1)); FAILED_LIST="$FAILED_LIST maxdns"
+    fi
+}
+
 # yang sudah dinotifikasi (disimpan di $AUTOFIX_STATE: daftar service
 # yang masih gagal, satu nama per baris, terurut). Diam (tanpa notif)
 # bila tidak ada yang berhasil diperbaiki DAN daftar gagalnya sama
@@ -723,6 +772,7 @@ _autofix_notify() {
     for s in $OFF_LIST; do off_line="${off_line:+$off_line, }$s"; done
     [ "$SLOWDNS_BAD" -eq 1 ] && off_line="${off_line:+$off_line, }SLOWDNS (UDP 53)"
     [ "${DNSTT_BAD:-0}" -eq 1 ] && off_line="${off_line:+$off_line, }DNSTT DeemXray"
+    [ "${MAXDNS_BAD:-0}" -eq 1 ] && off_line="${off_line:+$off_line, }MaxDNS Shadowsocks"
     [ "${UDP_CUSTOM_BAD:-0}" -eq 1 ] && off_line="${off_line:+$off_line, }UDP HC (udp-custom)"
     msg="$(printf '%s\n      AUTO-FIX\n%s' "$B" "$B")"
     msg="${msg}
@@ -848,6 +898,22 @@ if [ -n "$DNSTT_DOMAIN_FIX" ]; then
     fi
 fi
 
+
+# MaxDNS Shadowsocks dicek terpisah dan hanya bila flag
+# -max-domain ada di unit front (server lama tanpa MaxDNS tidak
+# dilaporkan OFF). Flag ada tapi rantai -max-*/max.pub putus =
+# mati senyap, bukan ON. Perbaikannya di _repair_maxdns.
+MAXDNS_BAD=0
+if type _rz_svc_flag >/dev/null 2>&1 && [ -n "$(_rz_svc_flag -max-domain)" ]; then
+    if _maxdns_chain_ok && _slowdns_on; then
+        _report_line "MaxDNS Shadowsocks" "ON" "$GREEN"
+        ON_COUNT=$((ON_COUNT + 1))
+    else
+        _report_line "MaxDNS Shadowsocks" "OFF (flag -max-domain ada, rantai -max-privkey-file/-max-upstream/max.pub putus atau front tidak ON)" "$RED"
+        MAXDNS_BAD=1
+    fi
+fi
+
 # UDP HC dicek terpisah dan hanya bila terpasang (opsional).
 UDP_CUSTOM_BAD=0
 if _udpcustom_installed; then
@@ -865,6 +931,7 @@ OFF_COUNT=0
 for _s in $OFF_LIST; do OFF_COUNT=$((OFF_COUNT + 1)); done
 [ "$SLOWDNS_BAD" -eq 1 ] && OFF_COUNT=$((OFF_COUNT + 1))
 [ "$DNSTT_BAD" -eq 1 ] && OFF_COUNT=$((OFF_COUNT + 1))
+[ "$MAXDNS_BAD" -eq 1 ] && OFF_COUNT=$((OFF_COUNT + 1))
 [ "$UDP_CUSTOM_BAD" -eq 1 ] && OFF_COUNT=$((OFF_COUNT + 1))
 
 # Ringkasan "ON: X | OFF: Y" + daftar yang OFF (bila ada).
@@ -876,6 +943,7 @@ _print_summary_counts() {
         for _s in $OFF_LIST; do echo "  - $_s"; done
         [ "$SLOWDNS_BAD" -eq 1 ] && echo "  - SLOWDNS (UDP 53)"
         [ "$DNSTT_BAD" -eq 1 ] && echo "  - DNSTT DeemXray"
+        [ "$MAXDNS_BAD" -eq 1 ] && echo "  - MaxDNS Shadowsocks"
         [ "$UDP_CUSTOM_BAD" -eq 1 ] && echo "  - UDP HC (udp-custom)"
     fi
 }
@@ -894,7 +962,7 @@ fi
 # --- Tahap 2: semua ON -> lewati restart, tapi perbaikan config
 # (iptables Dropbear/cron renew/ws.service) tetap dijalankan di bawah.
 SEMUA_ON=0
-if [ -z "$OFF_LIST" ] && [ "$SLOWDNS_BAD" -eq 0 ] && [ "$DNSTT_BAD" -eq 0 ] && [ "$UDP_CUSTOM_BAD" -eq 0 ]; then
+if [ -z "$OFF_LIST" ] && [ "$SLOWDNS_BAD" -eq 0 ] && [ "$DNSTT_BAD" -eq 0 ] && [ "$MAXDNS_BAD" -eq 0 ] && [ "$UDP_CUSTOM_BAD" -eq 0 ]; then
     SEMUA_ON=1
 fi
 
@@ -1095,6 +1163,9 @@ fi
 # DNSTT DeemXray diperbaiki sesudah service/SLOWDNS (butuh xray
 # ON untuk restart verifikasi; sisip inbound tervalidasi dulu).
 _repair_dnstt_deemxray
+
+# MaxDNS diperbaiki terakhir (installer SlowDNS me-restart front).
+_repair_maxdns
 
 fi  # SEMUA_ON=0
 

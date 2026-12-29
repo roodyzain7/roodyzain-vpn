@@ -5,7 +5,7 @@
 # terbitkan ulang sertifikat acme.sh untuk domain baru (+ domain2
 # bila ada, SAN keduanya) -> update /etc/xray/domain -> sinkron:
 # SNI/domain di /etc/xray/config.json, nameserver SlowDNS turunan
-# domain lama (x1ft-/ns1ft-/dnstt./slow. + file domain + 
+# domain lama (x1ft-/ns1ft-/dnstt./slow./surya./ns-max. + file domain +
 # dnsttSettings), sertifikat+masquerade Hysteria2 -> restart+
 # verifikasi haproxy/xray/nginx/slowdns/hysteria2.
 # acme.sh hilang / sertifikat gagal / restart gagal = exit 1 jujur,
@@ -282,7 +282,7 @@ if [ -n "$old_domain" ] && [ "$old_domain" != "$new_domain" ]; then
     # surya.<domain> ikut (audit 26 Des 2026): dulu tidak disinkron,
     # forward Surya tetap menunjuk nameserver domain lama yang
     # ditinggalkan — Surya mati walau ringkasan bilang berhasil.
-    for pair in "dnstt.$old_domain dnstt.$new_domain" "slow.$old_domain slow.$new_domain" "surya.$old_domain surya.$new_domain"; do
+    for pair in "dnstt.$old_domain dnstt.$new_domain" "slow.$old_domain slow.$new_domain" "surya.$old_domain surya.$new_domain" "ns-max.$old_domain ns-max.$new_domain"; do
         set -- $pair
         for svcfile in "$SLOWDNS_1FT_SERVICE" "$SLOWDNS_HC_SERVICE"; do
             if [ -f "$svcfile" ] && grep -qF -- "$1" "$svcfile"; then
@@ -315,6 +315,14 @@ if [ -n "$old_domain" ] && [ "$old_domain" != "$new_domain" ]; then
         cur="$(head -n 1 "$RZ_XRAY_DIR/slowdns-surya-domain")"
         if [ "$cur" = "surya.$old_domain" ]; then
             printf '%s\n' "surya.$new_domain" > "$RZ_XRAY_DIR/slowdns-surya-domain"
+        fi
+    fi
+    # ns-max.<domain> ikut (audit MaxDNS 30 Des 2026): dulu tidak
+    # disinkron, -max-domain tetap menunjuk turunan domain lama.
+    if [ -s "$RZ_XRAY_DIR/slowdns-max-domain" ]; then
+        cur="$(head -n 1 "$RZ_XRAY_DIR/slowdns-max-domain")"
+        if [ "$cur" = "ns-max.$old_domain" ]; then
+            printf '%s\n' "ns-max.$new_domain" > "$RZ_XRAY_DIR/slowdns-max-domain"
         fi
     fi
     if [ "$slowdns_changed" = "1" ]; then

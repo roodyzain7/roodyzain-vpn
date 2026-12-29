@@ -22,9 +22,9 @@ Aturan kerja repo ini. Baca sebelum mengedit.
 - Repo hanya berisi Bash + file config teks. Biner helper (Xray core,
   udp-custom) diunduh dari proyek upstream-nya saat instalasi, dengan
   checksum bila tersedia. Jangan bundel biner hasil compile di repo.
-- Pengecualian (keputusan pemilik, 9 Des 2026): binary Xray 26.11.9
-  custom yang mendukung DNSTT (SlowDNS) dibundel di repo sebagai base64
-  dipecah 5 bagian (`fodder/xray/xray-dnstt.b64.part00`–`part04`,
+- Pengecualian (keputusan pemilik, 9 Des 2026): binary Xray custom
+  yang mendukung DNSTT (SlowDNS) dibundel di repo sebagai base64
+  dipecah 15 bagian (`fodder/xray/xray-dnstt.b64.part00`–`part14`,
   SHA-256 dicatat di setup.sh) — supaya instalasi mandiri tanpa
   bergantung ke VPS lain / ke Muse. Xray resmi TIDAK mendukung DNSTT.
   setup.sh merangkai bagian-bagian itu, memverifikasi checksum sebelum
@@ -820,6 +820,13 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   langsung dapat core custom. Isi binary tertutup/UPX, tidak bisa
   dipastikan bersih dari luar — keputusan pemilik.
 
+- Core custom 26.12.22 dibundel (30 Des 2026, perintah pemilik
+  "push semua"): bundel fodder/xray/ diganti Xray 26.12.22 buatan
+  sendiri (source resmi + transport dnstt kompatibel DeemXray,
+  SHA ee0450de..., live noob sejak 29 Des 2026) menggantikan
+  26.11.9 ac2dd379...; setup.sh RZ_XRAY_CUSTOM_SHA ikut diganti,
+  reinstall tidak men-downgrade core. Sama dengan xray-core/
+  repo noobzvpns.
 - Audit silang panel/terminal sisi TERMINAL (26 Des 2026, pemilik
   menyebut terminal eksplisit, setup.sh boleh disentuh; BELUM
   push/live): mode panel dideteksi dari penanda unit/env
