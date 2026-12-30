@@ -1512,17 +1512,17 @@ rz_xray_restart() {
 # HTTPUpgrade non-TLS, XHTTP TLS, XHTTP non-TLS.
 rz_link_vmess() {
     local user="$1" uuid="$2" domain="$3" j
-    j=$(printf '{"v":"2","ps":"%s","add":"%s","port":"443","id":"%s","aid":"0","net":"ws","path":"/vmess","type":"none","host":"%s","tls":"tls"}' "$user" "$domain" "$uuid" "$domain")
+    j=$(printf '{"v":"2","ps":"%s","add":"%s","port":"443","id":"%s","aid":"0","net":"ws","path":"/vmess","type":"none","host":"%s","tls":"tls","sni":"%s","alpn":"http/1.1"}' "$user" "$domain" "$uuid" "$domain" "$domain")
     printf 'vmess://%s\n' "$(rz_b64 "$j")"
     j=$(printf '{"v":"2","ps":"%s","add":"%s","port":"80","id":"%s","aid":"0","net":"ws","path":"/vmess","type":"none","host":"%s","tls":"none"}' "$user" "$domain" "$uuid" "$domain")
     printf 'vmess://%s\n' "$(rz_b64 "$j")"
-    j=$(printf '{"v":"2","ps":"%s","add":"%s","port":"443","id":"%s","aid":"0","net":"grpc","path":"vmess-grpc","type":"none","host":"%s","tls":"tls"}' "$user" "$domain" "$uuid" "$domain")
+    j=$(printf '{"v":"2","ps":"%s","add":"%s","port":"443","id":"%s","aid":"0","net":"grpc","path":"vmess-grpc","type":"none","host":"%s","tls":"tls","sni":"%s","alpn":"h2"}' "$user" "$domain" "$uuid" "$domain" "$domain")
     printf 'vmess://%s\n' "$(rz_b64 "$j")"
-    j=$(printf '{"v":"2","ps":"%s","add":"%s","port":"443","id":"%s","aid":"0","net":"httpupgrade","path":"/vmess-httpupgrade","type":"none","host":"%s","tls":"tls"}' "$user" "$domain" "$uuid" "$domain")
+    j=$(printf '{"v":"2","ps":"%s","add":"%s","port":"443","id":"%s","aid":"0","net":"httpupgrade","path":"/vmess-httpupgrade","type":"none","host":"%s","tls":"tls","sni":"%s","alpn":"http/1.1"}' "$user" "$domain" "$uuid" "$domain" "$domain")
     printf 'vmess://%s\n' "$(rz_b64 "$j")"
     j=$(printf '{"v":"2","ps":"%s","add":"%s","port":"80","id":"%s","aid":"0","net":"httpupgrade","path":"/vmess-httpupgrade","type":"none","host":"%s","tls":""}' "$user" "$domain" "$uuid" "$domain")
     printf 'vmess://%s\n' "$(rz_b64 "$j")"
-    j=$(printf '{"v":"2","ps":"%s","add":"%s","port":"443","id":"%s","aid":"0","net":"xhttp","path":"/vmess-xhttp","type":"none","host":"%s","tls":"tls"}' "$user" "$domain" "$uuid" "$domain")
+    j=$(printf '{"v":"2","ps":"%s","add":"%s","port":"443","id":"%s","aid":"0","net":"xhttp","path":"/vmess-xhttp","type":"none","host":"%s","tls":"tls","sni":"%s","alpn":"h2,http/1.1"}' "$user" "$domain" "$uuid" "$domain" "$domain")
     printf 'vmess://%s\n' "$(rz_b64 "$j")"
     j=$(printf '{"v":"2","ps":"%s","add":"%s","port":"80","id":"%s","aid":"0","net":"xhttp","path":"/vmess-xhttp","type":"none","host":"%s","tls":""}' "$user" "$domain" "$uuid" "$domain")
     printf 'vmess://%s\n' "$(rz_b64 "$j")"
@@ -1533,12 +1533,12 @@ rz_link_vmess() {
 # HTTPUpgrade non-TLS, XHTTP TLS, XHTTP non-TLS.
 rz_link_vless() {
     local user="$1" uuid="$2" domain="$3"
-    printf 'vless://%s@%s:443?encryption=none&security=tls&sni=%s&type=ws&host=%s&path=/vless#%s\n' "$uuid" "$domain" "$domain" "$domain" "$user"
+    printf 'vless://%s@%s:443?encryption=none&security=tls&sni=%s&alpn=http/1.1&type=ws&host=%s&path=/vless#%s\n' "$uuid" "$domain" "$domain" "$domain" "$user"
     printf 'vless://%s@%s:80?encryption=none&security=none&type=ws&host=%s&path=/vless#%s\n' "$uuid" "$domain" "$domain" "$user"
-    printf 'vless://%s@%s:443?encryption=none&security=tls&sni=%s&type=grpc&serviceName=vless-grpc&mode=gun#%s\n' "$uuid" "$domain" "$domain" "$user"
-    printf 'vless://%s@%s:443?encryption=none&security=tls&sni=%s&type=httpupgrade&path=%%2Fvless-httpupgrade#VLESS-HTTPUpgrade-%s\n' "$uuid" "$domain" "$domain" "$user"
+    printf 'vless://%s@%s:443?encryption=none&security=tls&sni=%s&alpn=h2&type=grpc&serviceName=vless-grpc&mode=gun#%s\n' "$uuid" "$domain" "$domain" "$user"
+    printf 'vless://%s@%s:443?encryption=none&security=tls&sni=%s&alpn=http/1.1&type=httpupgrade&path=%%2Fvless-httpupgrade#VLESS-HTTPUpgrade-%s\n' "$uuid" "$domain" "$domain" "$user"
     printf 'vless://%s@%s:80?encryption=none&security=none&type=httpupgrade&path=%%2Fvless-httpupgrade#VLESS-HTTPUpgrade-%s\n' "$uuid" "$domain" "$user"
-    printf 'vless://%s@%s:443?encryption=none&security=tls&sni=%s&type=xhttp&mode=auto&path=%%2Fvless-xhttp#VLESS-XHTTP-%s\n' "$uuid" "$domain" "$domain" "$user"
+    printf 'vless://%s@%s:443?encryption=none&security=tls&sni=%s&alpn=h2,http/1.1&type=xhttp&mode=auto&path=%%2Fvless-xhttp#VLESS-XHTTP-%s\n' "$uuid" "$domain" "$domain" "$user"
     printf 'vless://%s@%s:80?encryption=none&security=none&type=xhttp&mode=auto&path=%%2Fvless-xhttp#VLESS-XHTTP-%s\n' "$uuid" "$domain" "$user"
 }
 
@@ -1979,12 +1979,12 @@ rz_tg_ssh_slowdns() {
 # HTTPUpgrade non-TLS, XHTTP TLS, XHTTP non-TLS.
 rz_link_trojan() {
     local user="$1" pass="$2" domain="$3"
-    printf 'trojan://%s@%s:443?sni=%s&type=ws&host=%s&path=/trojan#%s\n' "$pass" "$domain" "$domain" "$domain" "$user"
+    printf 'trojan://%s@%s:443?sni=%s&alpn=http/1.1&type=ws&host=%s&path=/trojan#%s\n' "$pass" "$domain" "$domain" "$domain" "$user"
     printf 'trojan://%s@%s:80?security=none&type=ws&host=%s&path=/trojan#%s\n' "$pass" "$domain" "$domain" "$user"
-    printf 'trojan://%s@%s:443?sni=%s&type=grpc&serviceName=trojan-grpc&mode=gun#%s\n' "$pass" "$domain" "$domain" "$user"
-    printf 'trojan://%s@%s:443?security=tls&sni=%s&type=httpupgrade&path=%%2Ftrojan-httpupgrade#Trojan-HTTPUpgrade-%s\n' "$pass" "$domain" "$domain" "$user"
+    printf 'trojan://%s@%s:443?sni=%s&alpn=h2&type=grpc&serviceName=trojan-grpc&mode=gun#%s\n' "$pass" "$domain" "$domain" "$user"
+    printf 'trojan://%s@%s:443?security=tls&sni=%s&alpn=http/1.1&type=httpupgrade&path=%%2Ftrojan-httpupgrade#Trojan-HTTPUpgrade-%s\n' "$pass" "$domain" "$domain" "$user"
     printf 'trojan://%s@%s:80?security=none&type=httpupgrade&path=%%2Ftrojan-httpupgrade#Trojan-HTTPUpgrade-%s\n' "$pass" "$domain" "$user"
-    printf 'trojan://%s@%s:443?security=tls&sni=%s&type=xhttp&mode=auto&path=%%2Ftrojan-xhttp#Trojan-XHTTP-%s\n' "$pass" "$domain" "$domain" "$user"
+    printf 'trojan://%s@%s:443?security=tls&sni=%s&alpn=h2,http/1.1&type=xhttp&mode=auto&path=%%2Ftrojan-xhttp#Trojan-XHTTP-%s\n' "$pass" "$domain" "$domain" "$user"
     printf 'trojan://%s@%s:80?security=none&type=xhttp&mode=auto&path=%%2Ftrojan-xhttp#Trojan-XHTTP-%s\n' "$pass" "$domain" "$user"
 }
 

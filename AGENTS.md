@@ -827,6 +827,18 @@ Aturan kerja repo ini. Baca sebelum mengedit.
   26.11.9 ac2dd379...; setup.sh RZ_XRAY_CUSTOM_SHA ikut diganti,
   reinstall tidak men-downgrade core. Sama dengan xray-core/
   repo noobzvpns.
+- ROLLBACK core ke xray.bin DeemXray (30 Des 2026, perintah
+  pemilik "push semua"): core custom 26.12.22 ee0450de... di atas
+  MERUSAK custom payload DeemXray (stream payload mentah ditolak
+  bad MASK; log 182 PATCH /vless balas 101 cuma 46 byte), payload
+  connect lagi di 182 sesudah core live di-rollback ke xray.bin
+  26.11.9 ac2dd379... dari pemilik DeemXray. Bundel fodder/xray/
+  (tetap 15 part) + RZ_XRAY_CUSTOM_SHA setup.sh dikembalikan ke
+  ac2dd379... supaya install ulang tidak memasang lagi core yang
+  merusak; sama dengan xray-core/ repo noobzvpns. Jangan bundel
+  lagi 26.12.22 ee0450de... tanpa perbaikan payload + tes HP
+  pemilik. Tambalan payload nginx/HAProxy + output ALPN per
+  transport (rzlib) ikut ter-push putaran ini.
 - Audit silang panel/terminal sisi TERMINAL (26 Des 2026, pemilik
   menyebut terminal eksplisit, setup.sh boleh disentuh; BELUM
   push/live): mode panel dideteksi dari penanda unit/env

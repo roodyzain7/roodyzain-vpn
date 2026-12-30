@@ -3337,7 +3337,8 @@ ok "Direktori state dan database siap."
 judul "Menginstal Xray core"
 
 # Xray core resmi diambil dari rilis resmi XTLS lewat script instal
-# resminya. Setelah itu, binary Xray 26.12.22 custom (mendukung DNSTT
+# resminya. Setelah itu, binary Xray 26.11.9 custom xray.bin DeemXray
+# (mendukung DNSTT
 # untuk SlowDNS) yang dibundel di repo sebagai base64
 # (fodder/xray/xray-dnstt.b64) dipasang menggantikannya — keputusan
 # pemilik 9 Des 2026 supaya instalasi mandiri (tidak bergantung ke
@@ -3379,14 +3380,18 @@ fi
 # pemilik aplikasi DeemXray) — build lama 676eaf6-dirty DNSTT-nya
 # tidak connect di DeemXray versi update, build baru terbukti
 # connect di HP (109 + noob).
-# 30 Des 2026: bundel diganti Xray custom 26.12.22 buatan sendiri
-# (source resmi 26.12.22 + transport dnstt kompatibel DeemXray,
-# live noob sejak 29 Des 2026, probe DNSTT CAA/TXT/NULL HTTP 200)
-# atas perintah pemilik "push semua" — reinstall tidak lagi
-# men-downgrade core ke 26.11.9. Idempoten: SHA sama = dilewati.
+# 30 Des 2026: bundel sempat diganti Xray custom 26.12.22 buatan
+# sendiri, tetapi core itu MERUSAK custom payload DeemXray (stream
+# payload mentah ditolak bad MASK; log 182 PATCH /vless balas 101
+# cuma 46 byte). Rollback hari yang sama atas perintah pemilik
+# "push semua" sesudah payload connect lagi di 182 dengan core
+# lama: bundel dikembalikan ke xray.bin 26.11.9 dari pemilik
+# DeemXray (SHA ac2dd379..., terbukti connect di HP pemilik),
+# supaya install ulang tidak memasang lagi core yang merusak.
+# Idempoten: SHA sama = dilewati.
 # Sebelum ganti: verifikasi SHA + tes config; binary lama dibackup
 # ke xray.official; binary baru gagal jalan = rollback backup.
-RZ_XRAY_CUSTOM_SHA="ee0450dee0d657fca311852fd967b1830e6cb5bc83e8f5ff346d12dbe6642e61"
+RZ_XRAY_CUSTOM_SHA="ac2dd379934834b8fd9c5d1bc72fe74db88d5f374db739affca4b82e8c7c5371"
 RZ_XRAY_CUSTOM_OK=0
 RZ_XRAY_SHA_SKRG="$(sha256sum /usr/local/bin/xray 2>/dev/null | awk '{print $1}')"
 if [ "$RZ_XRAY_SHA_SKRG" = "$RZ_XRAY_CUSTOM_SHA" ]; then
@@ -3420,7 +3425,7 @@ elif ls "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* >/dev/null 2>&1; then
     if [ -z "$RZ_XRAY_GAGAL" ]; then
         if timeout 15 /usr/local/bin/xray version >/dev/null 2>&1; then
             RZ_XRAY_CUSTOM_OK=1
-            ok "Xray DNSTT terpasang (custom 26.12.22, DNSTT DeemXray aktif)."
+            ok "Xray DNSTT terpasang (xray.bin 26.11.9 DeemXray, DNSTT aktif)."
         else
             peringatan "Xray custom gagal jalan — rollback ke binary lama."
             if install -m 755 /usr/local/bin/xray.official /usr/local/bin/xray.new \
