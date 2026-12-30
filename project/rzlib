@@ -345,6 +345,15 @@ rz_slowdns_dnstt_domain() {
     printf '%s' "$d"
 }
 
+# Domain alias standar DNSTT (pasangan dnstt.<domain> +
+# dnstt-<domain>, forward 5354, inbound vless-dnstt-alias).
+rz_slowdns_dnstt_alias_domain() {
+    local d
+    d="$(_rz_svc_pair_domain 5354)"
+    [ -z "$d" ] && [ -s "$RZ_XRAY_DIR/dnstt-alias-domain" ] && d="$(head -n 1 "$RZ_XRAY_DIR/dnstt-alias-domain")"
+    printf '%s' "$d"
+}
+
 # Domain SlowDNS 1FTunnel SSH (ns1ft...): token domain tepat sebelum
 # "127.0.0.1:2222" di ujung ExecStart; bila pola itu absen, turunkan
 # dari x1ft (ganti prefix). Kosong bila keduanya tidak ada.
@@ -458,9 +467,10 @@ RZ_ALL_SERVICES="xray haproxy nginx ssh dropbear ws-stunnel sslh slowdns-1ftunne
 # SlowDNS. Return: 0 = berubah (Xray perlu restart), 1 = sudah sama,
 # 2 = gagal / inbound-dnsttSettings tidak ada.
 rz_sync_dnstt_domain() {
-    local domain="$1" cfg="${2:-$RZ_XRAY_CONFIG}"
+    local domain="$1" cfg="${2:-$RZ_XRAY_CONFIG}" tag="${3:-vless-dnstt}"
     [ -n "$domain" ] && [ -f "$cfg" ] || return 2
-    RZ_DNSTT_DOMAIN_SYNC="$domain" RZ_XRAY_CONFIG_SYNC="$cfg" python3 - <<'PYEOF'
+    RZ_DNSTT_DOMAIN_SYNC="$domain" RZ_XRAY_CONFIG_SYNC="$cfg" \
+    RZ_DNSTT_TAG_SYNC="$tag" python3 - <<'PYEOF'
 import json, os, re, sys, tempfile
 cfg = os.environ["RZ_XRAY_CONFIG_SYNC"]
 domain = os.environ["RZ_DNSTT_DOMAIN_SYNC"]
@@ -468,9 +478,23 @@ try:
     text = open(cfg).read()
 except OSError:
     sys.exit(2)
-m = re.search(r'"dnsttSettings"\s*:\s*\{[^}]*?"domain"\s*:\s*"([^"]*)"', text, re.S)
+mt = re.search(r'"tag"\s*:\s*"%s"' % re.escape(
+    os.environ.get("RZ_DNSTT_TAG_SYNC", "vless-dnstt")), text)
+if not mt:
+    sys.exit(2)
+m2 = re.search(r'"tag"\s*:\s*"', text[mt.end():])
+seg_end = mt.end() + m2.start() if m2 else len(text)
+m = re.search(r'"dnsttSettings"\s*:\s*\{[^}]*?"domain"\s*:\s*"([^"]*)"',
+              text[mt.start():seg_end], re.S)
 if not m:
     sys.exit(2)
+# Geser offset segmen ke offset file utuh.
+class _M:
+    def __init__(self, m, off): self._m, self._off = m, off
+    def group(self, i): return self._m.group(i)
+    def start(self, i): return self._m.start(i) + self._off
+    def end(self, i): return self._m.end(i) + self._off
+m = _M(m, mt.start())
 if m.group(1) == domain:
     sys.exit(1)
 new = text[:m.start(1)] + domain + text[m.end(1):]
@@ -561,7 +585,8 @@ try:
     text = open(os.environ["RZ_DNSTT_CFG"]).read()
 except OSError:
     raise SystemExit(0)
-m = re.search(r'"tag"\s*:\s*"vless-dnstt"', text)
+import os as _os
+m = re.search(r'"tag"\s*:\s*"%s"' % re.escape(_os.environ.get("RZ_DNSTT_TAG", "vless-dnstt")), text)
 if not m:
     raise SystemExit(0)
 m2 = re.search(r'"tag"\s*:\s*"', text[m.end():])
@@ -582,13 +607,13 @@ PYEOF
 # output akun tidak boleh menjanjikan jalur yang mati (kasus 233:
 # forward 5353 ada, inbound hilang, jalur mati senyap).
 rz_slowdns_dnstt_siap() {
-    local cred="$1" d
+    local cred="$1" port="${2:-5353}" tag="${3:-vless-dnstt}" d
     [ -n "$cred" ] || return 1
-    d="$(_rz_svc_pair_domain 5353)"
+    d="$(_rz_svc_pair_domain "$port")"
     [ -n "$d" ] || return 1
-    rz_xray_has_tag "vless-dnstt" || return 1
-    rz_xray_has_client "vless-dnstt" "$cred" || return 1
-    [ "$(_rz_dnstt_settings_domain)" = "$d" ] || return 1
+    rz_xray_has_tag "$tag" || return 1
+    rz_xray_has_client "$tag" "$cred" || return 1
+    [ "$(RZ_DNSTT_TAG="$tag" _rz_dnstt_settings_domain)" = "$d" ] || return 1
     printf '%s' "$d"
 }
 
@@ -611,11 +636,12 @@ rz_slowdns_dnstt_siap() {
 # config kandidat (DNSTT belum aktif, jangan paksa),
 # 3 = domain/config tidak valid atau gagal sisip.
 rz_ensure_vless_dnstt_inbound() {
-    local domain="$1" cfg="${2:-$RZ_XRAY_CONFIG}" rc
+    local domain="$1" cfg="${2:-$RZ_XRAY_CONFIG}" tag="${3:-vless-dnstt}" port="${4:-5353}" rc
     [ -n "$domain" ] && [ -f "$cfg" ] || return 3
     local RZ_XRAY_CONFIG="$cfg"
     _rz_cfg_lock || return 3
-    RZ_DNSTT_ENSURE_DOMAIN="$domain" RZ_DNSTT_ENSURE_CFG="$cfg" python3 - <<'PYEOF'
+    RZ_DNSTT_ENSURE_DOMAIN="$domain" RZ_DNSTT_ENSURE_CFG="$cfg" \
+    RZ_DNSTT_ENSURE_TAG="$tag" RZ_DNSTT_ENSURE_PORT="$port" python3 - <<'PYEOF'
 import json, os, re, shutil, subprocess, sys, tempfile, time
 cfg = os.environ["RZ_DNSTT_ENSURE_CFG"]
 domain = os.environ["RZ_DNSTT_ENSURE_DOMAIN"]
@@ -640,7 +666,9 @@ inbounds = data.get("inbounds") if isinstance(data, dict) else None
 if not isinstance(inbounds, list):
     print("rz_ensure_vless_dnstt_inbound: array inbounds tidak ditemukan", file=sys.stderr)
     sys.exit(3)
-if any(isinstance(ib, dict) and ib.get("tag") == "vless-dnstt" for ib in inbounds):
+tag = os.environ.get("RZ_DNSTT_ENSURE_TAG", "vless-dnstt")
+port = int(os.environ.get("RZ_DNSTT_ENSURE_PORT", "5353"))
+if any(isinstance(ib, dict) and ib.get("tag") == tag for ib in inbounds):
     sys.exit(1)
 # Sinkron client VLESS existing (semua inbound vless lain).
 clients, seen = [], set()
@@ -670,9 +698,9 @@ else:
     clients_block = "          " + marker
 block = (
     '    {\n'
-    '      "tag": "vless-dnstt",\n'
+    '      "tag": ' + json.dumps(tag) + ',\n'
     '      "listen": "127.0.0.1",\n'
-    '      "port": 5353,\n'
+    '      "port": ' + str(port) + ',\n'
     '      "protocol": "vless",\n'
     '      "settings": {\n'
     '        "decryption": "none",\n'
@@ -1298,6 +1326,8 @@ _rz_ws_mirror() {
         vless-ws) printf '%s' "vless-ws-proxy vless-ws-slowdns" ;;
         trojan-ws) printf '%s' "trojan-ws-proxy trojan-ws-slowdns" ;;
         ss-ws) printf '%s' "ss-ws-proxy" ;;
+        vless-dnstt) printf '%s' "vless-dnstt-alias" ;;
+        vless-dnstt-alias) printf '%s' "vless-dnstt" ;;
         *) printf '%s' "" ;;
     esac
 }
@@ -1480,7 +1510,7 @@ _rz_xray_del_inner() {
 rz_proto_inbounds() {
     case "$1" in
         vmess) printf '%s' "vmess-ws vmess-grpc vmess-slowdns vmess-ws-slowdns vmess-httpupgrade vmess-xhttp" ;;
-        vless) printf '%s' "vless-ws vless-grpc vless-slowdns vless-ws-slowdns vless-dnstt vless-httpupgrade vless-xhttp" ;;
+        vless) printf '%s' "vless-ws vless-grpc vless-slowdns vless-ws-slowdns vless-dnstt vless-dnstt-alias vless-httpupgrade vless-xhttp" ;;
         trojan) printf '%s' "trojan-ws trojan-grpc trojan-slowdns trojan-ws-slowdns trojan-httpupgrade trojan-xhttp" ;;
         shadowsocks|ss) printf '%s' "ss-ws ss-grpc" ;;
         *) printf '%s' "" ;;
@@ -1696,16 +1726,24 @@ rz_show_slowdns() {
     # MTU 1200, link dnstt:// qtype=CAA. Gerbang rantai lengkap
     # di rz_slowdns_dnstt_siap (forward 5353 + inbound + client).
     if [ "$proto" = "vless" ]; then
-        dnstt_domain="$(rz_slowdns_dnstt_siap "$cred")"
-        if [ -n "$dnstt_domain" ]; then
-            rz_divider
-            rz_section "DNSTT DEEMXRAY"
-            rz_kv "  Nameserver  : " "$dnstt_domain"
-            rz_kv "  DNS Server  : " "$addr"
-            rz_kv "  Type DNS    : " "CAA"
-            rz_kv "  MTU         : " "1200"
-            rz_kv "  VLESS DNSTT : " "$(rz_dnstt_deemxray_link "$user" "$cred" "$addr" "$dnstt_domain")"
-        fi
+        for _dnstt_spec in "5353 vless-dnstt DNSTT" "5354 vless-dnstt-alias ALIAS"; do
+            set -- $_dnstt_spec
+            dnstt_domain="$(rz_slowdns_dnstt_siap "$cred" "$1" "$2")"
+            if [ -n "$dnstt_domain" ]; then
+                rz_divider
+                if [ "$3" = "ALIAS" ]; then
+                    rz_section "DNSTT DEEMXRAY ALIAS"
+                else
+                    rz_section "DNSTT DEEMXRAY"
+                fi
+                rz_kv "  Nameserver  : " "$dnstt_domain"
+                rz_kv "  DNS Server  : " "$addr"
+                rz_kv "  Type DNS    : " "CAA"
+                rz_kv "  MTU         : " "1200"
+                rz_kv "  VLESS DNSTT : " "$(rz_dnstt_deemxray_link "$user" "$cred" "$addr" "$dnstt_domain")"
+            fi
+        done
+        unset _dnstt_spec
     fi
     [ "$slowdns_ok" = "1" ] || return 0
     [ -f "$RZ_SLOWDNS_1FT_PUBKEY_FILE" ] || return 0

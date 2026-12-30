@@ -62,7 +62,9 @@
 #
 # Perilaku bila binary front/1FTunnel belum ada DAN bagian bundel
 # tidak ada / SHA tidak cocok: SlowDNS DILEWATI dengan peringatan
-# JELAS, exit 0 — instalasi utama tetap jalan, bisa dipasang
+# JELAS, exit 1 — instalasi utama tetap jalan (caller setup.sh/fix
+# mencatat belum lengkap, bukan sukses palsu binary lama yang
+# masih active/listen), bisa dipasang
 # belakangan lewat menu Features [16]. Khusus HC loopback: bila
 # tidak tersedia, 1FTunnel TETAP dipasang dan HC dinyatakan BELUM
 # AKTIF; binary HC existing beda SHA tidak pernah ditimpa bundel.
@@ -94,6 +96,7 @@ DNSTT_BIN="${RZ_DNSTT_BIN:-/root/slowdns-1ftunnel/dnstt-server}"
 # yang pegang UDP 53; dnstt-server lama tetap untuk -gen-key 1FTunnel.
 GABUNG_BIN="${RZ_GABUNG_BIN:-/root/slowdns-1ftunnel/slowdns-roodyzain}"
 DNSTT_DOMAIN_FILE="${RZ_DNSTT_DOMAIN_FILE:-/etc/xray/dnstt-domain}"
+DNSTT_ALIAS_DOMAIN_FILE="${RZ_DNSTT_ALIAS_DOMAIN_FILE:-/etc/xray/dnstt-alias-domain}"
 DNSTT_DIR="${RZ_DNSTT_DIR:-/root/slowdns-1ftunnel}"
 HC_BIN="${RZ_HC_BIN:-/root/slowdns/slowdns}"
 HC_DIR="${RZ_HC_DIR:-/root/slowdns}"
@@ -797,6 +800,20 @@ _rz_1ft_efektif() { # <prefix> <env> <unit> <file>
         printf '%s' "$_turunan"
     fi
 }
+# Alias standar DNSTT: pasangan dnstt.<domain> + dnstt-<domain>
+# (forward 5354, inbound vless-dnstt-alias). Env/file/unit lama
+# menang; main custom -> alias bentuk standar satunya.
+DNSTT_ALIAS_DOMAIN="$(norm_domain "${RZ_DNSTT_ALIAS_DOMAIN:-}")"
+[ -z "$DNSTT_ALIAS_DOMAIN" ] && DNSTT_ALIAS_DOMAIN="$(norm_domain "$(head -n 1 "$DNSTT_ALIAS_DOMAIN_FILE" 2>/dev/null)")"
+if [ -z "$DNSTT_ALIAS_DOMAIN" ] && [ -n "$DOMAIN" ]; then
+    _first="${DOMAIN%%.*}"; _rest="${DOMAIN#*.}"
+    if [ "$DNSTT_DOMAIN" = "dnstt.$DOMAIN" ]; then
+        DNSTT_ALIAS_DOMAIN="dnstt-${_first}.${_rest}"
+    else
+        DNSTT_ALIAS_DOMAIN="dnstt.$DOMAIN"
+    fi
+    unset _first _rest
+fi
 X1FT_DOMAIN="$(_rz_1ft_efektif x1ft "${RZ_X1FT_DOMAIN:-}" "$(_rz_unit_flag_lama -xray-domain)" "$X1FT_DOMAIN_FILE")"
 NS1FT_DOMAIN="$(_rz_1ft_efektif ns1ft "${RZ_NS1FT_DOMAIN:-}" "$(_rz_unit_ns1ft_lama)" "$NS1FT_DOMAIN_FILE")"
 # Keempat nameserver + domain utama wajib BEDA (audit 26 Des 2026):
@@ -804,9 +821,9 @@ NS1FT_DOMAIN="$(_rz_1ft_efektif ns1ft "${RZ_NS1FT_DOMAIN:-}" "$(_rz_unit_ns1ft_l
 # membuat routing binary gabungan ambigu, verifikasi listen tetap
 # lolos dan ringkasan bilang terpasang padahal SlowDNS tidak akan
 # connect benar dari HP.
-for _a in "$HC_DOMAIN" "$DNSTT_DOMAIN" "$SURYA_DOMAIN" "$MAX_DOMAIN" "$X1FT_DOMAIN" "$NS1FT_DOMAIN" "$DOMAIN"; do
+for _a in "$HC_DOMAIN" "$DNSTT_DOMAIN" "$DNSTT_ALIAS_DOMAIN" "$SURYA_DOMAIN" "$MAX_DOMAIN" "$X1FT_DOMAIN" "$NS1FT_DOMAIN" "$DOMAIN"; do
     _n=0
-    for _b in "$HC_DOMAIN" "$DNSTT_DOMAIN" "$SURYA_DOMAIN" "$MAX_DOMAIN" "$X1FT_DOMAIN" "$NS1FT_DOMAIN" "$DOMAIN"; do
+    for _b in "$HC_DOMAIN" "$DNSTT_DOMAIN" "$DNSTT_ALIAS_DOMAIN" "$SURYA_DOMAIN" "$MAX_DOMAIN" "$X1FT_DOMAIN" "$NS1FT_DOMAIN" "$DOMAIN"; do
         [ "$_a" = "$_b" ] && _n=$((_n + 1))
     done
     if [ "$_n" -gt 1 ]; then
@@ -822,7 +839,7 @@ unset _a _b _n
 
 # ==================================================================
 # LANGKAH 1 — Cek binary + SHA (rakit dari bundel repo bila belum
-# ada). Bila tidak lolos: LEWATI (exit 0), instalasi utama tetap
+# ada). Bila tidak lolos: LEWATI (exit 1), instalasi utama tetap
 # jalan; SlowDNS bisa dipasang belakangan.
 # ==================================================================
 lewati() {
@@ -831,7 +848,9 @@ lewati() {
     echo -e "${YELLOW}$1${RESET}"
     echo -e "${YELLOW}Pasang belakangan lewat menu Features [16].${RESET}"
     echo -e "${YELLOW}============================================================${RESET}"
-    exit 0
+    # Exit 1, bukan 0: binary/service lama yang masih active tidak
+    # boleh membuat setup.sh/fix menganggap SlowDNS baru terpasang.
+    exit 1
 }
 
 if [ ! -x "$DNSTT_BIN" ]; then
@@ -1198,6 +1217,38 @@ else
 fi
 fi
 
+# Alias DNSTT 5354: inbound vless-dnstt-alias + sinkron domain.
+# Gagal di sini = alias BELUM AKTIF jujur, main tetap jalan.
+DNSTT_ALIAS_AKTIF=0
+if [ "$DNSTT_AKTIF" = "1" ] && [ -n "$DNSTT_ALIAS_DOMAIN" ]; then
+    if ! grep -q '"tag"[[:space:]]*:[[:space:]]*"vless-dnstt-alias"' "$XRAY_CONFIG" 2>/dev/null; then
+        if type rz_ensure_vless_dnstt_inbound >/dev/null 2>&1; then
+            _ALIAS_BAK="$(rz_ensure_vless_dnstt_inbound "$DNSTT_ALIAS_DOMAIN" "$XRAY_CONFIG" vless-dnstt-alias 5354)"
+            _rc_alias=$?
+            case "$_rc_alias" in
+                0|1) DNSTT_ALIAS_AKTIF=1 ;;
+                *) echo -e "${YELLOW}Alias DNSTT BELUM AKTIF (gagal menyisipkan vless-dnstt-alias) — DNSTT main tetap jalan.${RESET}" ;;
+            esac
+            unset _ALIAS_BAK _rc_alias
+        fi
+    else
+        DNSTT_ALIAS_AKTIF=1
+    fi
+    if [ "$DNSTT_ALIAS_AKTIF" = "1" ] && type rz_sync_dnstt_domain >/dev/null 2>&1; then
+        rz_sync_dnstt_domain "$DNSTT_ALIAS_DOMAIN" "$XRAY_CONFIG" vless-dnstt-alias
+        _rc_alias_sync=$?
+        case "$_rc_alias_sync" in
+            0|1) ;;
+            *) DNSTT_ALIAS_AKTIF=0
+               echo -e "${YELLOW}Alias DNSTT BELUM AKTIF (sinkron dnsttSettings.domain alias gagal).${RESET}" ;;
+        esac
+        unset _rc_alias_sync
+    fi
+    if [ "$DNSTT_ALIAS_AKTIF" = "1" ]; then
+        _rz_systemctl restart xray 2>/dev/null || DNSTT_ALIAS_AKTIF=0
+    fi
+fi
+
 # ==================================================================
 # LANGKAH 5 — Service systemd dari template, ganti placeholder,
 # PRESERVE custom unit lama. Dulu unit lama ditimpa template tanpa
@@ -1232,6 +1283,7 @@ unset _u _bak
 
 _RZ_GEN_OUT="$(RZ_TPL_DIR="$TPL_DIR" RZ_SYSTEMD_DIR_GEN="$SYSTEMD_DIR" \
     RZ_HC_DOMAIN_GEN="$HC_DOMAIN" RZ_DNSTT_DOMAIN_GEN="$DNSTT_DOMAIN" \
+    RZ_DNSTT_ALIAS_DOMAIN_GEN="$DNSTT_ALIAS_DOMAIN" \
     RZ_SURYA_DOMAIN_GEN="$SURYA_DOMAIN" RZ_SURYA_AKTIF_GEN="$SURYA_AKTIF" \
     RZ_X1FT_DOMAIN_GEN="$X1FT_DOMAIN" RZ_NS1FT_DOMAIN_GEN="$NS1FT_DOMAIN" \
     RZ_MAX_DOMAIN_GEN="$MAX_DOMAIN" RZ_MAX_PRIVKEY_GEN="$MAX_PRIVKEY" \
@@ -1240,6 +1292,7 @@ _RZ_GEN_OUT="$(RZ_TPL_DIR="$TPL_DIR" RZ_SYSTEMD_DIR_GEN="$SYSTEMD_DIR" \
 import os, re, shlex, sys, tempfile
 tpl = os.environ["RZ_TPL_DIR"]; sysd = os.environ["RZ_SYSTEMD_DIR_GEN"]
 hc_dom = os.environ["RZ_HC_DOMAIN_GEN"]; dnstt_dom = os.environ["RZ_DNSTT_DOMAIN_GEN"]
+alias_dom = os.environ.get("RZ_DNSTT_ALIAS_DOMAIN_GEN", "")
 x1ft = os.environ["RZ_X1FT_DOMAIN_GEN"]; ns1ft = os.environ["RZ_NS1FT_DOMAIN_GEN"]
 hc_aktif = os.environ["RZ_HC_AKTIF_GEN"] == "1"
 surya_dom = os.environ["RZ_SURYA_DOMAIN_GEN"]
@@ -1254,6 +1307,7 @@ def fail(msg):
 def subst(text):
     return (text.replace("__RZ_SLOWDNS_DOMAIN__", hc_dom)
                 .replace("__RZ_SURYA_DOMAIN__", surya_dom)
+                .replace("__RZ_DNSTT_ALIAS_DOMAIN__", alias_dom)
                 .replace("__RZ_DNSTT_DOMAIN__", dnstt_dom)
                 .replace("__RZ_MAX_DOMAIN__", max_dom)
                 .replace("x1ft.__RZ_DOMAIN__", x1ft)
@@ -1348,7 +1402,10 @@ if os.path.isfile(old_front):
     for d, fw in zip(doms, fwds):
         if not DOM.match(d): fail("domain DNSTT lama tidak valid: %r" % d)
         port = check_hostport(fw, "-dnstt-forward lama")
-        if d == dnstt_dom:
+        if d == alias_dom and port == 5354:
+            preserved.append(d + " -> " + fw + " (alias standar, template)")
+            continue
+        elif d == dnstt_dom:
             if port != 5353:
                 # Forward custom bukan :5353 = DNSTT mati senyap
                 # (inbound vless-dnstt listen 5353, gerbang panel
@@ -1631,6 +1688,7 @@ fi
 RZ_PORT_WAJIB="tcp 2222|tcp 2223|tcp 10089|tcp 10090|tcp 10091|tcp 10092"
 [ "$HC_AKTIF" = "1" ] && RZ_PORT_WAJIB="${RZ_PORT_WAJIB}|udp 5301"
 [ "$DNSTT_AKTIF" = "1" ] && RZ_PORT_WAJIB="${RZ_PORT_WAJIB}|udp 5353"
+[ "$DNSTT_ALIAS_AKTIF" = "1" ] && RZ_PORT_WAJIB="${RZ_PORT_WAJIB}|udp 5354"
 if [ -n "$EXTRA_FORWARD_PORTS" ]; then
     _old_ifs2="$IFS"; IFS=','
     for _ep in $EXTRA_FORWARD_PORTS; do
@@ -1651,6 +1709,7 @@ IFS="$_old_ifs"
 unset _old_ifs RZ_PORT_WAJIB _lp
 RZ_TAG_WAJIB="vless-slowdns vmess-slowdns trojan-slowdns vless-ws-slowdns vmess-ws-slowdns trojan-ws-slowdns slowdns-mux"
 [ "$DNSTT_AKTIF" = "1" ] && RZ_TAG_WAJIB="${RZ_TAG_WAJIB} vless-dnstt"
+[ "$DNSTT_ALIAS_AKTIF" = "1" ] && RZ_TAG_WAJIB="${RZ_TAG_WAJIB} vless-dnstt-alias"
 for tag in $RZ_TAG_WAJIB; do
     if type rz_xray_has_tag >/dev/null 2>&1; then
         RZ_XRAY_CONFIG="$XRAY_CONFIG" rz_xray_has_tag "$tag" || \
@@ -1690,6 +1749,9 @@ if [ "$HC_AKTIF" = "1" ]; then
         echo -e "${RED}GAGAL menyimpan domain HC ke $SLOWDNS_DOMAIN_FILE — output akun bisa menampilkan nameserver lama.${RESET}"
         exit 1
     }
+fi
+if [ "$DNSTT_ALIAS_AKTIF" = "1" ]; then
+    printf '%s\n' "$DNSTT_ALIAS_DOMAIN" > "$DNSTT_ALIAS_DOMAIN_FILE" 2>/dev/null || true
 fi
 if [ "$DNSTT_AKTIF" = "1" ]; then
     printf '%s\n' "$DNSTT_DOMAIN" > "$DNSTT_DOMAIN_FILE" 2>/dev/null || {
@@ -1742,6 +1804,7 @@ else
 fi
 if [ "$DNSTT_AKTIF" = "1" ]; then
     echo "  DNSTT DeemXray : $DNSTT_DOMAIN (VLESS, Type CAA, MTU 1200)"
+    [ "$DNSTT_ALIAS_AKTIF" = "1" ] && echo "  Alias DNSTT    : $DNSTT_ALIAS_DOMAIN (VLESS, Type CAA, MTU 1200)"
 else
     echo -e "  DNSTT DeemXray : ${YELLOW}BELUM AKTIF (inbound vless-dnstt tidak bisa dipasang — binary Xray tidak mendukung transport dnstt)${RESET}"
 fi
@@ -1765,6 +1828,7 @@ echo "  PENTING — pastikan record NS berikut sudah menunjuk ke VPS ini:"
 [ "$HC_AKTIF" = "1" ] && echo "    NS $HC_DOMAIN -> $DOMAIN"
 [ "$SURYA_AKTIF" = "1" ] && [ "$SURYA_UNIT_ADA" = "1" ] && echo "    NS $SURYA_DOMAIN -> $DOMAIN"
 [ "$DNSTT_AKTIF" = "1" ] && echo "    NS $DNSTT_DOMAIN -> $DOMAIN"
+[ "$DNSTT_ALIAS_AKTIF" = "1" ] && echo "    NS $DNSTT_ALIAS_DOMAIN -> $DOMAIN"
 echo "    NS $MAX_DOMAIN -> $DOMAIN"
 echo "    NS $X1FT_DOMAIN -> $DOMAIN"
 echo "    NS $NS1FT_DOMAIN -> $DOMAIN"

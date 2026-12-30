@@ -186,7 +186,7 @@ PYEOF
 rz_proto_tags() {
     case "$1" in
         vmess)       echo "vmess-ws vmess-ws-proxy vmess-grpc vmess-httpupgrade vmess-xhttp vmess-slowdns vmess-ws-slowdns" ;;
-        vless)       echo "vless-ws vless-ws-proxy vless-grpc vless-httpupgrade vless-xhttp vless-slowdns vless-ws-slowdns vless-dnstt" ;;
+        vless)       echo "vless-ws vless-ws-proxy vless-grpc vless-httpupgrade vless-xhttp vless-slowdns vless-ws-slowdns vless-dnstt vless-dnstt-alias" ;;
         trojan)      echo "trojan-ws trojan-ws-proxy trojan-grpc trojan-httpupgrade trojan-xhttp trojan-slowdns trojan-ws-slowdns" ;;
         shadowsocks) echo "ss-ws ss-ws-proxy ss-grpc" ;;
         *)           echo "" ;;
@@ -221,7 +221,7 @@ import datetime, json, os, re, sys, tempfile, time
 marker = "// __RZ_CLIENTS__"
 TAGS = {
     "vmess": "vmess-ws vmess-ws-proxy vmess-grpc vmess-httpupgrade vmess-xhttp vmess-slowdns vmess-ws-slowdns".split(),
-    "vless": "vless-ws vless-ws-proxy vless-grpc vless-httpupgrade vless-xhttp vless-slowdns vless-ws-slowdns vless-dnstt".split(),
+    "vless": "vless-ws vless-ws-proxy vless-grpc vless-httpupgrade vless-xhttp vless-slowdns vless-ws-slowdns vless-dnstt vless-dnstt-alias".split(),
     "trojan": "trojan-ws trojan-ws-proxy trojan-grpc trojan-httpupgrade trojan-xhttp trojan-slowdns trojan-ws-slowdns".split(),
     "shadowsocks": "ss-ws ss-ws-proxy ss-grpc".split(),
 }
@@ -422,7 +422,7 @@ rz_verifikasi_fanout() {
 import json, os, sys
 TAGS = {
     "vmess": "vmess-ws vmess-ws-proxy vmess-grpc vmess-httpupgrade vmess-xhttp vmess-slowdns vmess-ws-slowdns".split(),
-    "vless": "vless-ws vless-ws-proxy vless-grpc vless-httpupgrade vless-xhttp vless-slowdns vless-ws-slowdns vless-dnstt".split(),
+    "vless": "vless-ws vless-ws-proxy vless-grpc vless-httpupgrade vless-xhttp vless-slowdns vless-ws-slowdns vless-dnstt vless-dnstt-alias".split(),
     "trojan": "trojan-ws trojan-ws-proxy trojan-grpc trojan-httpupgrade trojan-xhttp trojan-slowdns trojan-ws-slowdns".split(),
     "shadowsocks": "ss-ws ss-ws-proxy ss-grpc".split(),
 }
@@ -1651,7 +1651,7 @@ except ValueError as e:
 wajib = set(("vmess-ws vmess-ws-proxy vmess-grpc vmess-httpupgrade vmess-xhttp "
              "vmess-slowdns vmess-ws-slowdns vless-ws vless-ws-proxy vless-grpc "
              "vless-httpupgrade vless-xhttp vless-slowdns vless-ws-slowdns "
-             "vless-dnstt trojan-ws trojan-ws-proxy trojan-grpc "
+             "vless-dnstt vless-dnstt-alias trojan-ws trojan-ws-proxy trojan-grpc "
              "trojan-httpupgrade trojan-xhttp trojan-slowdns trojan-ws-slowdns "
              "ss-ws ss-ws-proxy ss-grpc").split())
 tags, ports, client_ib = {}, {}, 0
@@ -2099,7 +2099,7 @@ print("berubah")
 PYEOF
 }
 
-# rz_cek_ns_akhir <domain> <dnstt> <slowdns> [x1ft] [ns1ft] [surya] [max]
+# rz_cek_ns_akhir <domain> <dnstt> <slowdns> [x1ft] [ns1ft] [surya] [max] [dnstt-alias]
 # — cek record NS nameserver EFEKTIF (custom lama ikut dicek,
 # bukan turunan domain saja). Cetak nama yang NS-nya belum
 # menunjuk domain utama; return 1 bila ada. Override mock:
@@ -2112,6 +2112,7 @@ rz_cek_ns_akhir() {
     local daftar="${slowdns} ${dnstt} ${x1ft} ${ns1ft}"
     [ -n "${6:-}" ] && daftar="${daftar} $6"
     [ -n "${7:-}" ] && daftar="${daftar} $7"
+    [ -n "${8:-}" ] && daftar="${daftar} $8"
     for nama in $daftar; do
         target=""
         if [ -n "${RZ_NS_FILE:-}" ]; then
@@ -2800,15 +2801,10 @@ unset SELISIH_NONXRAY
 # terminal): dulu hanya diperingatkan pada jalur gabung akun Xray,
 # reinstall tanpa akun Xray tampil SELESAI penuh padahal domain2/
 # WARP mati. Catat selalu bila tandanya ada.
-if [ -s /etc/xray/domain2 ]; then
-    _RZ_D2="$(rz_normalisasi_domain "$(head -n 1 /etc/xray/domain2 2>/dev/null || true)")"
-    # Cert lama yang SAN-nya sudah memuat domain2 = domain kedua
-    # memang aktif (HAProxy tanpa SNI), jangan catat basi.
-    if [ -z "$_RZ_D2" ] || ! openssl x509 -in /etc/haproxy/roodyzain.pem -noout -checkhost "$_RZ_D2" 2>/dev/null | grep -q "does match certificate"; then
-        catat_gagal_opsional "Domain kedua belum aktif lagi" "Pasang ulang domain kedua lewat Features [19] sesudah instalasi (file /etc/xray/domain2 dipertahankan)."
-    fi
-    unset _RZ_D2
-fi
+# Domain kedua TIDAK dicatat di sini: setup menerbitkan ulang
+# cert dengan SAN domain2 di bawah, catatan dari cert lama jadi
+# basi di ringkasan akhir. Dicek ulang di akhir dari cert hasil
+# instalasi (lihat sebelum ringkasan selesai).
 if [ -f /etc/xray/config.json ] && grep -qi 'warp' /etc/xray/config.json 2>/dev/null; then
     catat_gagal_opsional "WARP belum aktif lagi" "Pasang ulang WARP lewat Features [18] sesudah instalasi bila masih dipakai."
 fi
@@ -3386,12 +3382,12 @@ fi
 # cuma 46 byte). Rollback hari yang sama atas perintah pemilik
 # "push semua" sesudah payload connect lagi di 182 dengan core
 # lama: bundel dikembalikan ke xray.bin 26.11.9 dari pemilik
-# DeemXray (SHA ac2dd379..., terbukti connect di HP pemilik),
+# DeemXray (SHA d88491a1..., terbukti connect di HP pemilik),
 # supaya install ulang tidak memasang lagi core yang merusak.
 # Idempoten: SHA sama = dilewati.
 # Sebelum ganti: verifikasi SHA + tes config; binary lama dibackup
 # ke xray.official; binary baru gagal jalan = rollback backup.
-RZ_XRAY_CUSTOM_SHA="ac2dd379934834b8fd9c5d1bc72fe74db88d5f374db739affca4b82e8c7c5371"
+RZ_XRAY_CUSTOM_SHA="d88491a13c49aa8a9c661c7232bc90de017775684d0f32ef56822a9a5c02c778"
 RZ_XRAY_CUSTOM_OK=0
 RZ_XRAY_SHA_SKRG="$(sha256sum /usr/local/bin/xray 2>/dev/null | awk '{print $1}')"
 if [ "$RZ_XRAY_SHA_SKRG" = "$RZ_XRAY_CUSTOM_SHA" ]; then
@@ -3407,7 +3403,7 @@ elif ls "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* >/dev/null 2>&1; then
     # Sebab gagal dibedakan di log (28 Des 2026): pesan generik
     # memaksa tebak-tebakan base64/SHA/run-test/install.
     RZ_XRAY_GAGAL=""
-    if ! cat "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* | base64 -d > "$_XRAY_DNSTT_TMP" 2>/dev/null; then
+    if ! cat "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* | base64 -d | gzip -dc > "$_XRAY_DNSTT_TMP" 2>/dev/null; then
         RZ_XRAY_GAGAL="rakit base64 bundel gagal"
     elif [ "$(sha256sum "$_XRAY_DNSTT_TMP" 2>/dev/null | awk '{print $1}')" != "$RZ_XRAY_CUSTOM_SHA" ]; then
         RZ_XRAY_GAGAL="SHA-256 bundel tidak cocok (bundel rusak/basi)"
@@ -3425,7 +3421,7 @@ elif ls "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* >/dev/null 2>&1; then
     if [ -z "$RZ_XRAY_GAGAL" ]; then
         if timeout 15 /usr/local/bin/xray version >/dev/null 2>&1; then
             RZ_XRAY_CUSTOM_OK=1
-            ok "Xray DNSTT terpasang (xray.bin 26.11.9 DeemXray, DNSTT aktif)."
+            ok "Xray DNSTT terpasang (core sendiri 26.12.22 support DeemXray, DNSTT aktif)."
         else
             peringatan "Xray custom gagal jalan — rollback ke binary lama."
             if install -m 755 /usr/local/bin/xray.official /usr/local/bin/xray.new \
@@ -3708,7 +3704,21 @@ UUID_AWAL="$(cat /proc/sys/kernel/random/uuid)"
 rz_salin_atomik "${REPO_DIR}/fodder/xray/xray.json" /etc/xray/config.json 600 \
     || gagal "Gagal memasang template config Xray ke /etc/xray/config.json."
 sed -i "s/00000000-0000-0000-0000-000000000000/${UUID_AWAL}/g" /etc/xray/config.json
-# Domain DNSTT DeemXray di inbound vless-dnstt (placeholder template).
+# Alias standar DNSTT: pasangan dnstt.<domain> + dnstt-<domain>
+# (keputusan 30 Des 2026). Main custom dipertahankan, aliasnya
+# bentuk standar satunya; inbound alias 5354.
+_RZ_FIRST="${DOMAIN%%.*}"; _RZ_REST="${DOMAIN#*.}"
+if [ "$DOMAIN_DNSTT" = "dnstt.${DOMAIN}" ]; then
+    DOMAIN_DNSTT_ALIAS="dnstt-${_RZ_FIRST}.${_RZ_REST}"
+elif [ "$DOMAIN_DNSTT" = "dnstt-${_RZ_FIRST}.${_RZ_REST}" ]; then
+    DOMAIN_DNSTT_ALIAS="dnstt.${DOMAIN}"
+else
+    DOMAIN_DNSTT_ALIAS="dnstt.${DOMAIN}"
+fi
+unset _RZ_FIRST _RZ_REST
+printf '%s\n' "$DOMAIN_DNSTT_ALIAS" > /etc/xray/dnstt-alias-domain
+# Domain DNSTT DeemXray di inbound vless-dnstt + alias (placeholder).
+sed -i "s/dnstt-alias\.invalid/${DOMAIN_DNSTT_ALIAS}/g" /etc/xray/config.json
 sed -i "s/dnstt\.invalid/${DOMAIN_DNSTT}/g" /etc/xray/config.json
 chmod 600 /etc/xray/config.json
 
@@ -3752,10 +3762,11 @@ fi
 # protokol lain tetap jalan. Fan-out di atas sengaja sebelum ini
 # supaya client lama tetap terverifikasi lengkap dulu.
 if [ "${RZ_XRAY_CUSTOM_OK:-0}" != "1" ]; then
-    if rz_hapus_inbound /etc/xray/config.json vless-dnstt; then
-        peringatan "Inbound vless-dnstt dicabut dari config baru (Xray resmi tidak mendukung transport dnstt) — DNSTT DeemXray belum aktif, protokol lain lanjut."
+    if rz_hapus_inbound /etc/xray/config.json vless-dnstt \
+        && rz_hapus_inbound /etc/xray/config.json vless-dnstt-alias; then
+        peringatan "Inbound vless-dnstt + alias dicabut dari config baru (Xray resmi tidak mendukung transport dnstt) — DNSTT DeemXray belum aktif, protokol lain lanjut."
     else
-        peringatan "Inbound vless-dnstt tidak bisa dicabut dari config baru — tes config di bawah yang menentukan."
+        peringatan "Inbound vless-dnstt/alias tidak bisa dicabut dari config baru — tes config di bawah yang menentukan."
     fi
 fi
 # Periksa dulu config-nya valid sebelum service dinyalakan.
@@ -4035,8 +4046,11 @@ unset RZ_DROPBEAR_2223
 if ! grep -qx "/usr/sbin/nologin" /etc/shells 2>/dev/null; then
     echo "/usr/sbin/nologin" >> /etc/shells
 fi
-# Banner SSH dari fodder (bila ada).
-if [ -f "${REPO_DIR}/fodder/examples/banner" ]; then
+# Banner SSH: custom yang sudah ada (editbannerssh) dipertahankan
+# saat reinstall, fodder hanya untuk fresh/banner kosong.
+if [ -s /etc/dropbear/banner ]; then
+    ok "Banner SSH custom dipertahankan (tidak ditimpa fodder)."
+elif [ -f "${REPO_DIR}/fodder/examples/banner" ]; then
     mkdir -p /etc/dropbear
     rz_salin_atomik "${REPO_DIR}/fodder/examples/banner" /etc/dropbear/banner 644 || true
 fi
@@ -4823,7 +4837,8 @@ unset RZ_BUNDEL_SRC RZ_BUNDEL_DST
 
 # Binary dirangkai installer dari bundel repo (SHA-256 diverifikasi).
 # Bila bagian bundel tidak ada, installer LEWATI SlowDNS dengan
-# peringatan (exit 0) — instalasi utama tetap jalan.
+# peringatan (exit 1, dicatat belum lengkap di bawah) — instalasi
+# utama tetap jalan.
 if [ -x /usr/bin/install-slowdns-1ftunnel ]; then
     # Output installer ditangkap (tetap tampil via tee) supaya
     # baris BELUM AKTIF buffer/conntrack menandai instalasi belum
@@ -4834,7 +4849,7 @@ if [ -x /usr/bin/install-slowdns-1ftunnel ]; then
     # RZ_X1FT_DOMAIN/RZ_NS1FT_DOMAIN/RZ_SURYA_DOMAIN: nameserver
     # efektif untuk installer SlowDNS (kontrak env; installer yang
     # belum membacanya tetap ditimpa hasil efektif di bawah).
-    RZ_LOCK_HELD=1 RZ_SLOWDNS_DOMAIN="$SLOWDNS_DOMAIN" RZ_DNSTT_DOMAIN="$DOMAIN_DNSTT" RZ_DOMAIN="$DOMAIN" \
+    RZ_LOCK_HELD=1 RZ_SLOWDNS_DOMAIN="$SLOWDNS_DOMAIN" RZ_DNSTT_DOMAIN="$DOMAIN_DNSTT" RZ_DNSTT_ALIAS_DOMAIN="${DOMAIN_DNSTT_ALIAS:-}" RZ_DOMAIN="$DOMAIN" \
         RZ_X1FT_DOMAIN="$RZ_X1FT_DOMAIN" RZ_NS1FT_DOMAIN="$RZ_NS1FT_DOMAIN" \
         RZ_SURYA_DOMAIN="$SURYA_DOMAIN" RZ_MAX_DOMAIN="$MAX_DOMAIN" \
         timeout 900 /usr/bin/install-slowdns-1ftunnel --auto 2>&1 \
@@ -4916,9 +4931,8 @@ if timeout 15 systemctl is-active --quiet apache2 2>/dev/null; then
     timeout 120 systemctl stop apache2 2>/dev/null || true
     timeout 60 systemctl disable apache2 >/dev/null 2>&1 || true
 fi
-# Installer SlowDNS bisa exit 0 walau DILEWATI (bundel tidak lolos
-# SHA) — jadi status akhir diverifikasi dari service-nya langsung,
-# bukan dari kode keluar. Begitu juga Hysteria2 + UDP Custom:
+# Status akhir SlowDNS diverifikasi dari service-nya langsung,
+# bukan hanya kode keluar installer. Begitu juga Hysteria2 + UDP Custom:
 # ringkasan akhir tidak boleh bilang lengkap bila belum aktif.
 if ! timeout 15 systemctl is-active --quiet slowdns-1ftunnel 2>/dev/null; then
     catat_gagal_opsional "SlowDNS 1FTunnel (UDP 53)" "Pasang belakangan lewat menu Features [16] (install-slowdns-1ftunnel), pastikan record NS ${SLOWDNS_DOMAIN} + ${DOMAIN_DNSTT} menunjuk ke VPS ini."
@@ -5078,7 +5092,7 @@ unset _svc_en _en
 # tapi instalasi inti tetap selesai.
 if ! NS_BELUM="$(rz_cek_ns_akhir "$DOMAIN" "$DOMAIN_DNSTT" \
         "$SLOWDNS_DOMAIN" "$RZ_X1FT_DOMAIN" "$RZ_NS1FT_DOMAIN" \
-        "${SURYA_DOMAIN:-}" "${MAX_DOMAIN:-}")"; then
+        "${SURYA_DOMAIN:-}" "${MAX_DOMAIN:-}" "${DOMAIN_DNSTT_ALIAS:-}")"; then
     peringatan "Record NS belum menunjuk ke ${DOMAIN}:"
     printf '%s\n' "$NS_BELUM" | sed 's/^/  - /' >&2
     catat_gagal_opsional "Record NS SlowDNS/DNSTT" "Buat record NS untuk nama di atas menunjuk ${DOMAIN} di panel DNS, tunggu propagasi, lalu tes connect SlowDNS dari HP."
@@ -5105,6 +5119,16 @@ if [ -n "$RZ_INTI_GAGAL" ]; then
 fi
 ok "Verifikasi akhir: service inti enabled+active, semua port inti listen (${LAYANAN_INTI[*]})."
 
+# Domain kedua dicek dari cert HASIL instalasi: SAN domain2 ada =
+# aktif (HAProxy tanpa SNI), tidak dicatat basi dari cert lama.
+if [ -s /etc/xray/domain2 ]; then
+    _RZ_D2="$(rz_normalisasi_domain "$(head -n 1 /etc/xray/domain2 2>/dev/null || true)")"
+    if [ -z "$_RZ_D2" ] || ! openssl x509 -in /etc/haproxy/roodyzain.pem -noout -checkhost "$_RZ_D2" 2>/dev/null | grep -q "does match certificate"; then
+        catat_gagal_opsional "Domain kedua belum aktif lagi" "Pasang ulang domain kedua lewat Features [19] sesudah instalasi (file /etc/xray/domain2 dipertahankan)."
+    fi
+    unset _RZ_D2
+fi
+
 # ------------------------------------------------------------------
 # 16. Ringkasan selesai
 # ------------------------------------------------------------------
@@ -5122,6 +5146,7 @@ echo -e "${HIJAU}═════════════════════
 echo ""
 echo -e "  Domain        : ${BIRU}${DOMAIN}${RESET}"
 echo -e "  Domain DNSTT  : ${BIRU}${DOMAIN_DNSTT}${RESET}  (buat record NS ke VPS ini)"
+echo -e "  Alias DNSTT   : ${BIRU}${DOMAIN_DNSTT_ALIAS:-}${RESET}  (buat record NS ke VPS ini)"
 echo -e "  Domain SlowDNS: ${BIRU}${SLOWDNS_DOMAIN}${RESET}  (buat record NS ke VPS ini)"
 echo -e "  1FTunnel Xray : ${BIRU}${RZ_X1FT_DOMAIN}${RESET}  (buat record NS ke VPS ini)"
 echo -e "  1FTunnel SSH  : ${BIRU}${RZ_NS1FT_DOMAIN}${RESET}  (buat record NS ke VPS ini)"
