@@ -1219,8 +1219,16 @@ fi
 
 # Alias DNSTT 5354: inbound vless-dnstt-alias + sinkron domain.
 # Gagal di sini = alias BELUM AKTIF jujur, main tetap jalan.
+# Semua jalur gagal WAJIB bersuara (audit terminal): dulu rzlib
+# lama tanpa fungsi ensure/sync, domain alias kosong, DNSTT main
+# mati, dan restart xray gagal semuanya senyap — ringkasan akhir
+# tidak menyebut alias sama sekali seolah memang tidak ada.
 DNSTT_ALIAS_AKTIF=0
-if [ "$DNSTT_AKTIF" = "1" ] && [ -n "$DNSTT_ALIAS_DOMAIN" ]; then
+if [ "$DNSTT_AKTIF" != "1" ]; then
+    echo -e "${YELLOW}Alias DNSTT BELUM AKTIF (DNSTT main belum aktif) — perbaiki DNSTT main dulu, lalu jalankan ulang.${RESET}"
+elif [ -z "$DNSTT_ALIAS_DOMAIN" ]; then
+    echo -e "${YELLOW}Alias DNSTT BELUM AKTIF (domain alias kosong/tidak bisa diturunkan dari $DOMAIN) — DNSTT main tetap jalan.${RESET}"
+else
     if ! grep -q '"tag"[[:space:]]*:[[:space:]]*"vless-dnstt-alias"' "$XRAY_CONFIG" 2>/dev/null; then
         if type rz_ensure_vless_dnstt_inbound >/dev/null 2>&1; then
             _ALIAS_BAK="$(rz_ensure_vless_dnstt_inbound "$DNSTT_ALIAS_DOMAIN" "$XRAY_CONFIG" vless-dnstt-alias 5354)"
@@ -1230,22 +1238,31 @@ if [ "$DNSTT_AKTIF" = "1" ] && [ -n "$DNSTT_ALIAS_DOMAIN" ]; then
                 *) echo -e "${YELLOW}Alias DNSTT BELUM AKTIF (gagal menyisipkan vless-dnstt-alias) — DNSTT main tetap jalan.${RESET}" ;;
             esac
             unset _ALIAS_BAK _rc_alias
+        else
+            echo -e "${YELLOW}Alias DNSTT BELUM AKTIF (rzlib lama tanpa rz_ensure_vless_dnstt_inbound — perbarui script dulu) — DNSTT main tetap jalan.${RESET}"
         fi
     else
         DNSTT_ALIAS_AKTIF=1
     fi
-    if [ "$DNSTT_ALIAS_AKTIF" = "1" ] && type rz_sync_dnstt_domain >/dev/null 2>&1; then
-        rz_sync_dnstt_domain "$DNSTT_ALIAS_DOMAIN" "$XRAY_CONFIG" vless-dnstt-alias
-        _rc_alias_sync=$?
-        case "$_rc_alias_sync" in
-            0|1) ;;
-            *) DNSTT_ALIAS_AKTIF=0
-               echo -e "${YELLOW}Alias DNSTT BELUM AKTIF (sinkron dnsttSettings.domain alias gagal).${RESET}" ;;
-        esac
-        unset _rc_alias_sync
-    fi
     if [ "$DNSTT_ALIAS_AKTIF" = "1" ]; then
-        _rz_systemctl restart xray 2>/dev/null || DNSTT_ALIAS_AKTIF=0
+        if type rz_sync_dnstt_domain >/dev/null 2>&1; then
+            rz_sync_dnstt_domain "$DNSTT_ALIAS_DOMAIN" "$XRAY_CONFIG" vless-dnstt-alias
+            _rc_alias_sync=$?
+            case "$_rc_alias_sync" in
+                0|1) ;;
+                *) DNSTT_ALIAS_AKTIF=0
+                   echo -e "${YELLOW}Alias DNSTT BELUM AKTIF (sinkron dnsttSettings.domain alias gagal).${RESET}" ;;
+            esac
+            unset _rc_alias_sync
+        else
+            DNSTT_ALIAS_AKTIF=0
+            echo -e "${YELLOW}Alias DNSTT BELUM AKTIF (rzlib lama tanpa rz_sync_dnstt_domain — perbarui script dulu) — DNSTT main tetap jalan.${RESET}"
+        fi
+    fi
+    if [ "$DNSTT_ALIAS_AKTIF" = "1" ] \
+        && ! _rz_systemctl restart xray 2>/dev/null; then
+        DNSTT_ALIAS_AKTIF=0
+        echo -e "${YELLOW}Alias DNSTT BELUM AKTIF (restart xray sesudah sinkron alias gagal — cek: systemctl status xray --no-pager) — DNSTT main tetap jalan.${RESET}"
     fi
 fi
 
@@ -1804,9 +1821,14 @@ else
 fi
 if [ "$DNSTT_AKTIF" = "1" ]; then
     echo "  DNSTT DeemXray : $DNSTT_DOMAIN (VLESS, Type CAA, MTU 1200)"
-    [ "$DNSTT_ALIAS_AKTIF" = "1" ] && echo "  Alias DNSTT    : $DNSTT_ALIAS_DOMAIN (VLESS, Type CAA, MTU 1200)"
+    if [ "$DNSTT_ALIAS_AKTIF" = "1" ]; then
+        echo "  Alias DNSTT    : $DNSTT_ALIAS_DOMAIN (VLESS, Type CAA, MTU 1200)"
+    else
+        echo -e "  Alias DNSTT    : ${YELLOW}BELUM AKTIF (lihat peringatan Alias DNSTT di atas; inbound vless-dnstt-alias/forward 5354 belum terverifikasi) — DNSTT main tetap jalan.${RESET}"
+    fi
 else
     echo -e "  DNSTT DeemXray : ${YELLOW}BELUM AKTIF (inbound vless-dnstt tidak bisa dipasang — binary Xray tidak mendukung transport dnstt)${RESET}"
+    echo -e "  Alias DNSTT    : ${YELLOW}BELUM AKTIF (DNSTT main belum aktif)${RESET}"
 fi
 echo "  MaxDNS         : $MAX_DOMAIN -> $MAX_UPSTREAM (Shadowsocks WS /ss-ws, mode max)"
 echo "    Public key   : $(cat "$MAX_PUBKEY" 2>/dev/null || echo "(tidak terbaca)")"

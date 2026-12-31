@@ -9,8 +9,8 @@
 # setup.sh ini berada (fodder/ dan project/) — TIDAK ada unduhan
 # script dari GitHub. Yang diunduh dari internet saat instalasi
 # hanyalah:
-#   - Xray core, lewat script instal resmi XTLS
-#     (github.com/XTLS/Xray-install)
+#   - Xray core resmi XTLS HANYA sebagai cadangan bila bundel core
+#     sendiri di repo gagal dipasang (bundel dipasang dulu, langkah 6)
 #   - acme.sh, lewat installer resminya (get.acme.sh)
 #   - paket-paket sistem lewat apt (repo Ubuntu)
 # Tidak ada phone-home. Notifikasi Telegram bersifat opsional (nonaktif
@@ -1137,13 +1137,15 @@ rz_proses_hidup() {
 # Port bind semua template (HAProxy/Nginx/Xray/ws-stunnel/Dropbear/
 # SSH/OpenVPN/Hysteria2/SlowDNS/UDP Custom/BadVPN loopback).
 RZ_PORT_TCP_SEMUA="80 443 8080 22 109 143 222 444 2082 2086 2095 8443 1194 1010 1013 18080 2222 2223 10001 10002 10003 10004 10005 10006 10007 10008 10009 10010 10011 10012 10013 10014 10015 10085 10086 10087 10088 10089 10090 10091 10092 10101 10102 10103 10104 7100 7200 7300 7400 7500 7600"
-RZ_PORT_UDP_SEMUA="53 443 1194 5301 5302 5353 7100 7200 7300 7400 7500 7600 36712"
+RZ_PORT_UDP_SEMUA="53 443 1194 5301 5302 5353 5354 7100 7200 7300 7400 7500 7600 36712"
 # Port listen inti yang wajib hidup di verifikasi akhir. 5353
-# (vless-dnstt) HANYA UDP (transport dnstt/udp, terverifikasi binary
-# bundel 26 Des 2026) — dulu ikut daftar TCP sehingga verifikasi
-# akhir SELALU gagal tcp/5353 walau instalasi sehat.
+# (vless-dnstt) + 5354 (vless-dnstt-alias, alias standar DNSTT)
+# HANYA UDP (transport dnstt/udp, terverifikasi binary bundel
+# 26 Des 2026) — dulu 5353 ikut daftar TCP sehingga verifikasi
+# akhir SELALU gagal tcp/5353 walau instalasi sehat, dan 5354
+# belum masuk daftar mana pun (alias mati tidak ketahuan).
 RZ_PORT_TCP_INTI="80 443 8080 22 109 143 222 444 2082 2086 2095 8443 1010 1013 18080 10001 10002 10003 10004 10005 10006 10007 10008 10009 10010 10011 10012 10013 10014 10015 10085 10086 10087 10088 10089 10090 10091 10092 10101 10102 10103 10104"
-RZ_PORT_UDP_INTI="5353"
+RZ_PORT_UDP_INTI="5353 5354"
 
 # --- Mode panel (audit silang 26 Des 2026) ---
 # 8 file menu terminal yang tidak ada di mode panel (samakan dengan
@@ -1679,6 +1681,8 @@ if marker != client_ib:
     sys.exit(1)
 if "dnstt.invalid" not in text:
     print("xray.json: placeholder dnstt.invalid hilang"); sys.exit(1)
+if "dnstt-alias.invalid" not in text:
+    print("xray.json: placeholder dnstt-alias.invalid hilang (alias DNSTT 5354 tidak akan terisi domain)"); sys.exit(1)
 PYEOF
     then
         masalah=1
@@ -1693,6 +1697,26 @@ PYEOF
         grep -qF "$pola" "${repo}/fodder/nginx/xray.conf" 2>/dev/null \
             || { echo "nginx/xray.conf: '${pola}' hilang"; masalah=1; }
     done
+    # Assert regresi routing 31 Des 2026 (audit terminal): bufsize
+    # HAProxy wajib 65536 (1MB/koneksi bikin antrean di server
+    # ramai), dan rewrite custom-payload *-httpupgrade -> WS +
+    # proxy_method GET di nginx wajib utuh di kedua blok server
+    # (1010 + 1013) — hilang satu = custom DeemXray putus sesudah
+    # 101 / method PATCH dkk ditolak inbound WS.
+    grep -qE '^[[:space:]]*tune\.bufsize[[:space:]]+65536([[:space:]#]|$)' \
+        "${repo}/fodder/Haproxy/haproxy.cfg" 2>/dev/null \
+        || { echo "haproxy.cfg: tune.bufsize wajib 65536"; masalah=1; }
+    local _proto _n
+    for _proto in vless vmess trojan; do
+        _n="$(grep -cF "rewrite ^/${_proto}-httpupgrade\$ /${_proto} last;" \
+            "${repo}/fodder/nginx/xray.conf" 2>/dev/null || true)"
+        [ "${_n:-0}" -ge 2 ] 2>/dev/null \
+            || { echo "nginx/xray.conf: rewrite /${_proto}-httpupgrade -> /${_proto} wajib ada 2x (blok 1010+1013), ditemukan ${_n:-0}"; masalah=1; }
+    done
+    _n="$(grep -cF 'proxy_method GET;' "${repo}/fodder/nginx/xray.conf" 2>/dev/null || true)"
+    [ "${_n:-0}" -ge 14 ] 2>/dev/null \
+        || { echo "nginx/xray.conf: proxy_method GET; wajib >=14 (WS+httpupgrade kedua blok), ditemukan ${_n:-0}"; masalah=1; }
+    unset _proto _n
     # Validasi kering bila binary tersedia (sebelum apt mungkin belum;
     # dipanggil ulang sesudah apt). Semua di tmp, sistem tidak disentuh.
     tmpd="$(mktemp -d /tmp/rz-tpl-uji.XXXXXX 2>/dev/null || true)"
@@ -1773,7 +1797,7 @@ rz_verifikasi_akhir() {
                 echo "tcp/${port}: tidak ada yang listen"; masalah=1
             fi
         done
-        # UDP inti (5353 vless-dnstt) hanya wajib bila binary Xray
+        # UDP inti (5353 vless-dnstt + 5354 alias) hanya wajib bila binary Xray
         # custom terpasang; jalur fallback Xray resmi inbound-nya
         # dihapus di langkah 8 dan DNSTT memang belum aktif.
         if [ "${RZ_XRAY_CUSTOM_OK:-1}" = "1" ]; then
@@ -3199,14 +3223,41 @@ info "Menginstal paket inti..."
 # Paket inti vs opsional TERPISAH (audit terminal): dulu satu paket
 # opsional (vnstat/lsof/dll) yang tidak ada di mirror menggagalkan
 # seluruh instalasi. Inti gagal = berhenti; opsional gagal =
-# catatan, instalasi lanjut.
-apt install -y \
-    curl wget socat cron screen iptables iptables-persistent netfilter-persistent \
-    haproxy nginx dropbear openvpn easy-rsa openssh-server \
-    jq uuid-runtime openssl python3 python3-yaml procps iproute2 \
-    ca-certificates gnupg \
-    || gagal "apt install paket inti gagal/timeout 900 dtk. Periksa jaringan/mirror, lalu ulangi instalasi."
+# catatan, instalasi lanjut. sslh masuk inti (audit terminal):
+# SlowDNS wajib sslh, dulu baru di-apt belakangan oleh
+# install-slowdns-1ftunnel sehingga mirror macet di tengah =
+# SlowDNS gagal padahal paket inti sudah lolos. Dicoba 2x (pola
+# apt update): hiccup mirror sesaat tidak langsung membunuh
+# instalasi fresh.
+RZ_PAKET_INTI=(
+    curl wget socat cron screen iptables iptables-persistent netfilter-persistent
+    haproxy nginx dropbear openvpn easy-rsa openssh-server sslh
+    jq uuid-runtime openssl python3 python3-yaml procps iproute2
+    ca-certificates gnupg
+)
+if ! apt install -y "${RZ_PAKET_INTI[@]}"; then
+    peringatan "apt install paket inti gagal (percobaan 1/2), coba lagi..."
+    # Percobaan pertama bisa mati di tengah konfigurasi paket:
+    # pulihkan dpkg dulu supaya percobaan kedua tidak langsung
+    # ditolak "dpkg was interrupted".
+    timeout 300 dpkg --configure -a 2>/dev/null || true
+    sleep 3
+    apt install -y "${RZ_PAKET_INTI[@]}" \
+        || gagal "apt install paket inti gagal/timeout 900 dtk (sudah dicoba 2x). Periksa jaringan/mirror, lalu ulangi instalasi."
+fi
+unset RZ_PAKET_INTI
 ok "Paket inti terinstal."
+# sslh yang baru terpasang dari paket bisa jalan dengan config
+# bawaan distro (--listen 0.0.0.0:443) dan merebut 443 dari
+# HAProxy sebelum install-slowdns-1ftunnel mengonfigurasinya ke
+# 127.0.0.1:2222. Config ROODYZAIN yang sudah benar (reinstall)
+# TIDAK disentuh; selain itu sslh dimatikan dulu, installer
+# SlowDNS yang menyalakan lagi dengan config yang benar.
+if ! grep -qs -- '--listen[= ]127\.0\.0\.1:2222' "${RZ_SSLH_DEFAULT:-/etc/default/sslh}" \
+    && timeout 15 systemctl is-active --quiet sslh 2>/dev/null; then
+    peringatan "sslh jalan dengan config bawaan paket — dimatikan dulu (dikonfigurasi + dinyalakan lagi oleh install-slowdns-1ftunnel)."
+    timeout 120 systemctl stop sslh 2>/dev/null || true
+fi
 info "Menginstal paket opsional (vnstat, fail2ban, dnsutils, dll)..."
 if apt install -y vnstat fail2ban git unzip zip dnsutils lsof psmisc; then
     ok "Paket opsional terinstal."
@@ -3328,77 +3379,40 @@ chmod 640 /var/log/xray/access.log /var/log/xray/error.log
 ok "Direktori state dan database siap."
 
 # ------------------------------------------------------------------
-# 6. Instal Xray core (script instal resmi XTLS, diunduh saat instal)
+# 6. Instal Xray core (bundel core sendiri DULU, resmi cadangan)
 # ------------------------------------------------------------------
 judul "Menginstal Xray core"
 
-# Xray core resmi diambil dari rilis resmi XTLS lewat script instal
-# resminya. Setelah itu, binary Xray 26.11.9 custom xray.bin DeemXray
-# (mendukung DNSTT
-# untuk SlowDNS) yang dibundel di repo sebagai base64
-# (fodder/xray/xray-dnstt.b64) dipasang menggantikannya — keputusan
-# pemilik 9 Des 2026 supaya instalasi mandiri (tidak bergantung ke
-# VPS lain / ke Muse). Binary resmi disimpan sebagai xray.official.
-# Bila binary sudah ada (instalasi sebelumnya), lewati unduhan —
-# unduh ulang rawan gagal bila jaringan ke GitHub sedang tidak stabil.
-if [ -x /usr/local/bin/xray ] && rz_binary_sehat /usr/local/bin/xray xray; then
-    info "Xray sudah terinstal dan sehat — unduhan dilewati."
-else
-    if [ -x /usr/local/bin/xray ]; then
-        peringatan "Binary Xray ada tapi korup (tes version gagal) — dipasang ulang."
-        mv -f /usr/local/bin/xray "/usr/local/bin/xray.korup-$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
-    fi
-    # Coba ulang (audit fresh 23 Des 2026): GitHub hiccup sesaat dulu
-    # langsung menggagalkan instalasi sesudah apt belasan menit.
-    _XRAY_INSTALL_SH="$(mktemp /tmp/rz-xray-install.XXXXXX.sh)"
-    for _coba in 1 2 3; do
-        if curl -fsSL --retry 2 --retry-delay 2 --max-time 120 \
-                -o "$_XRAY_INSTALL_SH" \
-                https://github.com/XTLS/Xray-install/raw/main/install-release.sh \
-            && timeout 300 bash "$_XRAY_INSTALL_SH" install \
-            && rz_binary_sehat /usr/local/bin/xray xray; then
-            break
-        fi
-        [ "$_coba" -lt 3 ] && peringatan "Instal Xray resmi gagal (percobaan ${_coba}/3), coba lagi..."
-        sleep 3
-    done
-    rm -f "$_XRAY_INSTALL_SH"
-    unset _coba _XRAY_INSTALL_SH
-fi
-
-if ! rz_binary_sehat /usr/local/bin/xray xray; then
-    gagal "Binary Xray tidak ditemukan/korup setelah instalasi (/usr/local/bin/xray)."
-fi
-
-# Pasang Xray DNSTT dari repo (base64 dipecah 15 bagian + checksum
-# SHA-256). Bila gagal, instalasi tetap lanjut pakai Xray resmi.
-# 22 Des 2026: bundel diganti build 4c63e95-dirty (xray.bin dari
-# pemilik aplikasi DeemXray) — build lama 676eaf6-dirty DNSTT-nya
-# tidak connect di DeemXray versi update, build baru terbukti
-# connect di HP (109 + noob).
-# 30 Des 2026: bundel sempat diganti Xray custom 26.12.22 buatan
-# sendiri, tetapi core itu MERUSAK custom payload DeemXray (stream
-# payload mentah ditolak bad MASK; log 182 PATCH /vless balas 101
-# cuma 46 byte). Rollback hari yang sama atas perintah pemilik
-# "push semua" sesudah payload connect lagi di 182 dengan core
-# lama: bundel dikembalikan ke xray.bin 26.11.9 dari pemilik
-# DeemXray (SHA d88491a1..., terbukti connect di HP pemilik),
-# supaya install ulang tidak memasang lagi core yang merusak.
-# Idempoten: SHA sama = dilewati.
-# Sebelum ganti: verifikasi SHA + tes config; binary lama dibackup
-# ke xray.official; binary baru gagal jalan = rollback backup.
+# Bundel repo = core sendiri 26.12.22 (SHA d88491a1... di bawah),
+# mendukung transport DNSTT + custom payload DeemXray; custom
+# VLESS/VMess terbukti connect dari HP pemilik di noob
+# (31 Des 2026). BUKAN xray.bin pemilik DeemXray (26.11.9,
+# SHA ac2dd379...) — binary itu jangan dibundel lagi.
+# Urutan (audit terminal): bundel dipasang DULU. Fresh install
+# TIDAK wajib mengunduh Xray resmi yang tak ter-pin versinya
+# (script instal XTLS main + rilis terbaru) bila bundel ada dan
+# sehat — unduhan itu dulu wajib dan bisa menggagalkan instalasi
+# fresh sesudah apt belasan menit, padahal binary yang akhirnya
+# dipakai adalah bundelnya. Xray resmi hanya cadangan bila
+# bundel tidak ada/gagal; DNSTT tidak connect di jalur resmi
+# (inbound vless-dnstt+alias dicabut di langkah 8).
+# Idempoten: SHA sama + sehat = dilewati. Binary lama yang sehat
+# dibackup ke xray.official sebelum diganti; binary bundel gagal
+# jalan = rollback backup itu, atau (fresh, tanpa backup) dicabut
+# supaya jalur resmi di bawah yang menentukan.
 RZ_XRAY_CUSTOM_SHA="d88491a13c49aa8a9c661c7232bc90de017775684d0f32ef56822a9a5c02c778"
 RZ_XRAY_CUSTOM_OK=0
 RZ_XRAY_SHA_SKRG="$(sha256sum /usr/local/bin/xray 2>/dev/null | awk '{print $1}')"
-if [ "$RZ_XRAY_SHA_SKRG" = "$RZ_XRAY_CUSTOM_SHA" ]; then
+if [ "$RZ_XRAY_SHA_SKRG" = "$RZ_XRAY_CUSTOM_SHA" ] \
+    && rz_binary_sehat /usr/local/bin/xray xray; then
     RZ_XRAY_CUSTOM_OK=1
-    ok "Xray DNSTT custom sudah terpasang (SHA sama) — dilewati."
+    ok "Xray core sendiri sudah terpasang (SHA sama) — unduhan dilewati."
 elif ls "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* >/dev/null 2>&1; then
     _XRAY_DNSTT_TMP="$(mktemp /tmp/rz-xray-dnstt.XXXXXX)"
     RZ_XRAY_CFG_UJI="/etc/xray/config.json"
     [ -f "$RZ_XRAY_CFG_UJI" ] || RZ_XRAY_CFG_UJI="${REPO_DIR}/fodder/xray/xray.json"
     # Tes config lama ATAU template (audit 26 Des 2026): config lama
-    # yang rusak/custom tidak boleh menolak binary custom padahal
+    # yang rusak/custom tidak boleh menolak binary bundel padahal
     # config baru dari template (yang akan dipakai) valid.
     # Sebab gagal dibedakan di log (28 Des 2026): pesan generik
     # memaksa tebak-tebakan base64/SHA/run-test/install.
@@ -3408,39 +3422,80 @@ elif ls "${REPO_DIR}"/fodder/xray/xray-dnstt.b64.part* >/dev/null 2>&1; then
     elif [ "$(sha256sum "$_XRAY_DNSTT_TMP" 2>/dev/null | awk '{print $1}')" != "$RZ_XRAY_CUSTOM_SHA" ]; then
         RZ_XRAY_GAGAL="SHA-256 bundel tidak cocok (bundel rusak/basi)"
     elif ! chmod 755 "$_XRAY_DNSTT_TMP"; then
-        RZ_XRAY_GAGAL="chmod binary custom gagal"
+        RZ_XRAY_GAGAL="chmod binary bundel gagal"
     elif ! timeout 30 "$_XRAY_DNSTT_TMP" run -test -config "$RZ_XRAY_CFG_UJI" >/dev/null 2>&1 \
         && ! timeout 30 "$_XRAY_DNSTT_TMP" run -test -config "${REPO_DIR}/fodder/xray/xray.json" >/dev/null 2>&1; then
         RZ_XRAY_GAGAL="xray run -test menolak config lama + template"
-    elif ! cp -a /usr/local/bin/xray /usr/local/bin/xray.official; then
+    elif rz_binary_sehat /usr/local/bin/xray xray \
+        && ! cp -a /usr/local/bin/xray /usr/local/bin/xray.official; then
         RZ_XRAY_GAGAL="backup xray.official gagal"
-    elif ! install -m 755 "$_XRAY_DNSTT_TMP" /usr/local/bin/xray.new \
-        || ! mv /usr/local/bin/xray.new /usr/local/bin/xray; then
-        RZ_XRAY_GAGAL="pasang binary custom ke /usr/local/bin/xray gagal"
+    elif ! { mkdir -p /usr/local/bin \
+        && install -m 755 "$_XRAY_DNSTT_TMP" /usr/local/bin/xray.new \
+        && mv /usr/local/bin/xray.new /usr/local/bin/xray; }; then
+        RZ_XRAY_GAGAL="pasang binary bundel ke /usr/local/bin/xray gagal"
     fi
     if [ -z "$RZ_XRAY_GAGAL" ]; then
-        if timeout 15 /usr/local/bin/xray version >/dev/null 2>&1; then
+        if rz_binary_sehat /usr/local/bin/xray xray; then
             RZ_XRAY_CUSTOM_OK=1
-            ok "Xray DNSTT terpasang (core sendiri 26.12.22 support DeemXray, DNSTT aktif)."
+            ok "Xray core sendiri 26.12.22 terpasang dari bundel (DNSTT + custom payload DeemXray) — Xray resmi tidak perlu diunduh."
         else
-            peringatan "Xray custom gagal jalan — rollback ke binary lama."
-            if install -m 755 /usr/local/bin/xray.official /usr/local/bin/xray.new \
-                && mv /usr/local/bin/xray.new /usr/local/bin/xray; then
-                :
+            peringatan "Xray bundel gagal jalan — rollback ke binary lama bila ada."
+            if rz_binary_sehat /usr/local/bin/xray.official xray; then
+                if install -m 755 /usr/local/bin/xray.official /usr/local/bin/xray.new \
+                    && mv /usr/local/bin/xray.new /usr/local/bin/xray; then
+                    :
+                else
+                    gagal "Rollback Xray ke binary lama GAGAL — pulihkan manual: install -m 755 /usr/local/bin/xray.official /usr/local/bin/xray"
+                fi
             else
-                gagal "Rollback Xray ke binary lama GAGAL — pulihkan manual: install -m 755 /usr/local/bin/xray.official /usr/local/bin/xray"
+                # Fresh: tidak ada binary lama yang sehat. Cabut
+                # bundel yang gagal jalan supaya jalur resmi di
+                # bawah mengunduh penggantinya.
+                rm -f /usr/local/bin/xray
             fi
-            catat_gagal_opsional "Binary Xray DNSTT (custom)" "Update script lewat Features [17], lalu jalankan ulang setup.sh supaya binary bundel terpasang."
+            catat_gagal_opsional "Binary Xray core sendiri (bundel)" "Update script lewat Features [17], lalu jalankan ulang setup.sh supaya binary bundel terpasang."
         fi
     else
-        peringatan "Xray DNSTT gagal dipasang (${RZ_XRAY_GAGAL}) — lanjut pakai Xray resmi, DNSTT DeemXray tidak connect."
-        catat_gagal_opsional "Binary Xray DNSTT (custom)" "Update script lewat Features [17], lalu jalankan ulang setup.sh supaya binary bundel terpasang."
+        peringatan "Xray bundel gagal dipasang (${RZ_XRAY_GAGAL}) — mencoba Xray resmi sebagai cadangan, DNSTT DeemXray tidak connect di jalur resmi."
+        catat_gagal_opsional "Binary Xray core sendiri (bundel)" "Update script lewat Features [17], lalu jalankan ulang setup.sh supaya binary bundel terpasang."
     fi
     rm -f "$_XRAY_DNSTT_TMP"
     unset _XRAY_DNSTT_TMP RZ_XRAY_GAGAL
 else
-    peringatan "File xray-dnstt.b64.part* tidak ada di repo — lanjut pakai Xray resmi, DNSTT DeemXray tidak connect."
-    catat_gagal_opsional "Binary Xray DNSTT (custom)" "Update script lewat Features [17], lalu jalankan ulang setup.sh supaya binary bundel terpasang."
+    peringatan "File xray-dnstt.b64.part* tidak ada di repo — mencoba Xray resmi sebagai cadangan, DNSTT DeemXray tidak connect di jalur resmi."
+    catat_gagal_opsional "Binary Xray core sendiri (bundel)" "Update script lewat Features [17], lalu jalankan ulang setup.sh supaya binary bundel terpasang."
+fi
+unset RZ_XRAY_SHA_SKRG
+
+# Cadangan resmi: hanya bila bundel tidak terpasang. Binary lama
+# yang sehat (reinstall / hasil rollback) dipertahankan tanpa
+# unduhan; selain itu unduh script instal resmi XTLS (tak ter-pin
+# — alasan jalur ini hanya cadangan) dengan coba ulang 3x.
+if [ "$RZ_XRAY_CUSTOM_OK" != "1" ]; then
+    if rz_binary_sehat /usr/local/bin/xray xray; then
+        info "Xray yang ada dipertahankan sebagai cadangan (bundel belum terpasang) — unduhan resmi dilewati."
+    else
+        if [ -x /usr/local/bin/xray ]; then
+            peringatan "Binary Xray ada tapi korup (tes version gagal) — dipasang ulang dari resmi."
+            mv -f /usr/local/bin/xray "/usr/local/bin/xray.korup-$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
+        fi
+        _XRAY_INSTALL_SH="$(mktemp /tmp/rz-xray-install.XXXXXX.sh)"
+        for _coba in 1 2 3; do
+            if curl -fsSL --retry 2 --retry-delay 2 --max-time 120 \
+                    -o "$_XRAY_INSTALL_SH" \
+                    https://github.com/XTLS/Xray-install/raw/main/install-release.sh \
+                && timeout 300 bash "$_XRAY_INSTALL_SH" install \
+                && rz_binary_sehat /usr/local/bin/xray xray; then
+                break
+            fi
+            [ "$_coba" -lt 3 ] && peringatan "Instal Xray resmi gagal (percobaan ${_coba}/3), coba lagi..."
+            sleep 3
+        done
+        rm -f "$_XRAY_INSTALL_SH"
+        unset _coba _XRAY_INSTALL_SH
+    fi
+    rz_binary_sehat /usr/local/bin/xray xray \
+        || gagal "Binary Xray tidak ada/korup: bundel core sendiri gagal dipasang dan cadangan resmi juga gagal (/usr/local/bin/xray). Periksa jaringan ke GitHub, lalu ulangi instalasi."
 fi
 ok "Xray terinstal: $(/usr/local/bin/xray version 2>/dev/null | head -n 1)"
 
@@ -4376,11 +4431,12 @@ if [ "${RZ_INSTALL_BADVPN:-0}" = "1" ] && [ ! -x /usr/bin/badvpn-udpgw ]; then
     rm -rf "$_BADVPN_SRC"
     unset _BADVPN_SRC
 fi
-# BadVPN tidak dipasang = catatan opsional (audit terminal), bukan
-# diam-diam hilang dari ringkasan.
-if [ ! -x /usr/bin/badvpn-udpgw ]; then
-    catat_gagal_opsional "BadVPN (badvpn-udpgw) belum dipasang" "Pasang belakangan: RZ_INSTALL_BADVPN=1 bash setup.sh (build dari source, beberapa menit)."
-fi
+# BadVPN tidak diminta = TIDAK dicatat (audit terminal): catatan
+# "belum dipasang" di setiap instalasi membuat ringkasan selalu
+# belum lengkap padahal pemilik memang tidak memintanya. Catatan
+# hanya bila RZ_INSTALL_BADVPN=1 diminta tapi build gagal (sudah
+# dicatat di blok build di atas) atau binary terpasang tapi
+# service-nya mati (verifikasi akhir).
 
 # ------------------------------------------------------------------
 # 12c. Hysteria2 (opsional, best-effort — gagal = dilewati)
@@ -5067,10 +5123,15 @@ if [ -x /usr/bin/badvpn-udpgw ]; then
         fi
     done
 fi
-# DNSTT wajib listen UDP 5353 eksplisit (bukan hanya grep log
-# installer): inbound hilang = catatan, bukan sukses palsu.
+# DNSTT wajib listen UDP 5353 + alias 5354 eksplisit (bukan hanya
+# grep log installer): inbound hilang = catatan, bukan sukses
+# palsu. 5354 juga masuk RZ_PORT_UDP_INTI, jadi rz_verifikasi_akhir
+# di bawah ikut menggagalkan instalasi bila alias tidak listen.
 if [ "${RZ_XRAY_CUSTOM_OK:-1}" = "1" ] && ! rz_udp_listen 5353; then
     catat_gagal_opsional "DNSTT DeemXray (forward 127.0.0.1:5353)" "UDP 5353 tidak listen/tidak terverifikasi. Cek inbound vless-dnstt + binary Xray mendukung transport dnstt, lalu jalankan install-slowdns-1ftunnel ulang."
+fi
+if [ "${RZ_XRAY_CUSTOM_OK:-1}" = "1" ] && ! rz_udp_listen 5354; then
+    catat_gagal_opsional "Alias DNSTT (forward 127.0.0.1:5354)" "UDP 5354 tidak listen/tidak terverifikasi. Cek inbound vless-dnstt-alias + binary Xray mendukung transport dnstt, lalu jalankan install-slowdns-1ftunnel ulang."
 fi
 # Service opsional/loopback active tapi tidak enabled = mati
 # sesudah reboot, ringkasan tidak boleh lengkap.
